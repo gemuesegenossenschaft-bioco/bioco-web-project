@@ -32,6 +32,7 @@
                 "gap": "lg",
                 "rounded": "lg"
             },
+            "image_url": "https://cms.bioco.ch/site/assets/files/1700/bioco_gemeinschaft.1600x0.jpg",
             "image_alt": "Wir"
         },
         {
@@ -50,6 +51,7 @@
                 "gap": "lg",
                 "rounded": "lg"
             },
+            "image_url": "https://cms.bioco.ch/site/assets/files/1785/alle-mitglieder-bioco.jpeg",
             "image_alt": "Alle Mitglieder"
         },
         {
@@ -68,6 +70,7 @@
                 "gap": "lg",
                 "rounded": "lg"
             },
+            "image_url": "https://cms.bioco.ch/site/assets/files/1786/bg_2025_-_gv_mai.jpeg",
             "image_alt": "Betriebsgruppe (BG)"
         },
         {
@@ -86,7 +89,22 @@
                 "gap": "lg",
                 "rounded": "md"
             },
-            "image_alt": "Hof-Team"
+            "image_url": "https://cms.bioco.ch/site/assets/files/1787/hofteam_matthias.1600x0.jpg",
+            "image_alt": "Hof-Team",
+            "images": [
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1787/hofteam_matthias.1600x0.jpg",
+                    "alt": "Matthias"
+                },
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1787/bioco_hofteam_christian.1600x0.jpg",
+                    "alt": "Michael"
+                },
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1787/tino-geisshof.jpeg",
+                    "alt": "Tino"
+                }
+            ]
         },
         {
             "section_id": "geisshof",
@@ -103,7 +121,26 @@
                 "gap": "lg",
                 "rounded": "lg"
             },
+            "image_url": "https://cms.bioco.ch/site/assets/files/1701/whatsapp_bild_2023-11-08_um_15_35_08_aecee0f2.jpg",
             "image_alt": "Der Geisshof",
+            "images": [
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1701/whatsapp_bild_2023-11-08_um_15_35_08_aecee0f2.jpg",
+                    "alt": "Der Geisshof"
+                },
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1701/20240906_212141.1600x0.jpg",
+                    "alt": "Der Geisshof"
+                },
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1701/20240907_101250.1600x0.jpg",
+                    "alt": "Der Geisshof"
+                },
+                {
+                    "url": "https://cms.bioco.ch/site/assets/files/1701/img_4800.1600x0.jpg",
+                    "alt": "Der Geisshof"
+                }
+            ],
             "buttons": [
                 {
                     "text": "Anfahrtsweg zum Geisshof",
@@ -124,6 +161,7 @@
                 "columnsMobile": "1",
                 "gap": "lg"
             },
+            "image_url": "https://cms.bioco.ch/site/assets/files/1702/titelbild_hp.jpg",
             "image_alt": "Unsere Mission",
             "buttons": [
                 {
