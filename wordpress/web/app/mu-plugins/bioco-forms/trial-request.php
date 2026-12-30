@@ -93,10 +93,15 @@ add_action('admin_menu', function () {
 
 function bioco_forms_trial_request_admin(): void {
     $mail = ['sent' => 'gesendet', 'failed' => 'fehlgeschlagen', 'pending' => 'offen'];
+    // esc_html() keeps entities, so two depot names could look alike. Notes were stored by WordPress with `<` as an entity.
+    $literal = static function (array $record): array {
+        $record['data']['depot'] = str_replace('&', '&amp;', $record['data']['depot']);
+        return $record;
+    };
     bioco_forms_submission_admin([
         'title' => 'Probeabo-Anfragen', 'slug' => 'bioco-trial-requests', 'more' => 'Weitere Anfragen',
         'intro' => 'Unverbindliche Anfragen, keine Mitgliedschaften und keine Abos. Verfügbarkeit und Start manuell bestätigen. Bei «Mail: fehlgeschlagen» oder «Mail: offen» hat das Team eventuell keine Benachrichtigung erhalten.',
     ], BIOCO_TRIAL_REQUEST_KEY,
-        static fn(array $record): string => implode(' | ', ['Probeabo-Anfrage', $record['created_at'], $record['data']['name'], $record['data']['depot'], 'Mail: ' . ($mail[$record['notification']] ?? 'offen')]),
-        'bioco_forms_trial_request_lines');
+        static fn(array $record): string => implode(' | ', ['Probeabo-Anfrage', $record['created_at'], $record['data']['name'], $literal($record)['data']['depot'], 'Mail: ' . ($mail[$record['notification']] ?? 'offen')]),
+        static fn(array $record): string => bioco_forms_trial_request_lines($literal($record)));
 }

@@ -3,6 +3,7 @@
 Keep/Replace/Remove map: tests/README.md. The real handler, depot catalog and
 storage code run; WordPress storage, mail and CAPTCHA are local fakes.
 """
+import html
 import json
 import subprocess
 from pathlib import Path
@@ -63,7 +64,8 @@ class WP_REST_Response {function __construct(public $data,public $status){}}
 function add_management_page(...$args) {$GLOBALS['menus'][]=$args;}
 function current_user_can($cap) {if($cap!=='manage_options')throw new Exception('wrong capability');return $GLOBALS['scenario']['admin'] ?? true;}
 function wp_die(...$args) {echo 'DENIED';}
-function esc_html($s) {return htmlspecialchars($s,ENT_QUOTES);}
+// Like WordPress: existing entities are not encoded a second time.
+function esc_html($s) {return htmlspecialchars($s,ENT_QUOTES,'UTF-8',false);}
 function esc_url($s) {return htmlspecialchars($s,ENT_QUOTES);}
 function admin_url($s) {return '/wp-admin/'.$s;}
 function maybe_unserialize($s) {return unserialize($s);}
@@ -236,6 +238,15 @@ def test_admin_lists_requests_apart_from_memberships():
     assert 'accepted' not in trial['html']
     assert 'Ordentliches Abo' not in trial['html'] and 'local-membership' not in trial['html']
     assert 'Ordentliches Abo' in normal['html'] and 'Probeabo' not in normal['html'] and 'Test Person' not in normal['html']
+
+
+@pytest.mark.parametrize('name', ['A & B', 'A &amp; B', '&#65;', '&lt;b&gt;', '<b>'])
+def test_admin_shows_the_exact_depot_name_and_readable_notes(name):
+    title = name.replace('&', '&amp;')
+    result = submit(valid(depot=name, notes='Ankunft &lt; 9 Uhr'), depots=[{'name': title}], mail='false')
+    page = html.unescape(result['pages']['bioco-trial-requests']['html'])
+    assert f'| {name} | Mail: fehlgeschlagen' in page and f'Gewünschtes Depot: {name}\n' in page
+    assert 'Ankunft < 9 Uhr' in page
 
 
 def test_admin_page_is_closed_to_other_roles():
