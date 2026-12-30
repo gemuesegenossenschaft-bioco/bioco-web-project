@@ -101,7 +101,8 @@ def json_ld(url):
 
 
 @pytest.mark.parametrize('name', [
-    'hof.jpg', 'hof.jpg?v=1', 'hof.jpg?fallback=mini.jpg', 'obst&amp;gemuese.jpg', 'a&#038;b.png', 'hof.1600x0.jpeg',
+    'hof.jpg', 'hof.jpg?v=1', 'hof.jpg?fallback=mini.jpg', 'obst&amp;gemuese.jpg', 'a&#038;b.png', 'hof.jpg?a=1&amp;nocache=1&amp;fallback=mini.jpg',
+    'hof.1600x0.jpeg',
 ])
 def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images(name):
     url = UPLOADS + name
@@ -112,14 +113,19 @@ def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_ima
     assert page == head + f'<img src="{WRAPPED}">'
 
 
+@pytest.mark.parametrize('prolog', [
+    '<?xml version="1.0" encoding="UTF-8"?><?xml-stylesheet href="//bioco.ch/main.xsl"?>\n', '',
+    pytest.param('<?xml version="1.0"?><!--' + 'x' * 6_000_000 + '-->', id='large comment'),
+])
 @pytest.mark.parametrize('entries', [
     f'<image:loc>{PHOTO}</image:loc>\n<image:loc>{UPLOADS}b.png</image:loc>',
     f'<image:loc>{PHOTO}</image:loc><image:loc>{UPLOADS}b.png</image:loc>',
     f'<image:loc><![CDATA[{PHOTO}]]></image:loc>',
 ])
-def test_passthru_mode_keeps_canonical_urls_in_the_image_sitemap(entries):
-    sitemap = f'<?xml version="1.0" encoding="UTF-8"?><?xml-stylesheet href="//bioco.ch/main.xsl"?>\n<urlset>{entries}</urlset>'
-    assert rendered_page(sitemap)[0] == sitemap
+def test_passthru_mode_keeps_canonical_urls_in_the_image_sitemap(prolog, entries):
+    sitemap = f'{prolog}<urlset>{entries}</urlset>'
+    unchanged = rendered_page(sitemap)[0] == sitemap
+    assert unchanged
 
 
 def test_repeated_passthru_prefixes_are_removed_from_metadata():
@@ -133,6 +139,9 @@ def test_repeated_passthru_prefixes_are_removed_from_metadata():
     '<script type="application/ld+json">{}</script >',
     "<script class='x' type='Application/LD+JSON' id=\"y\">{}</script>",
     '<script type=application/ld+json>{}</script>',
+    '<div data-template="<!--"></div><meta content="{}">',
+    '<div data-template="<script>"></div><meta content="{}">',
+    '<p>1 < 2</p><meta content="{}">',
 ])
 def test_every_spelling_of_the_metadata_elements_is_restored(markup):
     page = DOCTYPE + markup.format(PHOTO)
@@ -149,6 +158,7 @@ def test_every_spelling_of_the_metadata_elements_is_restored(markup):
     '<textarea><meta content="{}"></textarea>',
     '<template><meta content="{}"></template>',
     '<metadata content="{}"></metadata>',
+    '<a title=\'<meta content="{}">\'>Foto</a>',
 ])
 def test_everything_else_stays_as_the_plugin_wrote_it(markup):
     assert rendered_page(DOCTYPE + markup.format(PHOTO))[0] == DOCTYPE + markup.format(WRAPPED)

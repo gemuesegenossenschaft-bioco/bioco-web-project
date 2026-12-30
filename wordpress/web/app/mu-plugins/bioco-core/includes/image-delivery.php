@@ -24,25 +24,26 @@ function bioco_image_delivery_restore_metadata_urls(string $page): string {
     if (!str_contains($page, '/webpc-passthru.php?src=')) {
         return $page;
     }
-    // An image sitemap has no visible images. Feeds, JSON and text stay as they are.
-    if (preg_match('~^\s*<\?xml\b[^>]*>(?:\s|<\?[^>]*>|<!--.*?-->)*<urlset\b~is', $page)) {
+    // Only machines read a sitemap. Feeds, JSON and text stay as they are.
+    if (preg_match('~^(?:\s++|<\?[^>]*+>|<!--(?:[^-]++|-(?!->))*+-->)*+<urlset[\s>]~', $page)) {
         return bioco_image_delivery_unwrap_urls($page);
     }
     if (!preg_match('~^\s*<(?:!doctype\s+html|html)\b~i', $page)) {
         return $page;
     }
 
-    // One pass over the elements that matter. Comments and raw text elements
+    // One pass over all start tags. Attributes, comments and raw text elements
     // are stepped over as a whole, so markup inside them does not count.
+    $raw = ['script', 'style', 'textarea', 'title', 'template'];
     $attributes = '((?:[^"\'>]++|"[^"]*+"|\'[^\']*+\')*+)>';
     $restored = '';
     $offset = 0;
-    while (preg_match('~<!--|<(meta|script|style|textarea|title|template)(?=[\s/>])' . $attributes . '~i',
+    while (preg_match('~<!--|<([a-z][^\s/>]*+)' . $attributes . '~i',
         $page, $match, PREG_OFFSET_CAPTURE, $offset)) {
         [$tag, $start] = $match[0];
         $element = strtolower($match[1][0] ?? '');
         $end = $start + strlen($tag);
-        if ($element !== 'meta') {
+        if ($element === '' || in_array($element, $raw, true)) {
             $closing = $element === '' ? '~-->~' : '~</' . $element . '(?=[\s/>])~i';
             $end = preg_match($closing, $page, $close, PREG_OFFSET_CAPTURE, $end) ? $close[0][1] : strlen($page);
         }
@@ -68,11 +69,11 @@ function bioco_image_delivery_is_json_ld(string $attributes): bool {
     return false;
 }
 
-/** Undo the plugin's replacement: wrapper + URL without space, bracket or quote + suffix. */
+/** Undo the plugin's replacement: wrapper + longest run up to an image extension + suffix. */
 function bioco_image_delivery_unwrap_urls(string $text): string {
     return preg_replace(
         // The wrapper repeats when the text went through the plugin more than once.
-        '~(?:https?://[^\s()"\'<>?]+/webpc-passthru\.php\?src=)+(https?://[^\s()"\']+?)(?:&(?:amp;|#0*38;)nocache=1)+~',
+        '~(?:https?://[^\s()"\'<>?]+/webpc-passthru\.php\?src=)+(https?://[^\s()"\']+\.(?:jpe?g|png|gif|webp))(?:&(?:amp;|#0*38;)nocache=1)+~',
         '$1',
         $text
     ) ?? $text;
