@@ -129,6 +129,7 @@
     {"id": "hook:get_post_metadata:closure(themes/bioco-divi/functions.php)", "kind": "hook", "source": "themes/bioco-divi/functions.php", "fingerprint": "f851450db100", "owner": "not_visible"},
     {"id": "hook:init:bioco_core_register_form_assets", "kind": "hook", "source": "mu-plugins/bioco-core/bioco-core.php", "owner": "not_visible"},
     {"id": "hook:init:bioco_core_register_map_assets", "kind": "hook", "source": "mu-plugins/bioco-core/bioco-core.php", "owner": "not_visible"},
+    {"id": "hook:init:bioco_image_delivery_buffer_metadata_urls", "kind": "hook", "source": "mu-plugins/bioco-core/includes/image-delivery.php", "owner": "not_visible"},
     {"id": "hook:init:bioco_native_register_modules", "kind": "hook", "source": "mu-plugins/bioco-core/includes/native-modules.php", "owner": "not_visible"},
     {"id": "hook:init:closure(mu-plugins/bioco-content/bioco-content.php)", "kind": "hook", "source": "mu-plugins/bioco-content/bioco-content.php", "fingerprint": "d6595fcfc556", "owner": "not_visible"},
     {"id": "hook:init:closure(mu-plugins/bioco-content/catalog.php)", "kind": "hook", "source": "mu-plugins/bioco-content/catalog.php", "fingerprint": "4eb5d627fa81", "owner": "not_visible"},

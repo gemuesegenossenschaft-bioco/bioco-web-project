@@ -301,3 +301,71 @@ def test_staging_guard_matches_generated_policy_and_denies_nested_vendor_sources
         for name in prior:
             (docroot / (name + '.before-stage-test')).rename(docroot / name)
         assert (docroot / '_bioco_wp/.htaccess').read_text() == original_child
+
+
+# Written to uploads/.htaccess by Converter for Media 6.7.0 in its .htaccess mode,
+# reduced to one source format. {root} and {output} depend on the document root.
+IMAGE_PLUGIN_RULES = """RewriteEngine On
+RewriteOptions Inherit
+RewriteCond %{{HTTP_ACCEPT}} image/webp
+RewriteCond %{{REQUEST_FILENAME}} -f
+RewriteCond {root}wp-content/uploads-webpc/uploads/$1.jpg.webp -f
+RewriteRule (?:.*/wp-content/)?(.+)\\.jpg$ {output}wp-content/uploads-webpc/uploads/$1.jpg.webp [NC,T=image/webp,L]
+"""
+
+
+def image_plugin_site(wordpress, rules):
+    """Add one converted upload and return the cleanup."""
+    content = wordpress / 'wp-content'
+    created = [content / 'uploads', content / 'uploads-webpc']
+    assert not any(path.exists() for path in created)
+    (content / 'uploads/2026').mkdir(parents=True)
+    (content / 'uploads-webpc/uploads/2026').mkdir(parents=True)
+    (content / 'uploads/2026/hof.jpg').write_bytes(b'ORIGINAL_JPEG')
+    (content / 'uploads/2026/klein.jpg').write_bytes(b'UNCONVERTED_JPEG')
+    (content / 'uploads/2026/editor.php').write_bytes(b'PRIVATE_UPLOAD_SENTINEL')
+    (content / 'uploads-webpc/uploads/2026/hof.jpg.webp').write_bytes(b'CONVERTED_WEBP')
+    (content / 'uploads/.htaccess').write_text(rules)
+    (content / 'uploads-webpc/.htaccess').write_text('AddType image/webp .webp\n')
+    return lambda: [shutil.rmtree(path) for path in created]
+
+
+def image(base_url, path, accept):
+    request = Request(base_url + path, headers={'Host': 'bioco.ch', 'Accept': accept})
+    with urlopen(request, timeout=5) as response:
+        return response.read(), response.headers.get_content_type()
+
+
+def test_image_plugin_rewrites_deliver_webp_on_the_staging_layout(apache_site):
+    base, docroot, production_config, gate = apache_site
+    (docroot / 'wp-content').mkdir(exist_ok=True)
+    cleanup = image_plugin_site(docroot, IMAGE_PLUGIN_RULES.format(root='%{DOCUMENT_ROOT}/', output='/'))
+    try:
+        (docroot / '.htaccess').write_text(gate.routing.generate_editor_asset_guard()
+                                           + '\n# BEGIN WordPress\nRewriteEngine On\n# END WordPress\n')
+        photo = '/wp-content/uploads/2026/hof.jpg'
+        assert image(base, photo, 'image/webp,*/*') == (b'CONVERTED_WEBP', 'image/webp')
+        assert image(base, photo, '*/*')[0] == b'ORIGINAL_JPEG'
+        assert image(base, '/wp-content/uploads/2026/klein.jpg', 'image/webp,*/*')[0] == b'UNCONVERTED_JPEG'
+        assert get(base, '/wp-content/uploads/2026/editor.php')[0] == 403
+    finally:
+        cleanup()
+        (docroot / '.htaccess').write_text(production_config)
+
+
+def test_production_routing_ignores_image_plugin_rewrites_until_it_changes(apache_site):
+    """Why production needs Pass Thru: [END] stops every rewrite below uploads.
+
+    Images stay reachable, but no browser gets WebP. The routing change named in
+    ADR 0011 must turn the first assertion around.
+    """
+    base, docroot, _, _ = apache_site
+    wordpress = (docroot / '_bioco_wp').resolve()
+    cleanup = image_plugin_site(wordpress, IMAGE_PLUGIN_RULES.format(root=f'{wordpress}/', output='/'))
+    try:
+        photo = '/wp-content/uploads/2026/hof.jpg'
+        assert image(base, photo, 'image/webp,*/*')[0] == b'ORIGINAL_JPEG'
+        assert image(base, photo, '*/*')[0] == b'ORIGINAL_JPEG'
+        assert get(base, '/_bioco_wp' + photo)[0] == 403
+    finally:
+        cleanup()

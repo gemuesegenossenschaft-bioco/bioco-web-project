@@ -1,0 +1,79 @@
+# Converter for Media liefert die Bilder aus
+
+Betrifft #300 und #233. Ersetzt die Plugin-Wahl aus [ADR 0005](0005-image-delivery.md).
+
+## Entscheid
+
+Das auf Produktion installierte Plugin «Converter for Media» (`webp-converter-for-media`) bleibt. Composer hält die installierte Version 6.7.0 exakt fest. Einstellungen bleiben in der Admin-Oberfläche des Plugins, der eigene Code schreibt keine Bild-URLs im Theme um.
+
+Regeln für den Betrieb:
+
+- Ziel ist der Modus «per .htaccess»: Seiten enthalten die normale Upload-URL, Apache wählt anhand des `Accept`-Headers WebP oder Original.
+- Produktion bleibt auf «Pass Thru», bis das Routing angepasst ist (siehe unten).
+- `bioco-core/includes/image-delivery.php` stellt im Modus «Pass Thru» die Upload-URL in `<meta>`, JSON-LD und Bild-Sitemap wieder her. In den anderen Modi tut der Code nichts.
+- Releases übertragen keine Plugins. Eine neue Plugin-Version braucht deshalb zwei Schritte: Update auf dem Server und Anpassung in `wordpress/composer.json` samt Lockdatei.
+
+## Warum Produktion «Pass Thru» braucht
+
+Das Plugin legt seine Rewrite-Regeln in `wp-content/uploads/.htaccess` ab. Auf Produktion leitet das Root-Routing jeden Aufruf von `/wp-content/…` mit dem Flag `[END]` nach `/_bioco_wp/…`. `[END]` beendet die Rewrite-Verarbeitung, auch in tieferen Verzeichnissen. Die Regeln des Plugins laufen nie, und das Plugin meldet `rewrites_not_executed`.
+
+Nachgestellt mit Apache 2.4.58, WordPress 7.2, Rank Math 1.0.285 und dem Plugin 6.7.0, gespeichert über das Admin-Formular:
+
+| Layout | Modus | mit WebP-`Accept` | ohne |
+| --- | --- | --- | --- |
+| Staging (WordPress im Document Root) | .htaccess | WebP | JPEG |
+| Produktion, heutiges Routing | .htaccess | JPEG | JPEG |
+| Produktion, angepasstes Routing und zwei Experten-Einstellungen | .htaccess | WebP | JPEG |
+
+Der Labortest lief nicht auf dem Hosting (lsapi). Der Nachweis auf Staging steht aus. `tests/test_wordpress_editor_routing_http.py` hält die ersten beiden Zeilen fest.
+
+Rank Math ist nicht die Ursache der falschen `og:image`-Adresse. «Pass Thru» ersetzt alle Upload-URLs im fertigen HTML, also nach jedem Rank-Math-Filter. Der Fix öffnet deshalb einen äusseren Ausgabepuffer.
+
+## Umstellung auf Staging
+
+Voraussetzung: kein laufender Staging-Release.
+
+1. Zustand sichern: `wp option get webpc_settings --format=json` in eine private Datei schreiben, dazu Kopien von `wp-content/.htaccess`, `wp-content/uploads/.htaccess` und `wp-content/uploads-webpc/.htaccess`.
+2. *Einstellungen → Converter for Media → Erweiterte Einstellungen* öffnen.
+3. *Liste unterstützter Dateierweiterungen*: `.webp` abwählen. «Pass Thru» liefert sonst für hochgeladene WebP-Dateien eine leere Antwort.
+4. *Lademodus für Bilder*: «per .htaccess» wählen, *Änderungen speichern*.
+5. Das Plugin darf keinen Fehler `rewrites_not_executed` oder `rewrites_not_working` anzeigen.
+6. Prüfen:
+
+   ```sh
+   U=https://staging.bioco.ch/wp-content/uploads/2026/08/gemeinsamsolidarischfrisch.1600x0.jpg
+   curl -s -o /dev/null -H 'Accept: image/webp,*/*' -w '%{http_code} %{content_type}\n' "$U"  # 200 image/webp
+   curl -s -o /dev/null -H 'Accept: */*' -w '%{http_code} %{content_type}\n' "$U"             # 200 image/jpeg
+   curl -s https://staging.bioco.ch/ | grep -c webpc-passthru                                  # 0
+   ```
+
+Einstellungen über die Admin-Oberfläche speichern, nicht über WP-CLI: Das Plugin leitet die Pfade der Regeln aus dem Document Root der Webanfrage ab.
+
+## Umstellung auf Produktion
+
+Erst nach dem Nachweis auf Staging und dem separaten Routing-Change. Die Reihenfolge ist zwingend.
+
+1. Zustand sichern wie auf Staging, zusätzlich die Root-`.htaccess`.
+2. Routing-Change: In `generate-production-routing.py` vor der allgemeinen `wp-content`-Regel `RewriteRule ^(wp-content/uploads/.+\.(?:jpe?g|png))$ /_bioco_wp/$1 [NC,L]` ergänzen, prüfen und ausrollen. Für sich allein ändert das die Auslieferung nicht.
+3. `/wp-admin/options-general.php?page=webpc_admin_page&action=expert` öffnen. Der Reiter *Experten-Einstellungen* erscheint nur über diese Adresse. `htaccess_rewrite_root` auf `ABSPATH` und `htaccess_rewrite_output` auf `/` setzen, *Änderungen speichern*. Ohne diese Werte zeigen die Regeln auf Serverpfade statt auf URLs.
+4. *Erweiterte Einstellungen*: `.webp` abwählen, Lademodus «per .htaccess», *Änderungen speichern*.
+5. Prüfen wie auf Staging, mit `https://bioco.ch`. Zusätzlich muss `/_bioco_wp/wp-content/uploads/…` weiterhin 403 liefern.
+
+## Rollback
+
+1. *Erweiterte Einstellungen → Lademodus für Bilder*: «Pass Thru» wählen, *Änderungen speichern*.
+2. Das Plugin legt `wp-content/webpc-passthru.php` neu an. Die Datei braucht die Rechte `644`. Mit `664` verweigert lsapi die Ausführung, und alle Bilder liefern 404.
+3. Eine Seite mit Bildern neu laden und ein Bild prüfen.
+4. Falls nötig, die Experten-Werte leeren und die gesicherte Root-`.htaccess` zurückspielen.
+
+Originale bleiben bei jedem Schritt unverändert. Die WebP-Kopien liegen getrennt in `wp-content/uploads-webpc/`.
+
+## Bilder hochladen
+
+Fotos normal als JPEG oder PNG in die Mediathek laden. Das Plugin legt die WebP-Kopien selbst an und behält das Original. Schlägt die Umwandlung fehl, zeigt die Website das Original. Wiederholen lässt sie sich unter *Einstellungen → Converter for Media* mit *Starte die Massenoptimierung*.
+
+## Offen
+
+- **Plugin-Update.** Ab 6.7.3 und 6.7.6 behebt der Hersteller Sicherheitslücken (CVE-2026-135006, CVE-2026-159877, CVE-2026-159878). 6.7.0 ist hier festgehalten, weil es installiert ist, nicht als Empfehlung. Das Update auf mindestens 6.7.7 zuerst auf Staging prüfen, dann Composer nachziehen.
+- Budgets pro Bildverwendung, kontrollierte Verarbeitung des Bestands und Qualitätsprüfung bleiben in #233.
+- `bioco_image_delivery_use_core_responsive_sizes()` greift nur mit «Modern Image Formats» und bleibt vorerst ohne Wirkung.

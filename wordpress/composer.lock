@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "c53cf4485cc50429b4a6e4407fc3f02c",
+    "content-hash": "1b5b96ccb657cf8945c39cc5e5b73ac3",
     "packages": [
         {
             "name": "composer/installers",
@@ -1154,6 +1154,24 @@
             "homepage": "https://wordpress.org/plugins/updraftplus/"
         },
         {
+            "name": "wpackagist-plugin/webp-converter-for-media",
+            "version": "6.7.0",
+            "source": {
+                "type": "svn",
+                "url": "https://plugins.svn.wordpress.org/webp-converter-for-media/",
+                "reference": "tags/6.7.0"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://downloads.wordpress.org/plugin/webp-converter-for-media.6.7.0.zip"
+            },
+            "require": {
+                "composer/installers": "^1.0 || ^2.0"
+            },
+            "type": "wordpress-plugin",
+            "homepage": "https://wordpress.org/plugins/webp-converter-for-media/"
+        },
+        {
             "name": "wpackagist-plugin/wp-mail-smtp",
             "version": "4.10.2",
             "source": {
@@ -1182,5 +1200,5 @@
         "php": ">=8.2"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.9.0"
+    "plugin-api-version": "2.11.0"
 }
