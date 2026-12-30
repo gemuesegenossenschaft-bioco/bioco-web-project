@@ -24,7 +24,10 @@ POLICY = ('wordpress/scripts/release-wordpress-preflight.sh',
           '.github/workflows/build-wordpress-release.yml',
           '.github/workflows/check-required-tests.py',
           '.github/workflows/wordpress-required-tests.json')
-DEPENDENCIES = ('.github/workflows/requirements-ci.txt', 'wordpress/composer.lock')
+# inputs() keeps only paths tracked at the candidate commit. The last entry left the
+# repository with #312; packages built before that commit still have to list it.
+DEPENDENCIES = ('.github/workflows/requirements-ci.txt', 'wordpress/composer.lock',
+                'frontend/package-lock.json')
 REPOSITORY = 'gemuesegenossenschaft-bioco/bioco-web-project'
 WORKFLOW = '.github/workflows/build-wordpress-release.yml'
 MAX_PACKAGE = 128 * 1024 * 1024

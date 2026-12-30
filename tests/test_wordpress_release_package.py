@@ -217,6 +217,75 @@ def test_offline_verification_rejects_tampering_and_stale_evidence(tmp_path, cha
     assert result.returncode != 0
 
 
+def reseal(receipt):
+    """Match the identity to edited inputs, so only the input comparison can reject them."""
+    fields = ('commit', 'source_tree', 'dependencies', 'policy', 'toolchain', 'checks')
+    body = json.dumps({key: receipt[key] for key in fields}, sort_keys=True, separators=(',', ':'))
+    receipt['validation_identity'] = hashlib.sha256(body.encode()).hexdigest()
+
+
+LEGACY_LOCK = 'frontend/package-lock.json'
+
+
+def cleanup_fixture(tmp_path):
+    """One package built before the legacy frontend left the repository, one after."""
+    repo, _, env = fixture(tmp_path)
+    (repo / 'wordpress/composer.lock').write_text('{"packages": []}\n')
+    lock = repo / LEGACY_LOCK
+    lock.parent.mkdir()
+    lock.write_text('{"lockfileVersion": 3}\n')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-qm', 'before cleanup')
+    before = git(repo, 'rev-parse', 'HEAD')
+    old = tmp_path / 'before'
+    result = command(repo, env, 'build', '--commit', before, '--output', str(old))
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads((old / 'receipt.json').read_text())
+    receipt['dependencies'][LEGACY_LOCK] = hashlib.sha256(lock.read_bytes()).hexdigest()
+    reseal(receipt)
+    (old / 'receipt.json').write_text(json.dumps(receipt))
+    git(repo, 'rm', '-qr', 'frontend')
+    git(repo, 'commit', '-qm', 'after cleanup')
+    after = git(repo, 'rev-parse', 'HEAD')
+    new = tmp_path / 'after'
+    result = command(repo, env, 'build', '--commit', after, '--output', str(new))
+    assert result.returncode == 0, result.stderr
+    return repo, env, {'before': (before, old), 'after': (after, new)}
+
+
+def test_receipts_from_before_and_after_the_legacy_cleanup_verify(tmp_path):
+    repo, env, packages = cleanup_fixture(tmp_path)
+    for era, (commit, directory) in packages.items():
+        dependencies = json.loads((directory / 'receipt.json').read_text())['dependencies']
+        assert (LEGACY_LOCK in dependencies) == (era == 'before')
+        result = command(repo, env, 'verify', '--commit', commit, '--directory', str(directory))
+        assert result.returncode == 0, era + ': ' + result.stderr
+
+
+@pytest.mark.parametrize('era,change', [
+    ('before', 'unexpected'), ('before', 'missing'), ('before', 'missing-legacy'), ('before', 'altered-legacy'),
+    ('after', 'unexpected'), ('after', 'missing'), ('after', 'legacy'),
+])
+def test_receipts_with_unexpected_or_missing_inputs_fail(tmp_path, era, change):
+    repo, env, packages = cleanup_fixture(tmp_path)
+    commit, directory = packages[era]
+    receipt = json.loads((directory / 'receipt.json').read_text())
+    dependencies = receipt['dependencies']
+    if change == 'unexpected':
+        dependencies['wordpress/package-lock.json'] = 'a' * 64
+    elif change == 'missing':
+        del dependencies['wordpress/composer.lock']
+    elif change == 'missing-legacy':
+        del dependencies[LEGACY_LOCK]
+    else:
+        dependencies[LEGACY_LOCK] = 'a' * 64
+    reseal(receipt)
+    (directory / 'receipt.json').write_text(json.dumps(receipt))
+    result = command(repo, env, 'verify', '--commit', commit, '--directory', str(directory))
+    assert result.returncode != 0
+    assert 'validation inputs do not match' in result.stderr
+
+
 def ci_fixture(tmp_path, configured=None):
     repo, commit, env = configured or fixture(tmp_path)
     env.update(GITHUB_ACTIONS='true', GITHUB_REPOSITORY='gemuesegenossenschaft-bioco/bioco-web-project',
