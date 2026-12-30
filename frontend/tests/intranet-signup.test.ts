@@ -388,6 +388,28 @@ describe('membership route + intranet forward wiring', () => {
     await expect(response.json()).resolves.toEqual({ success: true, forwarded: false })
   })
 
+  it('rejects "false" string acknowledgements before sending mail or forwarding', async () => {
+    process.env.INTRANET_SIGNUP_URL = INTRANET_URL
+    const { sendFormEmail } = await import('@/lib/email')
+    const fetchImpl = makeMockFetch(() => new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchImpl)
+
+    const { POST } = await import('@/app/api/forms/membership/route')
+    const response = await POST(
+      new Request('http://localhost/api/forms/membership', {
+        method: 'POST',
+        // Own rate-limit bucket: the other route tests share the default one.
+        headers: { 'x-forwarded-for': '203.0.113.41' },
+        body: JSON.stringify({ ...validPayload, commitmentAccepted: ['false', 'false', 'false', 'false'] }),
+      }) as any
+    )
+
+    expect(response.status).toBe(400)
+    expect((await response.json()).fieldErrors.commitment).toBeTruthy()
+    expect(sendFormEmail).not.toHaveBeenCalled()
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('omits forwarded entirely when INTRANET_SIGNUP_URL is unset', async () => {
     delete process.env.INTRANET_SIGNUP_URL
     const { sendFormEmail } = await import('@/lib/email')

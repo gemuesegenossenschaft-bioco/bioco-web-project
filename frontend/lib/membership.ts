@@ -38,7 +38,7 @@ function isCommitmentAcknowledgementComplete(commitmentAccepted?: boolean[]): bo
   return (
     Array.isArray(commitmentAccepted) &&
     commitmentAccepted.length === COMMITMENT_ITEM_COUNT &&
-    commitmentAccepted.every(Boolean)
+    commitmentAccepted.every((accepted) => accepted === true)
   )
 }
 
