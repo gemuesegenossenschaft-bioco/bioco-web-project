@@ -31,7 +31,8 @@ permissions:
 jobs:
   release:
     if: github.ref == 'refs/heads/wordpress'
-    runs-on: ubuntu-latest
+    # Playwright 1.58.0 unterstützt Ubuntu 26.04 nicht; Pin aufheben, sobald Playwright angehoben ist.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: staging
     steps:
