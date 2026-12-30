@@ -24,7 +24,8 @@ function bioco_trial_request_layout_definition(): array {
     $controls[] = bioco_form_layout_part('form-action', ['action' => 'submit', 'label' => 'Unverbindlich anfragen', 'pending_label' => 'Wird gesendet …']);
     // Same arrangement and saved design as the adopted public forms.
     $form = bioco_form_layout_row(bioco_import_form_design([
-        bioco_form_layout_row([bioco_form_layout_part('form-controller', bioco_form_controller_values('trial-request', $values))], 'bioco-form-controller'),
+        bioco_form_layout_row([bioco_form_layout_part('form-controller', bioco_form_controller_values('trial-request', $values)
+            + ['conflict_error' => 'Wir haben deine Anfrage bereits erhalten. Änderungen kannst du hier nicht mehr senden. Schreib uns dafür an info@bioco.ch.'])], 'bioco-form-controller'),
         bioco_form_layout_row($controls, 'bioco-form-fields'),
         bioco_form_layout_row([bioco_import_form_text('<p>' . esc_html($values['success_message']) . '</p>')], 'bioco-form-state-success'),
         bioco_form_layout_row([bioco_form_layout_part('form-action', ['action' => 'error-details', 'label' => $values['fallback_error']])], 'bioco-form-state-error'),

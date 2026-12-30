@@ -39,7 +39,7 @@ function bioco_form_catalog_options(string $catalog): array {
 
 function bioco_form_part_values(array $attrs): array {
     $values = [];
-    foreach (['form_type', 'field', 'label', 'help', 'placeholder', 'pending_label', 'success_message', 'fallback_error', 'captcha_error', 'transport_error', 'action', 'progress_label', 'thank_you_url', 'commitment_count', 'choice_value', 'label_html', 'allow_blank_label', 'choice_layout', 'default_value', 'checked', 'exact_options'] as $key) {
+    foreach (['form_type', 'field', 'label', 'help', 'placeholder', 'pending_label', 'success_message', 'fallback_error', 'captcha_error', 'transport_error', 'conflict_error', 'action', 'progress_label', 'thank_you_url', 'commitment_count', 'choice_value', 'label_html', 'allow_blank_label', 'choice_layout', 'default_value', 'checked', 'exact_options'] as $key) {
         $value = $attrs[$key]['innerContent']['desktop']['value'] ?? null;
         if (is_string($value)) $values[$key] = $value;
     }
@@ -68,6 +68,7 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
             foreach (['successMessage' => 'success_message', 'fallbackError' => 'fallback_error', 'captchaError' => 'captcha_error', 'transportError' => 'transport_error'] as $key => $field) {
                 $config[$key] = $values[$field] ?? '';
             }
+            if ($type === 'trial-request') $config['conflictError'] = $values['conflict_error'] ?? '';
             if ($type === 'membership') {
                 $config['thankYouUrl'] = $values['thank_you_url'] ?? '';
                 $catalog = function_exists('bioco_price_catalog') ? bioco_price_catalog() : null;

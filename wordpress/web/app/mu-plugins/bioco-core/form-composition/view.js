@@ -35,6 +35,11 @@
       else input.removeAttribute('aria-describedby');
     });
   }
+  /** A changed retry of a stored request can never succeed; its own saved text names the next step. */
+  function errorText(form, json) {
+    var config = configFor(form);
+    return (json && json.conflict && config.conflictError) || (json && json.error) || config.fallbackError || '';
+  }
   function syncValues(form) {
     var scope = scopeFor(form);
     var type = form.getAttribute('data-form');
@@ -58,7 +63,7 @@
     own(scope, '.bioco-form-state-error').forEach(function (element) {element.hidden = state !== 'error';});
     own(scope, '.bioco-form-state-pending').forEach(function (element) {element.hidden = state !== 'pending';});
     own(scope, '.bioco-form-fields').forEach(function (element) {element.hidden = state === 'success';});
-    if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = (json && json.error) || configFor(form).fallbackError || '';});
+    if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = errorText(form, json);});
     if (state === 'pending') fieldErrors(form, null);
     if (state === 'success') {
       own(scope, '[data-native-form-control]').forEach(function (input) {input.disabled = true;});
@@ -121,6 +126,7 @@
       configFor: configFor,
       submitButtonFor: function () {return buttons[0];},
       onState: stateFor,
+      errorText: function (json) {return errorText(form, json);},
       messageText: function (target, text, error) {return error && own(scope, '.bioco-form-state-error').length ? '' : text;},
       onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {

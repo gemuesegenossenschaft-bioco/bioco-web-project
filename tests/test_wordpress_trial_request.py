@@ -23,11 +23,29 @@ $mails=[]; $network=[]; $record_at_mail=null; $routes=[]; $hooks=[]; $menus=[];
 function add_action($name,$callback,...$args) {$GLOBALS['hooks'][$name][]=$callback;}
 function register_rest_route($namespace,$route,$args) {$GLOBALS['routes'][$namespace.$route]=$args;}
 function __($text,...$args) {return $text;}
-function get_option($key,$default=false) {return $GLOBALS['options'][$key] ?? $default;}
+// Like WordPress: an absent option is remembered until the cache entry is removed.
+$cache=['options'=>['notoptions'=>[]]];
+function wp_cache_get($key,$group) {return $GLOBALS['cache'][$group][$key] ?? false;}
+function wp_cache_set($key,$value,$group) {$GLOBALS['cache'][$group][$key]=$value; return true;}
+function wp_cache_delete($key,$group) {unset($GLOBALS['cache'][$group][$key]); return true;}
+function get_option($key,$default=false) {
+    if (isset($GLOBALS['cache']['options']['notoptions'][$key])) return $default;
+    if (!array_key_exists($key,$GLOBALS['options'])) {$GLOBALS['cache']['options']['notoptions'][$key]=true; return $default;}
+    return $GLOBALS['options'][$key];
+}
+// Another request stores the same submission between this request's lookup and its insert.
+function compete($key,$record) {
+    if (!isset($GLOBALS['scenario']['race']) || array_key_exists($key,$GLOBALS['options'])) return;
+    foreach ($GLOBALS['scenario']['race'] as $field=>$value) $record['data'][$field]=$value;
+    $record['fingerprint']=hash('sha256',json_encode($record['data'])); $record['created_at']='competitor';
+    $GLOBALS['options'][$key]=$record;
+}
+function maybe_serialize($v) {return serialize($v);}
 function add_option($key,$value,$deprecated='',$autoload=true) {
     if ($GLOBALS['scenario']['storage_failure'] ?? false) return false;
     if (array_key_exists($key,$GLOBALS['options'])) return false;
-    if ($autoload !== false) throw new Exception('Personal data must not autoload');
+    compete($key,$value); // WordPress overwrites a concurrent row and still reports success.
+    unset($GLOBALS['cache']['options']['notoptions'][$key]);
     $GLOBALS['options'][$key]=$value; return true;
 }
 function update_option($key,$value,$autoload=null) {$GLOBALS['options'][$key]=$value; return true;}
@@ -71,6 +89,18 @@ function admin_url($s) {return '/wp-admin/'.$s;}
 function maybe_unserialize($s) {return unserialize($s);}
 class DB {
     public $options='prefix_options'; public $queries=0;
+    function suppress_errors($on) {$was=$this->suppressed; $this->suppressed=$on; return $was;}
+    public $suppressed=false;
+    // The unique option name decides, whatever a cached lookup said before.
+    function insert($table,$row) {
+        if ($table!==$this->options || !in_array($row['autoload'],['off','no'],true)) throw new Exception('Personal data must not autoload');
+        if (!$this->suppressed) throw new Exception('A duplicate would log personal data');
+        if ($GLOBALS['scenario']['storage_failure'] ?? false) return false;
+        compete($row['option_name'],unserialize($row['option_value']));
+        if (array_key_exists($row['option_name'],$GLOBALS['options'])) return false;
+        $GLOBALS['options'][$row['option_name']]=unserialize($row['option_value']);
+        return 1;
+    }
     function prepare($sql,...$args) {return $args;}
     function get_results($args) {
         $this->queries++;
@@ -159,6 +189,7 @@ def test_retry_succeeds_after_the_depot_list_or_the_day_changed(later):
 def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported():
     changed = submit(valid(), valid(depot='Müller & Co'))
     assert [r['status'] for r in changed['responses']] == [200, 400]
+    assert changed['responses'][1]['data']['conflict'] is True
     assert next(iter(changed['records'].values()))['data']['depot'] == 'Baden'
     failed = submit(storage_failure=True)
     assert failed['responses'][0]['status'] == 502
@@ -180,7 +211,7 @@ def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported(
 def test_invalid_input_names_the_field_and_has_no_effect(field, value):
     result = submit(valid(**{field: value}))
     answer = result['responses'][0]
-    assert answer['status'] == 400 and answer['data']['success'] is False
+    assert answer['status'] == 400 and answer['data']['success'] is False and 'conflict' not in answer['data']
     assert list(answer['data']['fieldErrors']) == [field] and answer['data']['fieldErrors'][field]
     assert result['records'] == [] and result['mails'] == []
 
@@ -225,6 +256,23 @@ def test_depot_title_becomes_one_line_of_plain_text(title, name):
 def test_without_depot_records_no_request_can_be_accepted():
     result = submit(depots=[])
     assert list(result['responses'][0]['data']['fieldErrors']) == ['depot']
+
+
+def test_simultaneous_identical_request_neither_mails_nor_overwrites():
+    result = submit(race={})
+    answer = result['responses'][0]
+    assert answer['status'] == 200
+    record, = result['records'].values()
+    assert record['created_at'] == 'competitor' and record['receipt'] == answer['data']['receipt']
+    assert result['mails'] == []
+
+
+def test_simultaneous_different_request_is_a_conflict_and_keeps_the_first():
+    result = submit(race={'notes': 'Zuerst gespeichert'})
+    assert result['responses'][0]['status'] == 400 and result['responses'][0]['data']['conflict'] is True
+    record, = result['records'].values()
+    assert record['data']['notes'] == 'Zuerst gespeichert' and record['created_at'] == 'competitor'
+    assert result['mails'] == []
 
 
 def test_admin_lists_requests_apart_from_memberships():

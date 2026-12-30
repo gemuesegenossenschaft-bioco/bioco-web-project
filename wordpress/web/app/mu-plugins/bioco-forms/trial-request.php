@@ -69,9 +69,10 @@ function bioco_forms_handle_trial_request(WP_REST_Request $request) {
 
     $record = bioco_forms_submission_accept(BIOCO_TRIAL_REQUEST_KEY . $id, $data, 'probeabo-' . $id);
     if ($record['status'] !== 'accepted') {
+        // `conflict` lets the form say that the original request is stored; its text is saved in Divi.
         return new WP_REST_Response([
             'success' => false, 'error' => $GLOBALS['bioco_forms_generic_error'], 'fieldErrors' => $record['fieldErrors'] ?? [],
-        ], $record['status'] === 'validation' ? 400 : 502);
+        ] + (empty($record['conflict']) ? [] : ['conflict' => true]), $record['status'] === 'validation' ? 400 : 502);
     }
 
     // The request is stored. A failed notification must never invite a second one.

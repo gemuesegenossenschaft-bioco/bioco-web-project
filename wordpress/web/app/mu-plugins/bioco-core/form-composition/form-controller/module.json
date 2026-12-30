@@ -166,6 +166,32 @@
         }
       }
     },
+    "conflict_error": {
+      "type": "object",
+      "selector": "{{selector}}",
+      "settings": {
+        "innerContent": {
+          "groupType": "group-item",
+          "item": {
+            "groupSlug": "contentFields",
+            "attrName": "conflict_error.innerContent",
+            "label": "Anfrage bereits gespeichert (nur Probeabo)",
+            "priority": 51,
+            "render": true,
+            "component": {
+              "name": "divi/textarea",
+              "type": "field"
+            },
+            "features": {
+              "responsive": false,
+              "hover": false,
+              "sticky": false,
+              "preset": "content"
+            }
+          }
+        }
+      }
+    },
     "commitment_count": {
       "type": "object",
       "selector": "{{selector}}",

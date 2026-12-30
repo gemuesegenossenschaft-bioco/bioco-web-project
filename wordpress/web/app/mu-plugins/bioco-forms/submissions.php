@@ -2,6 +2,26 @@
 /** Durable private form submissions: one option per submission, stored before any mail. */
 if (!defined('ABSPATH')) exit;
 
+/**
+ * True only for the request that created the row. add_option() cannot tell: for a row that appeared
+ * after its own lookup it overwrites the row and reports success, so both requests would send mail.
+ */
+function bioco_forms_submission_insert(string $key, array $record): bool {
+    global $wpdb;
+    // The unique option name refuses a duplicate. wpdb would log that query with the personal data in it.
+    $suppressed = $wpdb->suppress_errors(true);
+    $inserted = $wpdb->insert($wpdb->options, ['option_name' => $key, 'option_value' => maybe_serialize($record), 'autoload' => 'off']);
+    $wpdb->suppress_errors($suppressed);
+    // The next get_option() must see the row, whoever created it.
+    $absent = wp_cache_get('notoptions', 'options');
+    if (is_array($absent) && isset($absent[$key])) {
+        unset($absent[$key]);
+        wp_cache_set('notoptions', $absent, 'options');
+    }
+    wp_cache_delete($key, 'options');
+    return $inserted === 1;
+}
+
 /** The first request with this key stores the data; an identical retry returns the stored receipt. */
 function bioco_forms_submission_accept(string $key, array $data, string $receipt): array {
     $fingerprint = hash('sha256', wp_json_encode($data));
@@ -11,13 +31,13 @@ function bioco_forms_submission_accept(string $key, array $data, string $receipt
         'fingerprint' => $fingerprint, 'data' => $data,
         'created_at' => gmdate('c'), 'notification' => 'pending',
     ];
-    // One unique option insertion durably stores the entire registration.
+    // One unique row durably stores the entire registration.
     // No record/mail side effects occur unless this request wins the insert.
-    if (add_option($key, $accepted, '', false)) return $accepted + ['replayed' => false];
+    if (bioco_forms_submission_insert($key, $accepted)) return $accepted + ['replayed' => false];
     $existing = get_option($key, []);
     if (!$existing) return ['status' => 'unavailable'];
     if (($existing['fingerprint'] ?? '') !== $fingerprint) {
-        return ['status' => 'validation', 'fieldErrors' => ['submissionId' => bioco_forms_message('shared', 'generic')]];
+        return ['status' => 'validation', 'conflict' => true, 'fieldErrors' => ['submissionId' => bioco_forms_message('shared', 'generic')]];
     }
     if (($existing['status'] ?? '') !== 'accepted' || ($existing['adapter'] ?? '') !== 'local') {
         return ['status' => 'unavailable'];

@@ -34,7 +34,9 @@ Mitgliedschaftsanmeldungen als private Option (`bioco_trial_request_…`). Die
 Benachrichtigung geht an `BIOCO_FORMS_RECIPIENT`, sonst an `info@bioco.ch`.
 Schlägt sie fehl, bleibt die Anfrage erhalten und gilt für die absendende Person
 als eingegangen. Eine Wiederholung mit denselben Daten erzeugt weder einen zweiten
-Eintrag noch ein zweites Mail.
+Eintrag noch ein zweites Mail. Ändert jemand nach einer verlorenen Antwort die
+Angaben und sendet erneut, bleibt die erste Anfrage gespeichert. Das Formular zeigt
+dann die Meldung «Anfrage bereits gespeichert» aus der Formular-Verbindung in Divi.
 
 Anders als die Mitgliedschaft hat das Formular keinen Testmodus: Auf Staging
 sendet es über den dort eingerichteten Mailversand.

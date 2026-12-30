@@ -36,11 +36,21 @@ function rest_url($path) {return 'https://trial-form.test/wp-json/'.$path;}
 function home_url($path) {return 'https://trial-form.test'.$path;}
 function wp_enqueue_script(...$args) {} function wp_enqueue_style(...$args) {}
 function bioco_forms_turnstile_config() {return ['configured'=>true,'site_key'=>'fixture-key'];}
-function bioco_catalog_names($kind) {if($kind!=='depots')throw new Exception('wrong catalog'); return $GLOBALS['scenario']['depots'];}
+function get_option($key,$default=false) {return $default;}
+// Depot records as WordPress stores them: `&` as an entity, plus one internal record and one draft.
+function depot_records() {
+    $records=[]; $id=100;
+    foreach ($GLOBALS['scenario']['depots'] as $name) $records[]=(object)['ID'=>$id++,'post_title'=>str_replace('&','&amp;',$name),'post_status'=>'publish'];
+    return [...$records,(object)['ID'=>1,'post_title'=>'Internes Depot','post_status'=>'publish'],(object)['ID'=>2,'post_title'=>'Entwurf','post_status'=>'draft']];
+}
+function metadata_exists($type,$id,$key) {return $id===1 && $key==='depot_public';}
+function get_post_meta($id,$key,$single) {return '';}
 function current_user_can($cap) {return $GLOBALS['scenario']['admin'] ?? true;}
 function post_type_exists($type) {return true;} function taxonomy_exists($type) {return true;}
 function get_post_stati() {return ['publish','draft','trash'];}
-function get_posts($args) {return array_values(array_filter($GLOBALS['posts'],fn($p)=>$p->post_type===$args['post_type']&&$p->post_name===$args['name']));}
+function get_posts($args) {
+    if ($args['post_type']==='bioco_depot') return array_values(array_filter(depot_records(),fn($p)=>in_array($p->post_status,(array)$args['post_status'],true)));
+    return array_values(array_filter($GLOBALS['posts'],fn($p)=>$p->post_type===$args['post_type']&&$p->post_name===$args['name']));}
 function wp_insert_post($data,$error=false) {$id=count($GLOBALS['posts'])+1;$GLOBALS['posts'][$id]=(object)(['ID'=>$id]+$data);return $id;}
 class WP_Error {function get_error_message() {return 'term failure';}}
 function is_wp_error($v) {return $v instanceof WP_Error;}
@@ -50,6 +60,7 @@ require 'tests/fixtures/wp-block-parser/class-wp-block-parser.php';
 function parse_blocks($v) {return (new WP_Block_Parser())->parse($v);}
 WP_SERIALIZER
 $plugins='wordpress/web/app/mu-plugins/';
+require $plugins.'bioco-content/catalog.php';
 require $plugins.'bioco-core/includes/native-form-composition.php';
 require $plugins.'bioco-core/includes/native-form-templates.php';
 require $plugins.'bioco-core/includes/record-library.php';
@@ -236,6 +247,36 @@ def test_browser_submits_exactly_the_record_names(browser):
         assert options.evaluate_all('(all)=>all.map(o=>o.textContent)') == ['Bitte wählen', *names]
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('native_error_row', [True, False])
+def test_changed_retry_of_a_stored_request_names_the_next_step(browser, rendered, native_error_row):
+    markup = rendered['public']
+    if not native_error_row:
+        markup = markup.replace('bioco-form-state-error', 'removed-by-editor')
+    page, context = open_page(browser, markup)
+    try:
+        fill(page)
+        conflict = {'status': 400, 'body': {'success': False, 'error': 'Allgemeiner Fehler', 'conflict': True, 'fieldErrors': {'submissionId': 'Allgemeiner Fehler'}}}
+        page.evaluate('(answer)=>window.answers.push(answer)', conflict)
+        page.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
+        shown = page.locator('.bioco-form-state-error' if native_error_row else '.form-message')
+        assert shown.is_visible() and 'bereits erhalten' in shown.inner_text() and 'info@bioco.ch' in shown.inner_text()
+        assert page.get_by_text('Allgemeiner Fehler').count() == 0
+        # Another attempt keeps the identity, so it cannot create a second request.
+        page.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('window.traffic.length===2')
+        assert page.evaluate('window.traffic[0].submissionId===window.traffic[1].submissionId')
+    finally:
+        context.close()
+
+
+def test_conflict_text_is_a_saved_divi_field(rendered):
+    controller, = [n for n in walk(rendered['blocks']) if n['blockName'] == 'bioco-divi/form-controller']
+    assert 'bereits erhalten' in saved(controller, 'conflict_error')
+    module = json.loads((CORE / 'form-composition/form-controller/module.json').read_text())
+    assert module['attributes']['conflict_error']['settings']['innerContent']['item']['component']['name'] == 'divi/textarea'
 
 
 def test_two_copies_use_separate_identities_and_past_dates_are_refused(browser, rendered):
