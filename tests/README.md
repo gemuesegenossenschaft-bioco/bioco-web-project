@@ -5,8 +5,8 @@ Written for the Divi test-consolidation pass (2026-09); update it when the surfa
 
 ## Runtime map (what is actually live)
 
-- **Production:** WordPress with Divi since 9 October 2026. Next.js and ProcessWire
-  are retained as rollback/recovery sources. This suite verifies repository behavior;
+- **Production:** WordPress with Divi since 9 October 2026. The former
+  system was removed from the repository (#312). This suite verifies repository behavior;
   passing it does not establish the deployed production code or database state.
 - **WordPress staging:** Softaculous-managed WordPress at `staging.bioco.ch` — Softaculous owns
   Core, database and admin; the repo ships only own code into `wp-content/`
@@ -196,7 +196,7 @@ What the guard does not cover:
 | File | Status | Behaviour |
 | --- | --- | --- |
 | `test_wordpress_events_semantics.py` | keep | Event status semantics: wall-clock preservation under UTC/Zurich, date-based upcoming/past filtering, escape-hatch removal, type filter, ordering. |
-| `test_wordpress_content_routes.py` | keep | Redirect contract vs Next config, query-string normalisation, event single routes, font sources, navigation contract living outside the theme. |
+| `test_wordpress_content_routes.py` | keep | Redirect contract vs the vendored reference in `fixtures/legacy-reference/`, query-string normalisation, event single routes, font sources, navigation contract living outside the theme. |
 
 ### Assets & integrations
 
