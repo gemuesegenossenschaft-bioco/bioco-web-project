@@ -11,9 +11,9 @@ function bioco_depot_adoption_source(array $leaf): array {
     }
     $metadata = json_decode(file_get_contents(dirname(__DIR__, 2) . '/bioco-core/native-modules/depot-map/module.json'), true, 512, JSON_THROW_ON_ERROR);
     $attrs = $leaf['attrs'] ?? [];
-    // Existing saved maps retain the pre-catalog local rows even though the
-    // current editor schema no longer exposes that field. Keep them intact.
-    $allowed = array_unique([...array_diff(array_keys($metadata['attributes']), ['module']), 'locations']);
+    // Existing saved maps retain local rows and the address order even though the
+    // current editor schema no longer exposes those fields. Keep them intact.
+    $allowed = array_unique([...array_diff(array_keys($metadata['attributes']), ['module', 'recordsNotice']), 'locations', 'card_order']);
     if (array_diff(array_keys($attrs), array_merge($allowed, ['module', 'builderVersion']))) throw new RuntimeException('Unknown depot map field.');
     $module = $attrs['module'] ?? [];
     if (!is_array($module) || array_diff(array_keys($module), ['meta', 'advanced', 'decoration'])) throw new RuntimeException('Unknown depot map control group.');
@@ -24,14 +24,13 @@ function bioco_depot_adoption_source(array $leaf): array {
     }
     foreach ($allowed as $field) bioco_record_adoption_value($attrs, $field, null);
     $copy = [];
-    foreach (['intro', 'locations_heading', 'route_label', 'empty_message', 'card_order'] as $field) {
+    foreach (['intro', 'locations_heading', 'route_label', 'empty_message'] as $field) {
         $copy[$field] = bioco_record_adoption_value($attrs, $field, null);
     }
     if ($copy['intro'] === null) $copy['intro'] = '';
     if ($copy['locations_heading'] === null) $copy['locations_heading'] = 'Standorte';
     if ($copy['route_label'] === null) $copy['route_label'] = 'Route planen →';
     if ($copy['empty_message'] === null) $copy['empty_message'] = 'Noch keine Standorte hinterlegt.';
-    if ($copy['card_order'] === null) $copy['card_order'] = 'name_first';
     $show = bioco_record_adoption_value($attrs, 'show_address_list', true);
     if (!in_array($show, [true, false], true)) throw new RuntimeException('Invalid address-list state.');
     return $copy;

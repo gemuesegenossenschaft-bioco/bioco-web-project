@@ -26,8 +26,7 @@ function bioco_record_native_query(array $data, array $attrs): array {
             'orderby' => ['menu_order' => 'ASC', 'title' => 'ASC']]);
         $public_ids = [];
         foreach ($posts as $post) {
-            if (metadata_exists('post', $post->ID, 'depot_public') && !get_post_meta($post->ID, 'depot_public', true)) continue;
-            $public_ids[] = (int) $post->ID;
+            if (bioco_depot_is_public((int) $post->ID)) $public_ids[] = (int) $post->ID;
         }
         $args['post__in'] = $public_ids ?: [0];
         $args['orderby'] = 'post__in';

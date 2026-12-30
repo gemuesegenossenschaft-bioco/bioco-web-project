@@ -15,6 +15,8 @@ GROUPS = [json.loads(p.read_text()) for p in (CORE / 'acf-json').glob('*.json')]
 FIELDS = {f['key']: f for group in GROUPS for f in group['fields']}
 COMPONENTS = re.findall(r"'([a-z_]+)' => 'bioco/([a-z-]+)'", (CORE / 'includes/dynamic-sections.php').read_text().split('function bioco_dynamic_marker_html')[0])
 EVENT_COMPONENTS = {'events_feed', 'schnuppertage'}
+# Components whose rows live in a WordPress menu show where to edit them.
+RECORD_NOTICES = {'depot_map': 'bioco/depot-records'}
 EVENT_COMPATIBILITY = Path(__file__).with_name('contracts') / 'event-fields-v1.json'
 
 
@@ -22,6 +24,8 @@ def fields_of(fields):
     for field in fields:
         if field['type'] == 'clone':
             yield from fields_of([FIELDS[key] for key in field['clone']])
+        elif field['type'] == 'message':
+            continue  # Editor guidance, not a saved value.
         else:
             yield field
 
@@ -91,6 +95,8 @@ def build(components=None, *, check=False):
             check_event_compatibility(component, compatibility[component], schema[component])
             check_event_compatibility(component, previous.get(component, {}), schema[component])
         meta = {'name': 'bioco-divi/' + slug, 'title': group['title'], 'titles': group['title'], 'category': 'module', 'moduleIcon': TEMPLATE['moduleIcon'], 'moduleClassName': 'bioco_' + component, 'moduleOrderClassName': 'bioco_' + component, 'attributes': {'module': copy.deepcopy(TEMPLATE['attributes']['module'])}, 'settings': {'content': 'auto', 'design': 'auto', 'advanced': 'auto', 'groups': {'contentFields': {'panel': 'content', 'priority': 10, 'groupName': 'contentFields', 'multiElements': True, 'component': {'name': 'divi/composite', 'props': {'groupLabel': 'Inhalt', 'preset': 'content'}}}}}, 'customCssFields': {}}
+        if component in RECORD_NOTICES:
+            meta['attributes']['recordsNotice'] = {'type': 'object', 'selector': '{{selector}}', 'settings': {'innerContent': {'groupType': 'group-item', 'item': {'groupSlug': 'contentFields', 'attrName': 'recordsNotice.innerContent', 'label': 'Standorte', 'priority': 1, 'render': True, 'features': {'responsive': False, 'hover': False, 'sticky': False, 'preset': 'content'}, 'component': {'name': RECORD_NOTICES[component], 'type': 'field'}}}}}
         for priority, (name, spec) in enumerate(schema[component].items(), 1):
             shared_message = name in message_schema.get(slug, [])
             control = 'divi/richtext' if spec['type'] == 'richtext' else 'divi/text' if spec['type'] == 'text' and not spec.get('choices') else 'bioco/' + component + '-' + name

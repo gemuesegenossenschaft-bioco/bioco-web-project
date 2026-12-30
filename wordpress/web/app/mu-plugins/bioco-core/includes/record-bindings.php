@@ -55,13 +55,12 @@ function bioco_record_binding_value($value, array $context) {
     $id = bioco_record_binding_id($context, 'bioco_' . $kind, $loop !== '');
     if (!$id) return '';
     if ($kind === 'depot') {
-        if (post_password_required($id)) return '';
-        if (metadata_exists('post', $id, 'depot_public') && !get_post_meta($id, 'depot_public', true)) return '';
+        if (!bioco_depot_is_public($id)) return '';
+        // Saved cards may still carry the retired address binding. Keep resolving it to nothing.
+        if ($field === 'address') return '';
         if ($field === 'name') return esc_html(get_the_title($id));
-        if ($field === 'address') return esc_html((string) get_post_meta($id, 'depot_public_address', true));
         if ($field === 'route_url') {
             $lat = get_post_meta($id, 'depot_lat', true); $lng = get_post_meta($id, 'depot_lng', true);
-            if (!is_numeric($lat) || !is_numeric($lng) || abs((float) $lat) > 90 || abs((float) $lng) > 180) return '';
             return esc_url_raw('https://www.google.com/maps/dir/?api=1&destination=' . rawurlencode($lat . ',' . $lng));
         }
         $website = (string) get_post_meta($id, 'depot_website', true);
@@ -106,6 +105,7 @@ function bioco_record_loop_preview($response, $server, $request) {
             if (!str_starts_with($name, 'loop_' . $type . '_')) continue;
             $item[substr($name, 5)] = bioco_record_binding_value('', ['name' => $name, 'loop_id' => $id]);
         }
+        if ($type === 'bioco_depot') $item['bioco_depot_address'] = '';
     }
     unset($item);
     $response->set_data($data);

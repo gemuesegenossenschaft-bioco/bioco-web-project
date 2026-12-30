@@ -1059,23 +1059,15 @@
     },
     "arrangement": {
       "type": "text",
-      "label": "Karte und Adressen",
+      "label": "Karte und Depotliste",
       "choices": {
         "stacked": "Unter der Karte",
         "side_by_side": "Neben der Karte ab Desktopbreite"
       }
     },
-    "card_order": {
-      "type": "text",
-      "label": "Reihenfolge der Adressangaben",
-      "choices": {
-        "name_first": "Name vor Adresse",
-        "address_first": "Adresse vor Name"
-      }
-    },
     "show_address_list": {
       "type": "toggle",
-      "label": "Eingebaute Adressliste anzeigen"
+      "label": "Eingebaute Depotliste anzeigen"
     }
   },
   "geisshof_map": {

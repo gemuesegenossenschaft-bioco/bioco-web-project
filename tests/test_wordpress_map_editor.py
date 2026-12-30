@@ -19,6 +19,7 @@ BASE = r'''
 define('ABSPATH','/');
 $state=json_decode(stream_get_contents(STDIN),true);
 function add_filter(...$args){}
+function add_action(...$args){}
 function esc_html($v){return htmlspecialchars((string)$v,ENT_QUOTES);}
 function esc_attr($v){return esc_html($v);}
 function esc_url($v){return esc_html($v);}
@@ -40,6 +41,7 @@ function get_posts($args){
 }
 function bioco_native_extract_wrapper($attrs){return ['className'=>$attrs['class']??''];}
 function bioco_native_render_mode(){return 'public';}
+require 'wordpress/web/app/mu-plugins/bioco-content/catalog.php';
 require 'wordpress/web/app/mu-plugins/bioco-core/includes/helpers.php';
 require 'wordpress/web/app/mu-plugins/bioco-core/includes/record-bindings.php';
 require 'wordpress/web/app/mu-plugins/bioco-core/includes/record-layout-runtime.php';
@@ -75,7 +77,7 @@ echo json_encode(compact('query','bound','private','draft','unrelated'));
     assert result['query']['query_args']['post__in'] == [2, 1]
     assert result['query']['query_args']['orderby'] == 'post__in'
     assert result['query']['query_args']['posts_per_page'] == -1
-    assert result['bound'] == {'name': 'Baden', 'address': 'Bahnhof 1',
+    assert result['bound'] == {'name': 'Baden', 'address': '',
                                'website': 'https://example.test/depot', 'website_label': 'Zum Depot',
                                'route_url': 'https://www.google.com/maps/dir/?api=1&destination=47.47%2C8.30'}
     assert result['private'] == result['draft'] == ''
@@ -85,7 +87,7 @@ echo json_encode(compact('query','bound','private','draft','unrelated'));
     assert php(code, {'records': reordered})['query']['query_args']['post__in'] == [1, 2]
 
 
-@pytest.mark.parametrize('field', ['name', 'address', 'website', 'website_label', 'route_url'])
+@pytest.mark.parametrize('field', ['name', 'website', 'website_label', 'route_url'])
 def test_password_protected_published_depot_does_not_expose_binding_values(field):
     data = records()
     data['1']['protected'] = True
@@ -93,6 +95,90 @@ def test_password_protected_published_depot_does_not_expose_binding_values(field
     assert php(code, {'records': data, 'field': field}) == ''
     data['1']['protected'] = False
     assert php(code, {'records': data, 'field': field}) != ''
+
+
+@pytest.mark.parametrize('lat,lng', [('', ''), ('47.5', ''), ('', '8.2'), ('abc', '8.2'), ('91', '8.2'),
+                                    ('47.5', '181'), (None, None)])
+def test_new_depot_needs_valid_coordinates_for_map_list_and_loop(lat, lng):
+    data = records()
+    meta = {key: value for key, value in [('depot_lat', lat), ('depot_lng', lng)] if value is not None}
+    data['5'] = {'type': 'bioco_depot', 'status': 'publish', 'title': 'Neues Depot', 'order': 3, 'meta': meta}
+    code = BASE + r'''
+echo json_encode(['map'=>array_column(bioco_catalog_rows('depots'),'name'),
+ 'loop'=>bioco_record_native_query(['query_args'=>[]],['class'=>'bioco-depot-loop'])['query_args']['post__in'],
+ 'name'=>bioco_record_binding_value('x',['name'=>'loop_bioco_depot_name','loop_id'=>5])]);
+'''
+    assert php(code, {'records': data}) == {'map': ['Früher', 'Baden'], 'loop': [2, 1], 'name': ''}
+    data['5']['meta'] = {'depot_lat': '47.5', 'depot_lng': '8.2'}
+    assert php(code, {'records': data}) == {'map': ['Früher', 'Baden', 'Neues Depot'], 'loop': [2, 1, 5], 'name': 'Neues Depot'}
+    data['5']['order'] = 0
+    assert php(code, {'records': data})['map'] == ['Neues Depot', 'Früher', 'Baden']
+
+
+def test_password_protected_depot_is_absent_from_map_and_loop():
+    data = records()
+    data['1']['protected'] = True
+    code = BASE + r'''
+echo json_encode(['map'=>array_column(bioco_catalog_rows('depots'),'name'),
+ 'loop'=>bioco_record_native_query(['query_args'=>[]],['class'=>'bioco-depot-loop'])['query_args']['post__in']]);
+'''
+    assert php(code, {'records': data}) == {'map': ['Früher'], 'loop': [2]}
+
+
+def test_divi_offers_no_retired_depot_fields_and_links_to_the_records():
+    """Goni typed a depot into rows the renderer ignores; no such control may return."""
+    schema = json.loads((CORE / 'native-modules/fields.json').read_text())['depot_map']
+    module = json.loads((CORE / 'native-modules/depot-map/module.json').read_text())
+    for field in ['locations', 'card_order']:
+        assert field not in schema and field not in module['attributes']
+    assert not any(spec['type'] == 'rows' for spec in schema.values())
+    notice = module['attributes']['recordsNotice']['settings']['innerContent']['item']
+    assert notice['component']['name'] == 'bioco/depot-records'
+    assert 'recordsNotice' not in schema
+    bindings = json.loads((CORE / 'includes/record-bindings.json').read_text())['depot']['fields']
+    assert set(bindings) == {'name', 'website', 'website_label', 'route_url'}
+
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as browser_api:
+        browser = browser_api.chromium.launch()
+        page = browser.new_page()
+        page.set_content('<div></div>')
+        page.evaluate("""([metadata, fields]) => {
+          window.controls = {};
+          window.React = {createElement: (tag, props, ...children) => ({tag, props, children}), Fragment: 'f'};
+          window.divi = {fieldLibrary: {registerFieldComponent: c => controls[c.name] = c.component},
+                         moduleLibrary: {registerModule() {}}};
+          window.BiocoNativeModulesData = {modules: [{component: 'depot_map', metadata, fields}],
+                                           depotRecordsUrl: 'https://example.test/wp-admin/edit.php?post_type=bioco_depot'};
+        }""", [module, schema])
+        page.add_script_tag(path=str(CORE / 'native-modules/editor.js'))
+        rendered = page.evaluate("controls['bioco/depot-records']({})")
+        browser.close()
+    text, link = rendered['children']
+    assert 'WordPress-Menü «Depots»' in text
+    assert link['tag'] == 'a' and link['props']['href'].endswith('edit.php?post_type=bioco_depot')
+
+
+def test_saved_modules_with_retired_attributes_still_render_only_records():
+    code = BASE.replace('function bioco_native_extract_wrapper($attrs){return [\'className\'=>$attrs[\'class\']??\'\'];}\n', '')
+    code = code.replace("function bioco_native_render_mode(){return 'public';}\n", '')
+    code += r'''
+class WP_Error {function __construct(...$args){}}
+function wp_doing_ajax(){return false;} function is_admin(){return false;}
+function wp_enqueue_script(...$a){} function wp_enqueue_style(...$a){} function get_the_ID(){return 9;}
+function bioco_forms_view_script_handle($name){return $name;}
+require 'wordpress/web/app/mu-plugins/bioco-core/includes/dynamic-sections.php';
+require 'wordpress/web/app/mu-plugins/bioco-core/includes/native-modules.php';
+$value=fn($v)=>['innerContent'=>['desktop'=>['value'=>$v]]];
+$block=(object)['block_type'=>(object)['name'=>'bioco-divi/depot-map']];
+$attrs=['locations'=>$value([['name'=>'LOCAL TURGI','lat'=>47.4,'lng'=>8.2,'description'=>'LOCAL TEXT'],'malformed']),
+ 'card_order'=>$value('address_first'),'intro'=>$value('Hinweis'),'zoom'=>$value(14)];
+echo json_encode(bioco_native_render_block($attrs,'',$block,null));
+'''
+    html = php(code, {'records': records()})
+    assert 'LOCAL' not in html and 'Bahnhof 1' not in html and 'PRIVATE' not in html
+    assert 'Hinweis' in html and 'data-zoom="14"' in html
+    assert html.index('<strong>Früher</strong>') < html.index('<strong>Baden</strong>')
 
 
 def test_bad_website_is_not_a_divi_button_destination():

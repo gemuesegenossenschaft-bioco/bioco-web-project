@@ -5,7 +5,7 @@
   },
   "depot": {
     "groups": {"": "Depot", "loop_": "Depot in der Schleife"},
-    "fields": {"name": ["Name", "text"], "address": ["Öffentliche Adresse", "text"], "website": ["Geprüfte Website", "url"], "website_label": ["Website-Linktext", "text"], "route_url": ["Route", "url"]}
+    "fields": {"name": ["Name", "text"], "website": ["Geprüfte Website", "url"], "website_label": ["Website-Linktext", "text"], "route_url": ["Route", "url"]}
   },
   "vegetable": {
     "groups": {"": "Gemüse", "loop_": "Gemüse in der Schleife"},

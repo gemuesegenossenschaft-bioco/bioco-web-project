@@ -1,9 +1,9 @@
 # Depot public fields
 
-The owner confirmed that existing depot names and map coordinates stay public. Detailed descriptions stay private. Turgi and Lauffohr need approved data before they can be added.
+Public output is an allowlist: depot name, map position (coordinates and the route link derived from them) and website link with its label. This applies to HTML, embedded marker JSON, map popups, the built-in list and Divi loop bindings. The record type has no public REST route.
 
-`depot_description` retains the existing private values. It no longer supplies anonymous HTML, embedded marker JSON, address cards or map popups. An explicit public address and website may be maintained in the new depot fields. Empty public fields remain empty. Setting the visibility field to false hides the record without deleting it.
+`depot_description` and `depot_public_address` keep their stored values but supply no public output. The second field is now labelled "Adresse (intern)"; its name stays so that no value is lost. Setting `depot_public` to false hides the record without deleting it. Records without valid coordinates or with a password are left out of the map, the list and the loop.
 
-Existing website actions need a separate adoption before production promotion. Use only URLs already emitted as links on the current public depot page. Review the private URL-only plan against the captured record ID, title, coordinates, description hash and absence of existing public fields. Export the private before state, refuse changed records, and write only the reviewed website and label fields. Never copy recovered description text or private contacts into public fields.
+The release that introduces this allowlist removes the addresses and pickup days that were stored in `depot_public_address` and shown publicly until then. Text modules in saved native cards that use the address binding render empty until an editor removes them.
 
-A code release must not run the depot seed import or change those records. Check the nine existing names and coordinates, all retained website destinations, empty public addresses, hidden-record behavior and absence of private descriptions in HTML, JSON and popups. Native Divi map/card arrangement and save/reopen remain the rest of #209.
+A code release must not run the depot seed import or change the records. Check names, coordinates, website destinations, hidden-record behavior and the absence of private values in HTML, JSON and popups. Native Divi map/card arrangement and save/reopen remain the rest of #209.

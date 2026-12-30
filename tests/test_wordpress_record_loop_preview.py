@@ -7,6 +7,8 @@ from test_wordpress_record_layouts import BASE, ROOT, group
 
 def response(records=None, **state):
     source = BASE + r'''
+if (!function_exists("add_action")) { function add_action(...$args){} }
+require 'wordpress/web/app/mu-plugins/bioco-content/catalog.php';
 function metadata_exists($type,$id,$key){return array_key_exists($key,$GLOBALS['records'][$id]['meta']??[]);}
 class WP_REST_Response {
     function __construct(public $data, public $status=200) {}

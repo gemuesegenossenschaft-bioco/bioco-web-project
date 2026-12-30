@@ -574,6 +574,7 @@ function bioco_native_register_editor_assets() {
             'data_app_window' => [
                 'modules' => bioco_native_editor_modules(),
                 'messageEditorUrl' => admin_url('admin.php?page=bioco-form-messages'),
+                'depotRecordsUrl' => admin_url('edit.php?post_type=bioco_depot'),
             ],
             'enqueue_top_window' => false,
             'enqueue_app_window' => true,

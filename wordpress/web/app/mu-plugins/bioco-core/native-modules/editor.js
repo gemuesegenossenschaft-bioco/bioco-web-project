@@ -268,6 +268,11 @@
             fieldLibrary.registerFieldComponent({name: 'bioco/form-messages', component: function () {
                 return React.createElement('a', {href: window.BiocoNativeModulesData.messageEditorUrl, target: '_blank', rel: 'noopener'}, 'Meldungen zentral unter Formulartexte bearbeiten');
             }});
+            fieldLibrary.registerFieldComponent({name: 'bioco/depot-records', component: function () {
+                return React.createElement('p', null,
+                    'Die Standorte kommen aus dem WordPress-Menü «Depots». Hier werden nur Texte und Darstellung bearbeitet. ',
+                    React.createElement('a', {href: window.BiocoNativeModulesData.depotRecordsUrl, target: '_blank', rel: 'noopener'}, 'Depots bearbeiten'));
+            }});
         }
 
         window.__biocoNativeModulesRegistered = true;

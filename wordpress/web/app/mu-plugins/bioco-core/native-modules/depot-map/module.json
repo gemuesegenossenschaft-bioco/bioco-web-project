@@ -35,6 +35,32 @@
         }
       }
     },
+    "recordsNotice": {
+      "type": "object",
+      "selector": "{{selector}}",
+      "settings": {
+        "innerContent": {
+          "groupType": "group-item",
+          "item": {
+            "groupSlug": "contentFields",
+            "attrName": "recordsNotice.innerContent",
+            "label": "Standorte",
+            "priority": 1,
+            "render": true,
+            "features": {
+              "responsive": false,
+              "hover": false,
+              "sticky": false,
+              "preset": "content"
+            },
+            "component": {
+              "name": "bioco/depot-records",
+              "type": "field"
+            }
+          }
+        }
+      }
+    },
     "intro": {
       "type": "object",
       "selector": "{{selector}}",
@@ -314,7 +340,7 @@
           "item": {
             "groupSlug": "contentFields",
             "attrName": "arrangement.innerContent",
-            "label": "Karte und Adressen",
+            "label": "Karte und Depotliste",
             "category": "basic_option",
             "priority": 110,
             "render": true,
@@ -332,33 +358,6 @@
         }
       }
     },
-    "card_order": {
-      "type": "object",
-      "selector": "{{selector}}",
-      "settings": {
-        "innerContent": {
-          "groupType": "group-item",
-          "item": {
-            "groupSlug": "contentFields",
-            "attrName": "card_order.innerContent",
-            "label": "Reihenfolge der Adressangaben",
-            "category": "basic_option",
-            "priority": 120,
-            "render": true,
-            "features": {
-              "responsive": false,
-              "hover": false,
-              "sticky": false,
-              "preset": "content"
-            },
-            "component": {
-              "name": "bioco/depot_map-card_order",
-              "type": "field"
-            }
-          }
-        }
-      }
-    },
     "show_address_list": {
       "type": "object",
       "selector": "{{selector}}",
@@ -368,9 +367,9 @@
           "item": {
             "groupSlug": "contentFields",
             "attrName": "show_address_list.innerContent",
-            "label": "Eingebaute Adressliste anzeigen",
+            "label": "Eingebaute Depotliste anzeigen",
             "category": "basic_option",
-            "priority": 130,
+            "priority": 120,
             "render": true,
             "features": {
               "responsive": false,

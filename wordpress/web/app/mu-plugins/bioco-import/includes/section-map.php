@@ -514,7 +514,7 @@ function bioco_import_component_map() {
             'auto_header' => true,
             'config_fields' => [
                 'intro' => 'intro',
-                'locations' => 'locations',
+                'locations' => null, // Depot records own locations (`wp bioco catalog`).
                 'locations_heading' => 'locations_heading',
                 'route_label' => 'route_label',
                 'empty_message' => 'empty_message',
