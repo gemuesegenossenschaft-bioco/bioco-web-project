@@ -333,6 +333,46 @@ def test_divi_save_defaults_and_colors_are_not_layout_edits():
     assert controls(result['blocks'][0])['layout'] == {'desktop': {'value': {'display': 'block'}}}
 
 
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_header_only_before_the_first_entry(state, current):
+    base = SAVED if state == 'former' else current
+    rows = base['innerBlocks']
+    orders = [[0, 0, 1, 2], [0, 1, 0, 2], [0, 1, 2, 0], [1, 0, 2], [1, 2, 0]]
+    trees = [{**base, 'innerBlocks': [rows[i] for i in order], 'innerContent': [None] * len(order)} for order in orders]
+    assert ['error' in r for r in php_many(trees)] == [True] * len(orders)
+    # The header itself is optional and entries may be in any order.
+    trees = [{**base, 'innerBlocks': [rows[i] for i in order], 'innerContent': [None] * len(order)} for order in ([1, 2], [0, 2, 1])]
+    assert [r.get('count') for r in php_many(trees)] == [int(state == 'former')] * 2
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_layout_or_timeline_parts_inside_the_columns_are_refused(state, current):
+    base = SAVED if state == 'former' else current
+    ordinary = _compose({'block': 'rich-text', 'values': {'text': '<p>x</p>'}})
+    text = ordinary['innerBlocks'][0]['innerBlocks'][0]['innerBlocks'][0]
+    group = {'blockName': 'divi/group', 'attrs': {}, 'innerHTML': ''}
+    inside = [base, base['innerBlocks'][0], base['innerBlocks'][1], base['innerBlocks'][1]['innerBlocks'][1], ordinary, ordinary['innerBlocks'][0]]
+    inside += [{**r, 'blockName': r['blockName'] + '-inner'} for r in (ordinary['innerBlocks'][0], ordinary['innerBlocks'][0]['innerBlocks'][0])]
+    for css in ('bioco-timeline-item-row', 'bioco-divi-timeline-badge', 'x bioco-timeline-section'):
+        module = copy.deepcopy(text)
+        module['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['class'] = css
+        inside.append(module)
+    columns = [PARTS['header column'], PARTS['badge'], PARTS['content']]
+
+    def add(find, block):
+        tree = copy.deepcopy(base)
+        column = find(tree)
+        column['innerBlocks'].append(copy.deepcopy(block))
+        column['innerContent'].append(None)
+        return tree
+
+    trees = [add(find, block) for find in columns for item in inside
+             for block in (item, {**group, 'innerBlocks': [item], 'innerContent': [None]})]
+    assert ['error' in r for r in php_many(trees)] == [True] * len(trees)
+    # An extra ordinary module is content, not layout.
+    assert [r.get('count') for r in php_many([add(find, text) for find in columns])] == [int(state == 'former')] * 3
+
+
 def test_ordinary_rows_with_a_similar_grid_or_label_are_left_alone():
     page = _compose({'block': 'rich-text', 'values': {'text': '<p>Termine</p>'}})
     page['attrs']['module']['meta'] = {'adminLabel': {'desktop': {'value': 'Zeitleiste'}}}

@@ -253,15 +253,30 @@ function bioco_import_timeline_header_column_difference(array $column): ?string 
     return $difference;
 }
 
+/** Modules keep their own design, but no further layout or timeline part may hide between them. */
+function bioco_import_timeline_modules_check(array $blocks, array $classes): void {
+    foreach ($blocks as $block) {
+        $tokens = preg_split('/\s+/', implode(' ', bioco_import_timeline_saved_classes($block['attrs']['module'] ?? [])), -1, PREG_SPLIT_NO_EMPTY);
+        if (preg_match('~^divi/(?:section|row|column)~', $block['blockName'] ?? '')
+            || preg_grep('/^bioco-(?:divi-)?timeline/', array_diff($tokens, $classes))) {
+            throw new RuntimeException('Timeline layout was edited, adjust it in Divi: nested layout');
+        }
+        bioco_import_timeline_modules_check($block['innerBlocks'] ?? [], $classes);
+    }
+}
+
 /** References to every container whose layout belongs to the timeline geometry. */
 function bioco_import_timeline_layout_parts(array &$section): array {
     $parts = [['section', &$section]];
     foreach ($section['innerBlocks'] as &$row) {
         if (bioco_import_editorial_has_class($row, 'bioco-timeline-header')) {
+            // Between entries, a header would interrupt the rail.
+            if (count($parts) > 1) throw new RuntimeException('Timeline layout was edited, adjust it in Divi: header position');
             $parts[] = ['header', &$row];
             $columns = $row['innerBlocks'];
             $difference = count($columns) === 1 ? bioco_import_timeline_header_column_difference($columns[0]) : 'header columns';
             if ($difference !== null) throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $difference);
+            bioco_import_timeline_modules_check($columns[0]['innerBlocks'], []);
             continue;
         }
         if (!bioco_import_editorial_has_class($row, 'bioco-timeline-item-row') || count($row['innerBlocks']) !== 2
@@ -269,6 +284,8 @@ function bioco_import_timeline_layout_parts(array &$section): array {
             || !bioco_import_editorial_has_class($row['innerBlocks'][1], 'bioco-timeline-item-content')) {
             throw new RuntimeException('Unrecognized timeline row.');
         }
+        bioco_import_timeline_modules_check($row['innerBlocks'][0]['innerBlocks'], ['bioco-timeline-badge']);
+        bioco_import_timeline_modules_check($row['innerBlocks'][1]['innerBlocks'], ['bioco-timeline-item-title', 'bioco-timeline-item-text']);
         $parts[] = ['item', &$row];
         $parts[] = ['badge', &$row['innerBlocks'][0]];
         $parts[] = ['content', &$row['innerBlocks'][1]];
