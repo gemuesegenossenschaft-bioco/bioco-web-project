@@ -19,32 +19,36 @@ on:
         type: boolean
         default: false
 
-# Same group as deploy-wordpress-staging.yml: the marker must not change during a release.
-concurrency:
-  group: wordpress-staging-release
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
 jobs:
   rebaseline:
     if: github.ref == 'refs/heads/wordpress'
+    # Same group as deploy-wordpress-staging.yml: the marker must not change during a release.
+    # GitHub does not document whether `if` is evaluated first, so a run on another ref gets
+    # its own group and can never replace a waiting release.
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/wordpress' && 'wordpress-staging-release' || format('rebaseline-refused-{0}', github.run_id) }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: staging
     steps:
+      # The runner prints every step's env. Read the free text from the event file and
+      # never repeat it, so a wrongly pasted value stays out of the public log.
       - name: Validate inputs
         env:
           SITE: ${{ inputs.site }}
-          COMMIT_MAP: ${{ inputs.commit_map }}
           APPLY: ${{ inputs.apply }}
         run: |
           export LC_ALL=C
           fail() { echo "::error::$1"; exit 1; }
           [[ "$SITE" == staging ]] || fail 'Only the staging site is supported.'
           [[ "$APPLY" == true || "$APPLY" == false ]] || fail 'apply must be true or false.'
-          read -r -d '' -a ids <<< "$COMMIT_MAP" || true
+          commit_map=$(jq -er '.inputs.commit_map | strings' "$GITHUB_EVENT_PATH" 2>/dev/null) \
+            || fail 'commit_map is missing.'
+          read -r -d '' -a ids <<< "$commit_map" || true
           # The marker has five commit fields; the complete commit map must stay private.
           (( ${#ids[@]} >= 2 && ${#ids[@]} <= 10 && ${#ids[@]} % 2 == 0 )) \
             || fail 'commit_map needs one to five "old new" pairs, without the header line.'

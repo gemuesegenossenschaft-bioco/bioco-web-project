@@ -123,11 +123,15 @@ set `BIOCO_RELEASE_BACKUP_DIR` to a private directory outside WordPress. The sit
 For staging, the manual workflow `.github/workflows/rebaseline-wordpress-marker.yml` (#326) runs the same
 command with the `staging` environment secrets. It shares the concurrency group of the staging release.
 
+Pause staging releases, including merges to `wordpress`, until the marker is re-based. The two never run
+at the same time, but GitHub keeps only one waiting run per group: a waiting release and a waiting
+re-baseline can still replace each other.
+
 1. Look up the marker commits in the private commit map. The last two staging releases are usually
    `commit` and `previous`: `grep -E '^(<commit>|<previous>) ' /private/commit-map`.
 2. Dispatch a dry run from the rewritten `wordpress` branch. Enter only those pairs, without the header;
-   they appear in the public run log, so never paste the complete map. If the marker names another commit,
-   the run stops and reports which one to add.
+   accepted IDs appear in the public run log, so never paste the complete map. Rejected input is not
+   printed. If the marker names another commit, the run stops and reports which one to add.
 
    ```bash
    gh workflow run rebaseline-wordpress-marker.yml --ref wordpress \
@@ -137,7 +141,8 @@ command with the `staging` environment secrets. It shares the concurrency group 
 
 The workflow fetches each old commit from GitHub by its ID into a temporary repository. If GitHub no
 longer serves one, the run stops before it connects to the server. Then run the command locally with the
-private clone. GitHub offers manual dispatch only for workflow files that also exist on `main`.
+private clone. The workflow file must also exist on the default branch `main`; otherwise GitHub does
+not offer manual dispatch.
 
 A normal release is **code-only**: it never writes content. Editorial pages, events, groups and Divi
 builder metadata survive exactly as the editors left them. `wp bioco verify --runtime` is the release
