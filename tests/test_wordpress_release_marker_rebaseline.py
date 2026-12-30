@@ -380,19 +380,55 @@ def test_failed_write_keeps_the_prior_marker_and_reports_failure(tmp_path):
     result = case.run('--apply')
     assert result.returncode == 1
     assert 'Marker was not written' in result.stderr
+    assert_private(case, result)
     assert case.stored() == case.marker
     receipt = json.loads(next((case.repo / 'output/releases').glob('*.json')).read_text())
     assert receipt['status'] == 'failed'
+
+
+def assert_private(case, result, *secrets):
+    texts = [result.stdout, result.stderr,
+             *(path.read_text() for path in (case.repo / 'output/releases').iterdir())]
+    assert len(texts) == 4
+    for secret in (case.marker['backup'], str(case.host), case.marker['package_sha256'],
+                   case.marker['manifest'], 'option_value', '"stored"', 's:6:"commit"', *secrets):
+        assert not any(secret in text for text in texts), secret
+
+
+@pytest.mark.parametrize('disconnect,message', [
+    ('SELECT option_value#1', 'Remote step failed: read release marker (exit status 255)'),
+    ('SELECT option_value#2', 'Remote step failed: read release marker (exit status 255)'),
+    ('SELECT option_value#3', 'Write outcome is unknown'),
+    ('-type l -print#1', 'Remote step failed: installed code (exit status 255)'),
+    ('option get siteurl#1', 'Remote step failed: site identity (exit status 255)'),
+    ('cat > #1', 'Remote step failed: save prior marker (exit status 255)')])
+def test_disconnect_after_output_leaks_nothing(tmp_path, disconnect, message):
+    case = Case(tmp_path)
+    case.env['TEST_DISCONNECT_AFTER'] = disconnect
+    result = case.run('--apply')
+    assert result.returncode == 1, result.stdout
+    assert message in result.stderr
+    assert_private(case, result)
+    assert case.stored() == (case.expected() if disconnect.endswith('#3') else case.marker)
+
+
+def test_failed_mkdir_does_not_disclose_the_backup_path(tmp_path):
+    case = Case(tmp_path)
+    (tmp_path / 'plain-file').touch()
+    backup = str(tmp_path / 'plain-file/backup')
+    case.env['BIOCO_RELEASE_BACKUP_DIR'] = backup
+    result = case.run('--apply')
+    assert result.returncode == 1
+    assert 'Remote step failed: save prior marker (exit status 1)' in result.stderr
+    assert_private(case, result, backup, 'plain-file')
+    assert case.stored() == case.marker
 
 
 def test_logs_and_receipts_omit_the_marker_and_the_backup_path(tmp_path):
     case = Case(tmp_path)
     result = case.run('--apply')
     assert result.returncode == 0
-    texts = [result.stdout, result.stderr,
-             *(path.read_text() for path in (case.repo / 'output/releases').iterdir())]
-    assert not any(secret in text for text in texts for secret in (
-        case.marker['backup'], str(case.host), case.marker['package_sha256'], case.marker['manifest']))
+    assert_private(case, result)
     receipt = json.loads(next((case.repo / 'output/releases').glob('*.json')).read_text())
     assert set(receipt) == {'attempt_id', 'site', 'status', 'mode', 'commit_map_sha256', 'fields', 'exceptions'}
     assert receipt['fields'] == [
@@ -402,7 +438,9 @@ def test_logs_and_receipts_omit_the_marker_and_the_backup_path(tmp_path):
 
 @pytest.mark.parametrize('scenario,message', [
     ('inside', 'inside-wordpress'), ('symlink', 'inside-wordpress'), ('markers-symlink', 'inside-wordpress'),
-    ('other-site', 'inside-another-wordpress'), ('mode', 'not-owned-or-not-mode-700')])
+    ('other-site', 'inside-another-wordpress'), (0o755, 'not-owned-or-not-mode-700'),
+    (0o500, 'not-owned-or-not-mode-700'), (0o1700, 'not-owned-or-not-mode-700'),
+    ('markers-mode', 'not-owned-or-not-mode-700')])
 def test_refuses_an_unsafe_backup_directory(tmp_path, scenario, message):
     case = Case(tmp_path)
     public = case.content / 'uploads'
@@ -417,12 +455,27 @@ def test_refuses_an_unsafe_backup_directory(tmp_path, scenario, message):
         (backup / 'markers').symlink_to(public)
     if scenario == 'other-site':
         (tmp_path / 'wp-load.php').touch()
-    if scenario == 'mode':
-        backup.chmod(0o755)
+    if scenario == 'markers-mode':
+        (backup / 'markers').mkdir()
+        (backup / 'markers').chmod(0o500)
+    if isinstance(scenario, int):
+        backup.chmod(scenario)
     case.env['BIOCO_RELEASE_BACKUP_DIR'] = str(backup)
     before = sorted(public.iterdir())
     case.refuses(message)
     assert sorted(public.iterdir()) == before
+
+
+@pytest.mark.parametrize('field', ['commit', 'previous', 'staging_commit', 'rolled_back_from',
+                                   'baseline_projection.source_commit', 'baseline_projection'])
+def test_known_commit_fields_accept_only_full_lowercase_ids(tmp_path, field):
+    case = Case(tmp_path)
+    for value in ([], {}, {'sha': case.old_commit}, [case.old_commit], 7, None, '', 'A' * 40):
+        parent, _, child = field.partition('.')
+        # PHP stores {} and [] alike; both reach the command as [].
+        case.write_marker(case.marker | {parent: {child: value} if child else value})
+        name = 'baseline_projection.source_commit' if parent == 'baseline_projection' else field
+        case.refuses('Marker field is not a full commit ID: ' + name)
 
 
 def test_unrelated_hex_values_survive_and_unknown_commit_fields_abort(tmp_path):

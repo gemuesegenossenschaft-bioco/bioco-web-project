@@ -42,8 +42,9 @@ def installed_paths(files):
 class Installation:
     """One WordPress installation behind SSH, bound to a fixed public identity."""
 
-    def __init__(self, site):
+    def __init__(self, site, *, private=False):
         self.site = site
+        self.private = private
         host, user = (os.environ.get('BIOCO_WP_' + key, '') for key in ('HOST', 'USER'))
         self.content = os.environ.get('BIOCO_WP_CONTENT', '')
         port = os.environ.get('BIOCO_WP_SSH_PORT', '22')
@@ -58,15 +59,16 @@ class Installation:
         self.env = dict(os.environ)
         self.lease = None
 
-    def remote(self, command, *, input_text=None):
+    def remote(self, command, *, input_text=None, label='remote command'):
         return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
-                           lease=self.lease, input_text=input_text).strip()
+                           lease=self.lease, input_text=input_text,
+                           private_label=label if self.private else None).strip()
 
-    def wp(self, command):
-        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command)
+    def wp(self, command, *, label='WP-CLI command'):
+        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command, label=label)
 
     def identity(self):
-        values = self.wp('option get siteurl; wp option get home').splitlines()
+        values = self.wp('option get siteurl; wp option get home', label='site identity').splitlines()
         if len(values) != 2 or any(value.rstrip('/') != self.site for value in values):
             raise ValueError('Remote WordPress does not match the fixed site identity ' + self.site + '.')
 
@@ -83,10 +85,10 @@ class Installation:
     def manifest(self):
         sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
         prefix = 'cd ' + shlex.quote(self.content) + '; find ' + ' '.join(shlex.quote(path) for path in sources)
-        if self.remote(prefix + ' -type l -print'):
+        if self.remote(prefix + ' -type l -print', label='installed code'):
             raise ValueError('Symlink in installed owned code.')
         found = {}
-        for line in self.remote(prefix + ' -type f -exec sha256sum {} +').splitlines():
+        for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
             match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
             if not match or match[2] in found:
                 raise ValueError('Invalid installed code manifest.')
