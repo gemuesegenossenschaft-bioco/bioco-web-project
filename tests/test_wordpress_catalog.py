@@ -20,8 +20,17 @@ function add_option($key,$value,...$args){if(array_key_exists($key,$GLOBALS['opt
 function update_option($key,$value,...$args){$GLOBALS['options'][$key]=$value;return true;}
 function delete_option($key){unset($GLOBALS['options'][$key]);}
 function get_posts($args){return array_values(array_filter($GLOBALS['posts'],fn($p)=>$p->post_type===$args['post_type']&&($args['post_status']==='any'||in_array($p->post_status,(array)$args['post_status'],true))));}
-function get_post_meta($id,$key,$single=true){return $GLOBALS['meta'][$id][$key]??'';}
-function post_password_required($id){return ($GLOBALS['posts'][$id]->post_password??'')!=='';}
+function get_post_meta($id,$key='',$single=false){
+    $check=($GLOBALS['filters']['get_post_metadata']??fn($v)=>$v)(null,$id,$key,$single);
+    if($check!==null)return $single&&is_array($check)?$check[0]:$check;
+    if($key==='')return array_map(fn($v)=>[$v],$GLOBALS['meta'][$id]??[]);
+    $has=array_key_exists($key,$GLOBALS['meta'][$id]??[]);
+    return $single?($has?$GLOBALS['meta'][$id][$key]:''):($has?[$GLOBALS['meta'][$id][$key]]:[]);
+}
+function add_filter($hook,$fn,...$rest){$GLOBALS['filters'][$hook]=$fn;}
+function get_post_field($field,$id){return $GLOBALS['posts'][$id]->$field??'';}
+function get_post_type($id){return $GLOBALS['posts'][$id]->post_type??false;}
+function current_user_can($cap,...$args){return $GLOBALS['can_edit']??false;}
 function metadata_exists($type,$id,$key){return array_key_exists($key,$GLOBALS['meta'][$id]??[]);}
 function update_post_meta($id,$key,$value){$GLOBALS['meta'][$id][$key]=$value;return true;}
 function wp_insert_post($data,$error=false){$id=count($GLOBALS['posts'])+1;$GLOBALS['posts'][$id]=(object)($data+['ID'=>$id]);$GLOBALS['writes']++;foreach($data['meta_input']??[] as $key=>$value)update_post_meta($id,$key,$value);return $id;}
@@ -30,6 +39,10 @@ require %s;
 foreach($actions['init']??[] as $fn)$fn();
 %s
 '''
+    # A scenario may bring its own version of a stub; PHP rejects a second definition.
+    own = set(re.findall(r'function (\w+)\(', scenario))
+    source = ''.join(line for line in source.splitlines(True)
+                     if not ((stub := re.match(r'function (\w+)\(.*\}$', line)) and stub[1] in own))
     code = source % (json.dumps(str(CONTENT/'bioco-content.php')), scenario)
     result = subprocess.run(['php','-r',code],text=True,capture_output=True,check=True)
     assert not result.stderr, result.stderr
@@ -150,3 +163,24 @@ wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'
 echo json_encode(bioco_catalog_rows('depots'));
 ''')
     assert out[0]['website'] == out[0]['website_label'] == ''
+
+
+def test_private_depot_fields_are_unreadable_by_any_generic_binding_without_edit_rights():
+    """Divi custom-field bindings and ACF shortcodes read meta directly, past the BIOCO bindings."""
+    out = catalog(r'''
+$private=['depot_lat'=>'47.1','depot_lng'=>'8.2','depot_description'=>'SECRET NOTE','depot_public_address'=>'SECRET ADDRESS'];
+wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'=>'Depot','meta_input'=>$private]);
+wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'Page','meta_input'=>['depot_description'=>'UNRELATED']]);
+$read=fn($id)=>[get_post_meta($id,'depot_description',true),get_post_meta($id,'depot_description'),
+    get_post_meta($id,'depot_public_address',true),get_post_meta($id),get_post_meta($id,'',true)];
+$public=$read(1);$lat=get_post_meta(1,'depot_lat',true);$page=get_post_meta(2,'depot_description',true);
+$can_edit=true;$editor=$read(1);
+echo json_encode(compact('public','lat','page','editor','meta'));
+''')
+    assert 'SECRET' not in json.dumps(out['public'])
+    assert out['public'][:3] == ['', [], ''] and out['public'][3] == {'depot_lat': ['47.1'], 'depot_lng': ['8.2']}
+    assert out['public'][4] == out['public'][3]
+    assert out['lat'] == '47.1' and out['page'] == 'UNRELATED'
+    assert out['editor'][:3] == ['SECRET NOTE', ['SECRET NOTE'], 'SECRET ADDRESS']
+    assert out['editor'][3]['depot_description'] == ['SECRET NOTE']
+    assert out['meta']['1']['depot_description'] == 'SECRET NOTE'

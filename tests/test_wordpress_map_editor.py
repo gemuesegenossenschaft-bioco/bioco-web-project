@@ -27,7 +27,9 @@ function esc_url_raw($v){return $v;}
 function wp_json_encode($v){return json_encode($v);}
 function get_post_type($id){return $GLOBALS['state']['records'][$id]['type']??'page';}
 function get_post_status($id){return $GLOBALS['state']['records'][$id]['status']??'publish';}
-function post_password_required($id){return $GLOBALS['state']['records'][$id]['protected']??false;}
+// A matching password cookie: WordPress itself would let this visitor in.
+function post_password_required($id){return false;}
+function get_post_field($field,$id){$r=$GLOBALS['state']['records'][$id];return $field==='post_password'?(($r['protected']??false)?'pw':''):($r['title']??'');}
 function current_user_can($cap,$id){return false;}
 function get_queried_object_id(){return 999;}
 function get_the_title($id){return $GLOBALS['state']['records'][$id]['title'];}
@@ -123,6 +125,18 @@ echo json_encode(['map'=>array_column(bioco_catalog_rows('depots'),'name'),
  'loop'=>bioco_record_native_query(['query_args'=>[]],['class'=>'bioco-depot-loop'])['query_args']['post__in']]);
 '''
     assert php(code, {'records': data}) == {'map': ['Früher'], 'loop': [2]}
+
+
+@pytest.mark.parametrize('title,shown', [('0', True), ('00', True), ('', False), ('  ', False)])
+def test_map_list_and_loop_agree_on_unusual_depot_names(title, shown):
+    data = {'1': records()['1'] | {'title': title}}
+    code = BASE + r"""
+ob_start();bioco_render_map_block(bioco_catalog_rows('depots'),47.4,8.3,12,'','','');$html=ob_get_clean();
+echo json_encode(['html'=>$html,'loop'=>bioco_record_native_query(['query_args'=>[]],['class'=>'bioco-depot-loop'])['query_args']['post__in']]);
+"""
+    out = php(code, {'records': data})
+    assert (f'<strong>{title}</strong>' in out['html']) is shown
+    assert out['loop'] == ([1] if shown else [0])
 
 
 def test_divi_offers_no_retired_depot_fields_and_links_to_the_records():

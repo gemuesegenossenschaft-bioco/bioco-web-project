@@ -9,6 +9,7 @@ def response(records=None, **state):
     source = BASE + r'''
 if (!function_exists("add_action")) { function add_action(...$args){} }
 require 'wordpress/web/app/mu-plugins/bioco-content/catalog.php';
+function get_post_field($field,$id){$r=$GLOBALS['records'][$id];return $field==='post_password'?(($r['protected']??false)?'pw':''):($r['title']??'');}
 function metadata_exists($type,$id,$key){return array_key_exists($key,$GLOBALS['records'][$id]['meta']??[]);}
 class WP_REST_Response {
     function __construct(public $data, public $status=200) {}
