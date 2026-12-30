@@ -2,7 +2,6 @@
 """Fixed-profile, code-only WordPress production promotion. Never imports content."""
 import argparse
 from datetime import datetime, timezone
-import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,6 @@ import re
 import shlex
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
@@ -33,13 +31,21 @@ def github(*args):
                                      text=True, capture_output=True, check=True).stdout)
 
 
-def extract_commit(commit, destination):
-    archive = git('archive', '--format=tar', commit, binary=True)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        for item in tar.getmembers():
-            if item.issym() or item.islnk() or '..' in Path(item.name).parts:
-                fail('Unsafe archive member.')
-        tar.extractall(destination, filter='data')
+def extract_baseline(commit, directory):
+    """Write the blobs behind the manifest; git archive would apply export attributes."""
+    for name, item in owned_files(commit, accepted=True).items():
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(item['data'])
+        path.chmod(item['mode'])
+    name = 'wordpress/scripts/deploy-wp-code.sh'
+    if not git('ls-tree', commit, '--', name).startswith('100755 blob '):
+        fail('Baseline has no owned-code deploy tool.')
+    script = directory / name
+    script.parent.mkdir(parents=True)
+    script.write_bytes(git('show', commit + ':' + name, binary=True))
+    script.chmod(0o700)
+    return script
 
 
 def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=None):
@@ -137,12 +143,10 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         if policy: policy.verify_remote(prod)
         before = prod.fingerprint()
         with tempfile.TemporaryDirectory() as directory:
-            extract_commit(baseline_sha, Path(directory))
+            restore = extract_baseline(baseline_sha, Path(directory))
             if policy: policy.sanitize(Path(directory))
             if source_manifest(directory_files(directory)) != baseline_manifest:
                 fail('Private rollback extraction differs from its reviewed manifest.')
-            restore = Path(directory) / 'wordpress/scripts/deploy-wp-code.sh'
-            if not restore.is_file(): fail('Baseline has no owned-code deploy tool.')
             deploy(prod, 'rollback-code-sync', restore, BIOCO_RELEASE_ROLLBACK='1')
         if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
         prod.wp('cache flush', label='cache flush', diagnostic=True)

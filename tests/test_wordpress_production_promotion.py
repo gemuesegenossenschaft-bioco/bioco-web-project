@@ -364,7 +364,11 @@ def real_sync_fixture(tmp_path):
     for plugin in ('core', 'content', 'forms', 'import'):
         (repo / f'wordpress/web/app/mu-plugins/bioco-{plugin}/bioco-{plugin}.php').write_text('<?php\n')
     # Copied by the sync, although new releases may not contain it.
-    (repo / CORE / 'accepted.sql').write_text('accepted\n')
+    (repo / CORE / 'accepted.sql').write_text('$Format:%H$\n')
+    (repo / CORE / 'tool.sh').write_text('#!/bin/sh\n')
+    (repo / CORE / 'tool.sh').chmod(0o755)
+    # These attributes change only git archive, neither the checkout nor the blobs.
+    (repo / CORE / '.gitattributes').write_text('owned.txt export-ignore\naccepted.sql export-subst\n')
     for name in UNSYNCED:
         path = repo / CORE / name
         path.parent.mkdir(exist_ok=True)
@@ -408,7 +412,7 @@ exec {sys.executable} {bins}/host.py ssh "$last"
 
     install('prod', baseline)
     (tmp_path / 'prod/marker.json').write_text(json.dumps({'commit': baseline}))
-    command(['git', 'rm', '-q', *(CORE + name for name in (*UNSYNCED, 'accepted.sql'))], repo)
+    command(['git', 'rm', '-q', *(CORE + name for name in (*UNSYNCED, 'accepted.sql', 'tool.sh'))], repo)
     (repo / CORE / 'owned.txt').write_text('next candidate\n')
     command(['git', 'commit', '-qam', 'candidate'], repo)
     candidate = command(['git', 'rev-parse', 'HEAD'], repo)
@@ -425,7 +429,7 @@ def installed_files(tmp_path):
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*') if path.is_file()}
 
 
-def test_rollback_restores_an_accepted_baseline_with_files_the_sync_skips(tmp_path):
+def test_rollback_restores_the_exact_blobs_of_an_accepted_baseline(tmp_path):
     values = real_sync_fixture(tmp_path)
     accepted = installed_files(tmp_path)
     assert 'mu-plugins/bioco-core/accepted.sql' in accepted
@@ -436,6 +440,9 @@ def test_rollback_restores_an_accepted_baseline_with_files_the_sync_skips(tmp_pa
     result = promote(*values, apply=True, rollback=True)
     assert result.returncode == 0, result.stderr + result.stdout
     assert installed_files(tmp_path) == accepted
+    core = Path(values[1]['BIOCO_PROD_CONTENT']) / 'mu-plugins/bioco-core'
+    assert core.joinpath('tool.sh').stat().st_mode & 0o777 == 0o755
+    assert core.joinpath('owned.txt').stat().st_mode & 0o777 == 0o644
     marker = json.loads((tmp_path / 'prod/marker.json').read_text())
     assert marker['commit'] == values[3]
 

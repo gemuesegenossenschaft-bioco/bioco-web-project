@@ -237,13 +237,16 @@ def test_only_a_failed_command_ends_its_group_and_never_after_reaping(tmp_path, 
 import os, sys
 sys.path.insert(0, 'wordpress/scripts')
 import wordpress_staging_lease as module
-waitid, killpg = os.waitid, os.killpg
 if sys.argv[1] == 'False':
-    del os.waitid
+    vars(os).pop('waitid', None)
+started, popen, killpg = [], module.subprocess.Popen, os.killpg
+def recorded(*args, **kwargs):
+    started.append(popen(*args, **kwargs))
+    return started[-1]
+module.subprocess.Popen = recorded
 def checked(pid, number):
-    try:
-        waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-    except ChildProcessError:
+    # Popen sets returncode exactly when it reaps the process.
+    if next(process for process in started if process.pid == pid).returncode is not None:
         print('signal-after-reaping')
     print('signal')
     killpg(pid, number)
@@ -255,13 +258,14 @@ except RuntimeError as error:
     print(error)
 """
     # Stand-in for the macOS ps: its xstat column is the wait status that Linux keeps in /proc.
-    (tmp_path / 'ps').write_text(f"""#!{sys.executable}
+    if sys.platform == 'linux':
+        (tmp_path / 'ps').write_text(f"""#!{sys.executable}
 import sys
 assert sys.argv[1:-1] == ['-o', 'stat=', '-o', 'xstat=', '-p']
 fields = open('/proc/' + sys.argv[-1] + '/stat').read().rsplit(')', 1)[1].split()
 print(fields[0], format(int(fields[-1]), 'x'))
 """)
-    (tmp_path / 'ps').chmod(0o755)
+        (tmp_path / 'ps').chmod(0o755)
     # The child is observed and stopped through FIFOs, never through a PID.
     for name in ('stop', 'alive'):
         os.mkfifo(tmp_path / name)
