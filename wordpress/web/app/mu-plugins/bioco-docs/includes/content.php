@@ -1,0 +1,138 @@
+<?php
+/** The documentation page: post type, versioned metadata and stored status. */
+
+if (!defined('ABSPATH')) exit;
+
+/** Everything except the title and text that belongs to a version. Label by meta key. */
+function bioco_docs_fields(): array {
+    return [
+        '_bioco_doc_section' => 'Bereich',
+        '_bioco_doc_order' => 'Reihenfolge',
+        '_bioco_doc_archived' => 'Archiviert seit',
+    ];
+}
+
+function bioco_docs_capabilities(): array {
+    return [
+        'edit_bioco_docs', 'edit_others_bioco_docs', 'edit_published_bioco_docs', 'edit_private_bioco_docs',
+        'publish_bioco_docs', 'read_private_bioco_docs',
+        'delete_bioco_docs', 'delete_others_bioco_docs', 'delete_published_bioco_docs', 'delete_private_bioco_docs',
+    ];
+}
+
+add_action('init', 'bioco_docs_register');
+function bioco_docs_register(): void {
+    register_post_type(BIOCO_DOCS_TYPE, [
+        'labels' => [
+            'name' => 'Dokumentation',
+            'singular_name' => 'Dokumentationsseite',
+            'menu_name' => 'Dokumentation',
+            'add_new' => 'Neue Seite',
+            'add_new_item' => 'Neue Dokumentationsseite',
+            'edit_item' => 'Dokumentationsseite bearbeiten',
+            'new_item' => 'Neue Dokumentationsseite',
+            'search_items' => 'Dokumentation durchsuchen',
+            'not_found' => 'Keine Dokumentationsseiten gefunden',
+            'not_found_in_trash' => 'Keine Dokumentationsseiten im Papierkorb',
+            'all_items' => 'Alle Seiten',
+            // Pages are stored as private, so the editor shows the "privately" text.
+            'item_published' => 'Seite veröffentlicht. Alle angemeldeten Konten sehen sie.',
+            'item_published_privately' => 'Seite veröffentlicht. Alle angemeldeten Konten sehen sie.',
+            'item_updated' => 'Seite gespeichert.',
+        ],
+        'public' => false,
+        'show_ui' => true,
+        'show_in_admin_bar' => true,
+        'show_in_rest' => true,
+        'rest_base' => 'bioco-docs',
+        'menu_icon' => 'dashicons-book',
+        'menu_position' => 3,
+        // REST needs custom-fields for registered metadata. No author support:
+        // the versions name the person, and nobody may set that by hand.
+        'supports' => ['title', 'editor', 'revisions', 'custom-fields'],
+        'has_archive' => false,
+        'rewrite' => false,
+        'query_var' => false,
+        'can_export' => true,
+        'delete_with_user' => false,
+        'capability_type' => ['bioco_doc', 'bioco_docs'],
+        'map_meta_cap' => true,
+    ]);
+    foreach (array_keys(bioco_docs_fields()) as $key) {
+        $order = $key === '_bioco_doc_order';
+        register_post_meta(BIOCO_DOCS_TYPE, $key, [
+            'type' => $order ? 'integer' : 'string',
+            'single' => true,
+            'default' => $order ? 0 : '',
+            'show_in_rest' => true,
+            'revisions_enabled' => true,
+            'sanitize_callback' => ['_bioco_doc_order' => 'bioco_docs_integer', '_bioco_doc_archived' => 'bioco_docs_date'][$key] ?? 'sanitize_text_field',
+            'auth_callback' => 'bioco_docs_can_edit_field',
+        ]);
+    }
+}
+
+function bioco_docs_integer($value): int {
+    return is_numeric($value) ? (int) $value : 0;
+}
+
+/** YYYY-MM-DD, or empty for a page that is not archived. */
+function bioco_docs_date($value): string {
+    $value = is_string($value) ? $value : '';
+    return preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1]) ? $value : '';
+}
+
+function bioco_docs_can_edit_field($allowed, $key, $post_id, $user_id): bool {
+    return user_can($user_id, 'edit_post', $post_id);
+}
+
+/**
+ * Published pages are stored as private. WordPress and every plugin then treat them
+ * as not public by themselves, even while this plugin is missing after a rollback.
+ */
+add_filter('wp_insert_post_data', 'bioco_docs_store_private', PHP_INT_MAX);
+function bioco_docs_store_private($data) {
+    if (($data['post_type'] ?? '') !== BIOCO_DOCS_TYPE) return $data;
+    if (in_array($data['post_status'], ['publish', 'future'], true)) $data['post_status'] = 'private';
+    return array_merge($data, ['post_password' => '', 'comment_status' => 'closed', 'ping_status' => 'closed']);
+}
+
+add_filter('private_title_format', 'bioco_docs_plain_title', 10, 2);
+function bioco_docs_plain_title($format, $post = null) {
+    return $post && get_post_type($post) === BIOCO_DOCS_TYPE ? '%s' : $format;
+}
+
+/** @return WP_Post[] All readable pages in reading order. */
+function bioco_docs_pages(string $search = ''): array {
+    $query = new WP_Query([
+        'post_type' => BIOCO_DOCS_TYPE, 'post_status' => 'private', 'posts_per_page' => -1,
+        'no_found_rows' => true, 'orderby' => 'title', 'order' => 'ASC', 's' => $search,
+    ]);
+    $pages = $query->posts;
+    usort($pages, static fn($a, $b) => [bioco_docs_order($a), mb_strtolower($a->post_title)]
+        <=> [bioco_docs_order($b), mb_strtolower($b->post_title)]);
+    return $pages;
+}
+
+function bioco_docs_order(WP_Post $page): int {
+    return (int) get_post_meta($page->ID, '_bioco_doc_order', true);
+}
+
+function bioco_docs_archived(WP_Post $page): string {
+    return (string) get_post_meta($page->ID, '_bioco_doc_archived', true);
+}
+
+/** Section of a page. Archived pages leave their section, and it comes back with them. */
+function bioco_docs_section(WP_Post $page): string {
+    if (bioco_docs_archived($page) !== '') return 'Archiv';
+    return (string) get_post_meta($page->ID, '_bioco_doc_section', true) ?: 'Allgemein';
+}
+
+/** @return array<string, WP_Post[]> Pages by section: known sections first, archive last. */
+function bioco_docs_by_section(array $pages): array {
+    $sections = [];
+    foreach ($pages as $page) $sections[bioco_docs_section($page)][] = $page;
+    $rank = static fn($name) => ['Allgemein' => 0, 'Redaktion' => 1, 'Administration' => 2, 'Archiv' => 4][$name] ?? 3;
+    uksort($sections, static fn($a, $b) => [$rank($a), mb_strtolower($a)] <=> [$rank($b), mb_strtolower($b)]);
+    return $sections;
+}

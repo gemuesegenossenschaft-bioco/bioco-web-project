@@ -23,7 +23,7 @@ if (function_exists('opcache_get_status')) {
     $root = realpath(__DIR__);
     if (!$root) { http_response_code(500); exit; }
     $prefixes = [];
-    foreach (['mu-plugins/bioco-core/', 'mu-plugins/bioco-content/', 'mu-plugins/bioco-forms/', 'mu-plugins/bioco-import/', 'themes/bioco/', 'themes/bioco-divi/'] as $relative) {
+    foreach (['mu-plugins/bioco-core/', 'mu-plugins/bioco-content/', 'mu-plugins/bioco-forms/', 'mu-plugins/bioco-docs/', 'mu-plugins/bioco-import/', 'themes/bioco/', 'themes/bioco-divi/'] as $relative) {
         $prefixes[] = $root . '/' . $relative;
     }
     foreach (($status['scripts'] ?? []) as $script) {

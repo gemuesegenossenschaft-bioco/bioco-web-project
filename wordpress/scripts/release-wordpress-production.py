@@ -13,7 +13,7 @@ import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
 from wordpress_installation import Installation
-from wordpress_release import (OWNED, ROOT, SHA, digest, directory_files, file_manifest, git,
+from wordpress_release import (ADDED_LATER, OWNED, ROOT, SHA, digest, directory_files, file_manifest, git,
                                installed_paths, owned_files, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
 
@@ -114,6 +114,18 @@ def deploy(prod, name, script, **env):
                       '--wp-content=' + prod.content, '--ssh-port=' + prod.port, '--apply'], **env)
 
 
+def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
+    """The deploy tool of an older baseline does not know plugins added after it."""
+    for added in ADDED_LATER.values():
+        if any(path.startswith(added + '/') for path in baseline_manifest):
+            continue
+        # Read again under the lease. This also refuses symlinks.
+        if any(path.startswith(added + '/') and value != candidate_manifest.get(path)
+               for path, value in prod.manifest().items()):
+            fail('Rollback refuses to remove unreviewed files in ' + added + '.')
+        prod.remote('rm -rf -- ' + shlex.quote(prod.content + '/' + added), label='remove later plugin')
+
+
 def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, apply, bootstrap=False, policy=None):
     prod.identity()
     if policy: policy.verify_remote(prod)
@@ -148,6 +160,7 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
             if source_manifest(directory_files(directory)) != baseline_manifest:
                 fail('Private rollback extraction differs from its reviewed manifest.')
             deploy(prod, 'rollback-code-sync', restore, BIOCO_RELEASE_ROLLBACK='1')
+        remove_later_plugins(prod, baseline_manifest, candidate_manifest)
         if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
         prod.wp('cache flush', label='cache flush', diagnostic=True)
         step(prod, 'rollback-web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])

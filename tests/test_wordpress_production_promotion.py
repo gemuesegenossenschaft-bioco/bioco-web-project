@@ -18,6 +18,7 @@ SOURCES = {
     'wordpress/web/app/mu-plugins/bioco-core': 'mu-plugins/bioco-core',
     'wordpress/web/app/mu-plugins/bioco-content': 'mu-plugins/bioco-content',
     'wordpress/web/app/mu-plugins/bioco-forms': 'mu-plugins/bioco-forms',
+    'wordpress/web/app/mu-plugins/bioco-docs': 'mu-plugins/bioco-docs',
     'wordpress/web/app/mu-plugins/bioco-import': 'mu-plugins/bioco-import',
     'wordpress/web/app/themes/bioco': 'themes/bioco',
     'wordpress/web/app/themes/bioco-divi': 'themes/bioco-divi',
