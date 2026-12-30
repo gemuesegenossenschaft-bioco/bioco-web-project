@@ -4,7 +4,6 @@ Keep/Replace/Remove map: tests/README.md. Workflow structure is configuration;
 the security decision and skipped-test decision execute their real CI code.
 """
 
-import ast
 import importlib.util
 import json
 import re
@@ -362,6 +361,11 @@ def mandatory_tests():
     return module.MANDATORY_TESTS
 
 
+def mandatory_cases():
+    return [f"{name}[{case}]" if case else name
+            for name, cases in mandatory_tests()[VISIBLE].items() for case in cases or [None]]
+
+
 def default_gate(tmp_path, statuses, drop_policy_entry=False):
     """Run the gate exactly as CI does, without --policy, beside a possibly edited list."""
     shutil.copy2(WORKFLOWS / "check-required-tests.py", tmp_path)
@@ -378,7 +382,7 @@ def default_gate(tmp_path, statuses, drop_policy_entry=False):
 
 
 def visible_statuses(**changes):
-    return {name: "passed" for name in mandatory_tests()[VISIBLE]} | changes
+    return {name: "passed" for name in mandatory_cases()} | changes
 
 
 def test_gate_accepts_the_complete_visible_element_guard(tmp_path):
@@ -390,7 +394,9 @@ def test_gate_accepts_the_complete_visible_element_guard(tmp_path):
     (None, "missing mandatory test"), ("skipped", "skipped"), ("failure", "failed"),
 ])
 @pytest.mark.parametrize("drop_policy_entry", [False, True])
-@pytest.mark.parametrize("name", [INVENTORY, "test_new_shortcode_fails_with_name_and_location"])
+@pytest.mark.parametrize("name", [
+    INVENTORY, "test_new_shortcode_fails_with_name_and_location", "test_side_effect_stops_the_check[wp_mail]",
+])
 def test_gate_requires_each_visible_element_test_by_name(tmp_path, name, status, reason, drop_policy_entry):
     result = default_gate(tmp_path, visible_statuses(**{name: status}), drop_policy_entry)
     assert result.returncode == 1, result.stdout
@@ -403,10 +409,34 @@ def test_gate_fails_when_guard_module_and_policy_entry_are_both_removed(tmp_path
     assert f"missing mandatory test: {VISIBLE}::{INVENTORY}" in result.stdout
 
 
-def test_gate_lists_every_visible_element_test():
-    tree = ast.parse((ROOT / VISIBLE).read_text())
-    names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")}
-    assert set(mandatory_tests()[VISIBLE]) == names
+def collected_cases(path):
+    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+                             "--rootdir", str(path.parents[1]), str(path)], cwd=path.parents[1], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [line.split("::", 1)[1] for line in result.stdout.splitlines() if "::" in line]
+
+
+def test_gate_lists_every_case_that_pytest_collects():
+    """The gate's list is written out on purpose: a list derived from the module
+    would shrink together with it. This test keeps the two from drifting apart."""
+    assert sorted(mandatory_cases()) == sorted(collected_cases(ROOT / VISIBLE))
+
+
+def test_case_removed_from_a_parameter_list_is_missing_in_the_gate(tmp_path):
+    shutil.copytree(ROOT / "tests/visible_elements", tmp_path / "tests/visible_elements",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    text = (ROOT / VISIBLE).read_text()
+    shorter = text.replace('"month-13"]', "]").replace(', "2026-13-01"]', "]")
+    assert shorter != text
+    (tmp_path / VISIBLE).write_text(shorter)
+    assert set(mandatory_cases()) - set(collected_cases(tmp_path / VISIBLE)) == {
+        "test_exception_without_valid_date_fails[month-13]"}
+
+
+def test_pull_request_checkout_contains_the_base_commit():
+    """The guard compares its exception list with the first parent of the merge commit."""
+    steps = workflow("validate-wordpress-pr.yml")["jobs"]["tests"]["steps"]
+    assert int(steps[0]["with"]["fetch-depth"]) == 2
 
 
 def test_ci_uses_the_gate_with_its_own_policy():
