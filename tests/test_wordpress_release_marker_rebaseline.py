@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -543,6 +544,13 @@ def run_step(name, cwd, env, **values):
                           text=True, capture_output=True, timeout=60)
 
 
+def validate_inputs(cwd, env, runner, commit_map, site='staging', apply='false'):
+    event = runner.with_name(runner.name + '-event.json')
+    event.write_text(json.dumps({'inputs': {'site': site, 'commit_map': commit_map, 'apply': apply}}))
+    return run_step('Validate inputs', cwd, env | {'RUNNER_TEMP': str(runner), 'GITHUB_EVENT_PATH': str(event)},
+                    SITE=site, APPLY=apply)
+
+
 def test_workflow_is_manual_staging_only_and_dry_run_by_default():
     config = workflow()
     assert set(config['on']) == {'workflow_dispatch'}
@@ -555,11 +563,16 @@ def test_workflow_is_manual_staging_only_and_dry_run_by_default():
 
 def test_workflow_shares_the_staging_release_setup_with_fewer_permissions():
     config, release_config = workflow(), workflow('deploy-wordpress-staging.yml')
-    assert config['concurrency'] == release_config['concurrency']
-    assert config['concurrency'] == {'group': 'wordpress-staging-release', 'cancel-in-progress': 'false'}
     assert config['permissions'] == {'contents': 'read'}
     job, = config['jobs'].values()
     release_job, = release_config['jobs'].values()
+    assert release_config['concurrency'] == {'group': 'wordpress-staging-release', 'cancel-in-progress': 'false'}
+    # A workflow-level group would apply before the ref guard.
+    assert 'concurrency' not in config
+    assert job['concurrency'] == {
+        'group': "${{ github.ref == 'refs/heads/wordpress' && 'wordpress-staging-release'"
+                 " || format('rebaseline-refused-{0}', github.run_id) }}",
+        'cancel-in-progress': 'false'}
     assert 'permissions' not in job and 'continue-on-error' not in json.dumps(config)
     for key, value in {'if': "github.ref == 'refs/heads/wordpress'", 'runs-on': 'ubuntu-24.04',
                        'environment': 'staging'}.items():
@@ -575,6 +588,16 @@ def test_workflow_shares_the_staging_release_setup_with_fewer_permissions():
     assert actions <= {step['uses'] for step in release_job['steps'] if 'uses' in step}
     checkout = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/checkout@'))
     assert checkout['with'] == {'fetch-depth': '0', 'persist-credentials': 'false'}
+
+
+def test_workflow_never_evaluates_the_free_text_input():
+    # An evaluated expression reaches the public log through the printed step env or script.
+    expressions = re.findall(r'\$\{\{(.*?)\}\}', (WORKFLOWS / 'rebaseline-wordpress-marker.yml').read_text(), re.S)
+    assert {text.strip() for text in expressions if 'input' in text or 'event' in text} == {
+        'inputs.site', 'inputs.apply'}
+    assert not any('commit_map' in text or 'toJSON' in text for text in expressions)
+    inputs = workflow()['on']['workflow_dispatch']['inputs']
+    assert [name for name, value in inputs.items() if value['type'] == 'string'] == ['commit_map']
 
 
 def test_workflow_passes_values_through_env_and_checks_them_before_ssh():
@@ -593,10 +616,11 @@ def test_workflow_passes_values_through_env_and_checks_them_before_ssh():
 @pytest.mark.parametrize('separator', [' ', '\n', ' \n\t '])
 def test_workflow_writes_validated_pairs_as_commit_map(tmp_path, separator):
     ids = [character * 40 for character in 'abcd']
-    result = run_step('Validate inputs', tmp_path, os.environ | {'RUNNER_TEMP': str(tmp_path)},
-                      SITE='staging', APPLY='false', COMMIT_MAP=separator.join(ids))
+    runner = tmp_path / 'runner'
+    runner.mkdir()
+    result = validate_inputs(tmp_path, dict(os.environ), runner, separator.join(ids))
     assert result.returncode == 0, result.stdout + result.stderr
-    path = tmp_path / 'commit-map'
+    path = runner / 'commit-map'
     assert path.read_text() == f'old new\n{ids[0]} {ids[1]}\n{ids[2]} {ids[3]}\n'
     assert path.stat().st_mode & 0o777 == 0o600
 
@@ -604,21 +628,27 @@ def test_workflow_writes_validated_pairs_as_commit_map(tmp_path, separator):
 OLD, NEW = 'a' * 40, 'b' * 40
 
 
-@pytest.mark.parametrize('values', [
-    {'COMMIT_MAP': ''}, {'COMMIT_MAP': OLD}, {'COMMIT_MAP': f'{OLD} {NEW} {OLD}'},
-    {'COMMIT_MAP': f'old new {OLD} {NEW}'}, {'COMMIT_MAP': f'{OLD} {NEW[:39]}'},
-    {'COMMIT_MAP': f'{OLD} {NEW}b'}, {'COMMIT_MAP': f'{OLD.upper()} {NEW}'},
-    {'COMMIT_MAP': f'{OLD},{NEW}'}, {'COMMIT_MAP': f'{OLD} $(touch${{IFS}}injected)'},
-    {'COMMIT_MAP': '* *'}, {'COMMIT_MAP': f'{OLD} {NEW} ' * 6},
-    {'SITE': 'production'}, {'APPLY': 'yes'}, {'APPLY': ''},
-], ids=['empty', 'single', 'odd', 'header', 'short', 'long', 'uppercase', 'comma', 'command', 'glob',
-        'too-many', 'production', 'apply-yes', 'apply-empty'])
-def test_workflow_rejects_malformed_inputs(tmp_path, values):
-    result = run_step('Validate inputs', tmp_path, os.environ | {'RUNNER_TEMP': str(tmp_path)},
-                      **{'SITE': 'staging', 'APPLY': 'false', 'COMMIT_MAP': f'{OLD} {NEW}'} | values)
+@pytest.mark.parametrize('commit_map,other', [
+    ('', {}), (None, {}), (OLD, {}), (f'{OLD} {NEW} {OLD}', {}), (f'old new {OLD} {NEW}', {}),
+    (f'{OLD} {NEW[:39]}', {}), (f'{OLD} {NEW}b', {}), (f'{OLD.upper()} {NEW}', {}), (f'{OLD},{NEW}', {}),
+    (f'{OLD} $(touch${{IFS}}injected)', {}), ('* *', {}), (f'{OLD} {NEW} ' * 6, {}),
+    (json.dumps({'commit': OLD, 'backup': '/private/poisoned.sql'}), {}),
+    ('/home/poisoned/backups/markers /private/poisoned', {}), (f'{OLD} {NEW}\n::notice::poisoned x', {}),
+    (f'{OLD} {NEW}', {'site': 'production'}), (f'{OLD} {NEW}', {'apply': 'yes'}), (f'{OLD} {NEW}', {'apply': ''}),
+], ids=['empty', 'missing', 'single', 'odd', 'header', 'short', 'long', 'uppercase', 'comma', 'command', 'glob',
+        'full-map', 'marker-json', 'backup-path', 'log-command', 'production', 'apply-yes', 'apply-empty'])
+def test_workflow_rejects_malformed_inputs_without_repeating_them(tmp_path, commit_map, other):
+    runner = tmp_path / 'runner'
+    runner.mkdir()
+    result = validate_inputs(tmp_path, dict(os.environ), runner, commit_map, **other)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert result.stdout.startswith('::error::')
-    assert not list(tmp_path.iterdir())
+    # The whole output is one fixed message from the script, so no rejected text can be in it.
+    message, = result.stdout.splitlines()
+    assert message.startswith('::error::') and result.stderr == ''
+    assert f"fail '{message.removeprefix('::error::')}'" in named_step(workflow(), 'Validate inputs')['run']
+    assert 'poisoned' not in message and OLD not in message and NEW not in message
+    assert not list(runner.iterdir())
+    assert {path.name for path in tmp_path.iterdir()} == {'runner', 'runner-event.json'}
 
 
 @pytest.mark.parametrize('apply', ['false', 'true'])
@@ -640,7 +670,7 @@ def test_workflow_steps_fetch_unreferenced_commits_and_run_the_command(tmp_path,
     env = case.env | {'RUNNER_TEMP': str(runner), 'GITHUB_SERVER_URL': 'file://' + str(tmp_path),
                       'GITHUB_REPOSITORY': case.old_repository.name}
     pairs = f'{case.old_commit} {case.new_commit} {case.old_previous} {case.new_previous}'
-    checked = run_step('Validate inputs', case.repo, env, SITE='staging', APPLY=apply, COMMIT_MAP=pairs)
+    checked = validate_inputs(case.repo, env, runner, pairs, apply=apply)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     fetched = run_step('Fetch old commits into a separate repository', case.repo, env, GH_TOKEN='fake-token')
     assert 'fake-token' not in fetched.stdout + fetched.stderr
