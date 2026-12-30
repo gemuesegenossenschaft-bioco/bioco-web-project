@@ -65,15 +65,27 @@
     own(scope, '.bioco-form-fields').forEach(function (element) {element.hidden = state === 'success';});
     if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = errorText(form, json);});
     if (state === 'pending') fieldErrors(form, null);
+    if (form.getAttribute('data-form') === 'trial-request') {
+      if (state === 'pending') pendingIdentity(form, 'setItem', form.querySelector('[name="submissionId"]').value);
+      // A conflict says that the request is stored, so a reload may start a new one.
+      if (state === 'success' || (json && json.conflict)) pendingIdentity(form, 'removeItem');
+    }
     if (state === 'success') {
       own(scope, '[data-native-form-control]').forEach(function (input) {input.disabled = true;});
     }
   }
-  /** One identity per visit: a retry repeats it, the backend then keeps a single record. */
+  /** Unanswered requests keep their identity across a reload. The browser stores nothing else about them. */
+  function pendingIdentity(form, action, value) {
+    var key = 'bioco-form-pending:' + window.location.pathname + ':' + Array.from(document.querySelectorAll('form[data-native-controller]')).indexOf(form);
+    try { return window.sessionStorage[action](key, value); }
+    catch (error) { return null; }
+  }
+  /** A retry repeats the identity, the backend then keeps a single record. */
   function identify(form) {
     var identity = form.querySelector('[name="submissionId"]');
     if (!identity || identity.value) return;
-    identity.value = Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
+    var pending = pendingIdentity(form, 'getItem');
+    identity.value = /^[a-f0-9]{32}$/.test(pending) ? pending : Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
   }
   function connect(scope) {
     var forms = own(scope, 'form[data-native-controller]');

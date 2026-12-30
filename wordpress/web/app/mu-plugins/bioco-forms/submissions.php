@@ -24,29 +24,33 @@ function bioco_forms_submission_insert(string $key, array $record): bool {
 
 /** The first request with this key stores the data; an identical retry returns the stored receipt. */
 function bioco_forms_submission_accept(string $key, array $data, string $receipt): array {
-    $fingerprint = hash('sha256', wp_json_encode($data));
     $accepted = [
         'status' => 'accepted', 'adapter' => 'local',
         'receipt' => $receipt,
-        'fingerprint' => $fingerprint, 'data' => $data,
+        'fingerprint' => bioco_forms_submission_fingerprint($data), 'data' => $data,
         'created_at' => gmdate('c'), 'notification' => 'pending',
     ];
     // One unique row durably stores the entire registration.
     // No record/mail side effects occur unless this request wins the insert.
     if (bioco_forms_submission_insert($key, $accepted)) return $accepted + ['replayed' => false];
+    return bioco_forms_submission_existing($key, $data) ?? ['status' => 'unavailable'];
+}
+
+function bioco_forms_submission_fingerprint(array $data): string {
+    return hash('sha256', wp_json_encode($data));
+}
+
+/** The answer for a key that is already stored: the same receipt or a conflict. Null if nothing is stored. */
+function bioco_forms_submission_existing(string $key, array $data): ?array {
     $existing = get_option($key, []);
-    if (!$existing) return ['status' => 'unavailable'];
-    if (($existing['fingerprint'] ?? '') !== $fingerprint) {
+    if (!$existing) return null;
+    if (($existing['fingerprint'] ?? '') !== bioco_forms_submission_fingerprint($data)) {
         return ['status' => 'validation', 'conflict' => true, 'fieldErrors' => ['submissionId' => bioco_forms_message('shared', 'generic')]];
     }
     if (($existing['status'] ?? '') !== 'accepted' || ($existing['adapter'] ?? '') !== 'local') {
         return ['status' => 'unavailable'];
     }
     return $existing + ['replayed' => true];
-}
-
-function bioco_forms_submission_stored(string $key, array $data): bool {
-    return (get_option($key, [])['fingerprint'] ?? '') === hash('sha256', wp_json_encode($data));
 }
 
 function bioco_forms_submission_notification(string $key, bool $sent): void {

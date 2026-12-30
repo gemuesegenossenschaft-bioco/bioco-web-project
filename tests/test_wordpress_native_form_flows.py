@@ -17,7 +17,8 @@ define('ABSPATH',__DIR__);
 function add_action(...$args) {}
 function wp_unique_id($prefix) {static $n=0;return $prefix.++$n;}
 function wp_json_encode($v) {return json_encode($v);}
-function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
+// Like WordPress: existing entities are not encoded a second time.
+function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8',false);}
 function esc_html($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
 function rest_url($path) {return 'https://native-flows.test/wp-json/'.$path;}
 function wp_enqueue_script(...$args) {} function wp_enqueue_style(...$args) {}
@@ -42,6 +43,9 @@ foreach (['subscribe','visit-day','waiting-list','event-signup','membership'] as
  $reviews=[];foreach(['email','firstName'] as $name)$reviews[$name]=bioco_form_render_part('form-value',['field'=>'membership.'.$name,'label'=>'Review '.$name],'public');
  $result[$type]=['fields'=>$fields,'controller'=>bioco_form_render_part('form-controller',$values,'public'),'actions'=>$parts,'reviews'=>$reviews];
 }
+// Saved messages may contain quotes, entities and backslashes in any combination.
+$message='&quot;Abo-Team&quot; "direkt" &#34;x&#34; &amp; \\ \'y\' &lt;b&gt; <i>';
+foreach (array_keys(bioco_form_contracts()) as $type) $result['entity-messages'][$type]=bioco_form_render_part('form-controller',['form_type'=>$type,'commitment_count'=>'2','thank_you_url'=>'/danke/?a=1&amp;b=2']+array_fill_keys(['success_message','fallback_error','captcha_error','transport_error','conflict_error'],$message),'public');
 $GLOBALS['catalog']=['tiers'=>[['key'=>'renamed-stable-key','abo_type'=>'halb'],['key'=>'unsupported','abo_type'=>'invented']]];
 $result['catalog-controller']=bioco_form_render_part('form-controller',['form_type'=>'membership','commitment_count'=>'2'],'public');
 $GLOBALS['catalog']=['tiers'=>[]];
@@ -233,6 +237,20 @@ def test_membership_success_redirect_accepts_only_same_origin_http_destinations(
             assert page.evaluate('window.redirectExecuted===undefined')
             assert page.evaluate('window.traffic.length')==1
     finally: ctx.close()
+
+
+def test_saved_messages_with_entities_keep_every_form_configuration_readable(rendered):
+    from html.parser import HTMLParser
+    class Config(HTMLParser):
+        def handle_starttag(self,tag,attrs):
+            if tag=='form': self.config=json.loads(dict(attrs)['data-bioco-instance-config'])
+    expected='"Abo-Team" "direkt" "x" & \\ \'y\' <b> <i>'
+    assert len(rendered['entity-messages'])==7
+    for type,markup in rendered['entity-messages'].items():
+        parser=Config();parser.feed(markup)
+        names=['successMessage','fallbackError','captchaError','transportError']+(['conflictError'] if type=='trial-request' else [])
+        assert [parser.config[name] for name in names]==[expected]*len(names), type
+        if type=='membership': assert parser.config['thankYouUrl']=='/danke/?a=1&b=2'
 
 
 def test_native_membership_catalog_mapping_preserves_explicit_empty_adoption(rendered):

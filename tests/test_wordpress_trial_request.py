@@ -181,9 +181,14 @@ def test_retry_succeeds_after_the_depot_list_or_the_day_changed(later):
     result = submit(valid(), valid(), later=later)
     assert result['responses'][0] == result['responses'][1] and result['responses'][1]['status'] == 200
     assert len(result['records']) == len(result['mails']) == 1
-    for other in ({'submissionId': 'c' * 32}, {'notes': 'Geändert'}, {'privacy_accept': False}, {'email': 'falsch'}):
+    # The stored request decides first: a changed retry is a conflict, not a depot or date error.
+    for other in ({'notes': 'Geändert'}, {'depot': 'Anderes'}, {'privacy_accept': False}, {'email': 'falsch'}):
         changed = submit(valid(), valid(**other), later=later)
-        assert [r['status'] for r in changed['responses']] == [200, 400] and len(changed['records']) == 1
+        assert [r['status'] for r in changed['responses']] == [200, 400] and len(changed['records']) == len(changed['mails']) == 1
+        assert changed['responses'][1]['data']['conflict'] is True
+        assert list(changed['responses'][1]['data']['fieldErrors']) == ['submissionId']
+    new = submit(valid(), valid(submissionId='c' * 32), later=later)
+    assert new['responses'][1]['status'] == 400 and 'conflict' not in new['responses'][1]['data']
 
 
 def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported():

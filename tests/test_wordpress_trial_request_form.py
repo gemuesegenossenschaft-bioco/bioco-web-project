@@ -202,6 +202,7 @@ def open_page(browser, html, width=1280):
 
 
 def fill(page):
+    page = page.locator('.bioco-form-scope').first
     page.get_by_label('Name *').fill('Test Person')
     page.get_by_label('E-Mail *').fill('test@example.test')
     page.get_by_label('Telefon *').fill('056 123 45 67')
@@ -268,6 +269,57 @@ def test_changed_retry_of_a_stored_request_names_the_next_step(browser, rendered
         page.get_by_role('button', name='Unverbindlich anfragen').click()
         page.wait_for_function('window.traffic.length===2')
         assert page.evaluate('window.traffic[0].submissionId===window.traffic[1].submissionId')
+    finally:
+        context.close()
+
+
+def send(page, count, state):
+    page.get_by_role('button', name='Unverbindlich anfragen').first.click()
+    page.wait_for_function('([count,state])=>window.traffic.length===count && document.querySelector(".bioco-form-scope").dataset.biocoFormState===state', arg=[count, state])
+    return page.evaluate('window.traffic.at(-1).submissionId')
+
+
+def test_reload_after_a_lost_answer_keeps_the_identity_until_success(browser, rendered):
+    page, context = open_page(browser, rendered['public'] * 2)
+    try:
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        page.reload()
+        fill(page)
+        # Only the form that was sent keeps its identity.
+        ids = page.locator('[name="submissionId"]').evaluate_all('(all)=>all.map(e=>e.value)')
+        assert ids[0] == first and ids[1] != first
+        assert send(page, 1, 'success') == first
+        page.reload()
+        assert page.locator('[name="submissionId"]').first.input_value() not in ('', first)
+        # Nothing personal is kept in the browser.
+        assert page.evaluate('JSON.stringify(sessionStorage)') == '{}'
+    finally:
+        context.close()
+
+
+def test_reload_after_a_conflict_starts_a_new_request(browser, rendered):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        fill(page)
+        page.evaluate("window.answers.push({status:400,body:{success:false,conflict:true,fieldErrors:{submissionId:'x'}}})")
+        first = send(page, 1, 'error')
+        page.reload()
+        assert page.locator('[name="submissionId"]').input_value() not in ('', first)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('storage', ['blocked', 'damaged'])
+def test_unusable_browser_storage_does_not_stop_the_form(browser, rendered, storage):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        context.add_init_script('Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});' if storage == 'blocked'
+                                else 'Storage.prototype.getItem=()=>"kaputt";')
+        page.reload()
+        fill(page)
+        assert re.fullmatch('[a-f0-9]{32}', send(page, 1, 'success'))
     finally:
         context.close()
 

@@ -18,7 +18,7 @@ function bioco_forms_trial_request_validate(array $body): array {
         'depot' => $text('depot'),
         'start_date' => $text('start_date'),
         'notes' => sanitize_textarea_field($text('notes')),
-        'privacy_accept' => true,
+        'privacy_accept' => ($body['privacy_accept'] ?? null) === true,
     ];
     if (!preg_match('/^[a-f0-9-]{32,64}$/D', $data['submissionId'])) $errors['submissionId'] = bioco_forms_message('shared', 'generic');
     foreach (['name', 'phone'] as $field) if ($data[$field] === '') $errors[$field] = $required;
@@ -28,7 +28,7 @@ function bioco_forms_trial_request_validate(array $body): array {
     $date = preg_match('/^\d{4}-\d{2}-\d{2}$/D', $data['start_date']) ? DateTimeImmutable::createFromFormat('!Y-m-d', $data['start_date']) : false;
     if (!$date || $date->format('Y-m-d') !== $data['start_date'] || $data['start_date'] < wp_date('Y-m-d')) $errors['start_date'] = $required;
     if (isset($body['notes']) && !is_string($body['notes'])) $errors['notes'] = bioco_forms_message('shared', 'generic');
-    if (($body['privacy_accept'] ?? null) !== true) $errors['privacy_accept'] = bioco_forms_message('shared', 'privacy');
+    if (!$data['privacy_accept']) $errors['privacy_accept'] = bioco_forms_message('shared', 'privacy');
     return ['data' => $data, 'errors' => $errors];
 }
 
@@ -61,13 +61,13 @@ function bioco_forms_handle_trial_request(WP_REST_Request $request) {
 
     ['data' => $data, 'errors' => $errors] = bioco_forms_trial_request_validate($body);
     $id = hash('sha256', $data['submissionId']);
-    // The depot list and the date may change between a stored request and its retry.
-    $retry = !array_diff(array_keys($errors), ['depot', 'start_date']) && bioco_forms_submission_stored(BIOCO_TRIAL_REQUEST_KEY . $id, $data);
-    if ($errors && !$retry) {
+    // A stored request answers first: the depot list and the date may have changed since.
+    $record = isset($errors['submissionId']) ? null : bioco_forms_submission_existing(BIOCO_TRIAL_REQUEST_KEY . $id, $data);
+    if (!$record && $errors) {
         return new WP_REST_Response(['success' => false, 'error' => $GLOBALS['bioco_forms_missing_fields_error'], 'fieldErrors' => $errors], 400);
     }
 
-    $record = bioco_forms_submission_accept(BIOCO_TRIAL_REQUEST_KEY . $id, $data, 'probeabo-' . $id);
+    $record ??= bioco_forms_submission_accept(BIOCO_TRIAL_REQUEST_KEY . $id, $data, 'probeabo-' . $id);
     if ($record['status'] !== 'accepted') {
         // `conflict` lets the form say that the original request is stored; its text is saved in Divi.
         return new WP_REST_Response([

@@ -48,6 +48,17 @@ function bioco_form_part_values(array $attrs): array {
     return $values;
 }
 
+/**
+ * Saved text may contain entities such as &quot;. They become plain text first; the hex flags then keep
+ * quotes and ampersands out of the JSON, because esc_attr() would leave an entity for the browser to decode.
+ */
+function bioco_form_config_json(array $config): string {
+    array_walk_recursive($config, static function (&$value): void {
+        if (is_string($value)) $value = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    });
+    return wp_json_encode($config, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+}
+
 /** This is also the fixture seam. Inert mode never contains endpoints or CAPTCHA configuration. */
 function bioco_form_render_part(string $kind, array $values, string $mode = 'inert'): string {
     if ($kind === 'form-controller' && ($values['form_type'] ?? '') === 'membership') {
@@ -83,7 +94,7 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
             }
             wp_enqueue_script('bioco-native-form-composition');
         }
-        $html .= '<form id="' . esc_attr($id) . '" class="bioco-form" data-form="' . esc_attr($type) . '" data-native-controller data-bioco-instance-config="' . esc_attr(wp_json_encode($config)) . '" method="post" novalidate>';
+        $html .= '<form id="' . esc_attr($id) . '" class="bioco-form" data-form="' . esc_attr($type) . '" data-native-controller data-bioco-instance-config="' . esc_attr(bioco_form_config_json($config)) . '" method="post" novalidate>';
         if ($type === 'event-signup') {
             $event = is_singular('event');
             $html .= '<input type="hidden" name="eventId" value="' . esc_attr($event ? (string) get_the_ID() : '') . '"><input type="hidden" name="eventTitle" value="' . esc_attr($event ? get_the_title() : '') . '">';
