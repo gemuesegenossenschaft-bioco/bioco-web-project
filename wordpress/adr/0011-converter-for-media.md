@@ -10,12 +10,12 @@ Regeln für den Betrieb:
 
 - Ziel ist der Modus «per .htaccess»: Seiten enthalten die normale Upload-URL, Apache wählt anhand des `Accept`-Headers WebP oder Original.
 - Produktion bleibt auf «Pass Thru», bis das Routing angepasst ist (siehe unten).
-- `bioco-core/includes/image-delivery.php` stellt im Modus «Pass Thru» die Upload-URL in `<meta>`, JSON-LD und Bild-Sitemap wieder her. In den anderen Modi tut der Code nichts.
+- `bioco-core/includes/image-delivery.php` stellt die Upload-URL in `<meta>`, JSON-LD und Bild-Sitemap wieder her, solange das Plugin Seiten im Modus «Pass Thru» umschreibt. Sonst tut der Code nichts.
 - Releases übertragen keine Plugins. Eine neue Plugin-Version braucht deshalb zwei Schritte: Update auf dem Server und Anpassung in `wordpress/composer.json` samt Lockdatei.
 
 ## Warum Produktion «Pass Thru» braucht
 
-Das Plugin legt seine Rewrite-Regeln in `wp-content/uploads/.htaccess` ab. Auf Produktion leitet das Root-Routing jeden Aufruf von `/wp-content/…` mit dem Flag `[END]` nach `/_bioco_wp/…`. `[END]` beendet die Rewrite-Verarbeitung, auch in tieferen Verzeichnissen. Die Regeln des Plugins laufen nie, und das Plugin meldet `rewrites_not_executed`.
+Das Plugin legt seine Rewrite-Regeln in `wp-content/uploads/.htaccess` ab. Auf Produktion leitet das Root-Routing jeden Aufruf von `/wp-content/…` mit dem Flag `[END]` nach `/_bioco_wp/…`. `[END]` beendet die Rewrite-Verarbeitung, auch in tieferen Verzeichnissen. Die Regeln des Plugins laufen nie. Im Nachbau meldete das Plugin dazu `rewrites_not_executed`. Je nach Serverantwort auf seine Testdatei kann es auch `rewrites_not_working` sein.
 
 Nachgestellt mit Apache 2.4.58, WordPress 7.2, Rank Math 1.0.285 und dem Plugin 6.7.0, gespeichert über das Admin-Formular:
 
@@ -44,7 +44,9 @@ Voraussetzung: kein laufender Staging-Release.
    U=https://staging.bioco.ch/wp-content/uploads/2026/08/gemeinsamsolidarischfrisch.1600x0.jpg
    curl -s -o /dev/null -H 'Accept: image/webp,*/*' -w '%{http_code} %{content_type}\n' "$U"  # 200 image/webp
    curl -s -o /dev/null -H 'Accept: */*' -w '%{http_code} %{content_type}\n' "$U"             # 200 image/jpeg
-   curl -s https://staging.bioco.ch/ | grep -c webpc-passthru                                  # 0
+   curl -fsS -o /tmp/start.html -w '%{http_code} %{content_type}\n' https://staging.bioco.ch/   # 200 text/html
+   grep -c '<img' /tmp/start.html                                                              # grösser als 0
+   grep -c webpc-passthru /tmp/start.html                                                      # 0
    ```
 
 Einstellungen über die Admin-Oberfläche speichern, nicht über WP-CLI: Das Plugin leitet die Pfade der Regeln aus dem Document Root der Webanfrage ab.

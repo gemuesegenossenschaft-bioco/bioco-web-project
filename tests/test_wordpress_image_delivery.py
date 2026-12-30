@@ -43,66 +43,141 @@ echo json_encode($filters);
 
 
 PASSTHRU = 'https://bioco.ch/wp-content/webpc-passthru.php?src='
-PHOTO = 'https://bioco.ch/wp-content/uploads/2026/08/hof.jpg'
+UPLOADS = 'https://bioco.ch/wp-content/uploads/2026/08/'
+PHOTO = UPLOADS + 'hof.jpg'
+WRAPPED = f'{PASSTHRU}{PHOTO}&amp;nocache=1'
+DOCTYPE = '<!DOCTYPE html>\n<html lang="de">\n'
 
 
-def rendered_page(page, *, mode='passthru', plugin=True, admin=False):
+def rendered_page(page, *, mode='passthru', errors=(), plugin=True, admin=False):
     """Send a page through both buffers in the order the hooks open them.
 
-    The second buffer applies the URL pattern of Converter for Media 6.7.0,
-    which the plugin opens on init 10.
+    The second buffer applies the URL pattern of Converter for Media 6.7.0. The
+    plugin registers it on init 10, unless a server error or another loading
+    mode keeps it off. The second value counts the buffers opened before that.
     """
-    code = f"""
+    code = """
+namespace WebpConverter\\Loader {
+    if (PLUGIN_ACTIVE) { class PassthruLoader {
+        public function start_buffering() {
+            $GLOBALS['before_plugin'] = ob_get_level();
+            ob_start(fn($html) => preg_replace(
+                '/(https?:\\/\\/(?:[^\\s()"\\']+)(?:wp-content\\/uploads)(?:[^\\s()"\\']+)\\.(?:jpg|png|webp|jpeg))/',
+                'PASSTHRU$1&amp;nocache=1', $html));
+        }
+    } }
+}
+namespace {
 define('ABSPATH', '/fixture/');
-$init = [];
-function add_action($hook, $callback, $priority = 10) {{
-    if ($hook === 'init') $GLOBALS['init'][$priority][] = $callback;
-}}
-function is_admin() {{ return {'true' if admin else 'false'}; }}
-function get_option($name) {{ return $name === 'webpc_settings' ? json_decode({json.dumps(json.dumps({'loader_type': mode}))}, true) : false; }}
-{"class_alias('stdClass', 'WebpConverter\\Loader\\PassthruLoader');" if plugin else ''}
-require '{CALLBACK}';
-$init[10][] = fn() => ob_start(fn($html) => preg_replace(
-    '/(https?:\\/\\/(?:[^\\s()"\\']+)(?:wp-content\\/uploads)(?:[^\\s()"\\']+)\\.(?:jpg|png|webp|jpeg))/',
-    '{PASSTHRU}$1&amp;nocache=1', $html));
-ksort($init);
-foreach ($init as $callbacks) foreach ($callbacks as $callback) $callback();
+$callbacks = [];
+function add_action($hook, $callback, $priority = 10) {
+    if ($hook === 'init') $GLOBALS['callbacks'][$priority][] = $callback;
+}
+function is_admin() { return ADMIN_REQUEST; }
+function get_option($name) { return $name === 'webpc_settings' ? ['loader_type' => 'LOADING_MODE'] : false; }
+function apply_filters($hook, $value) { return $hook === 'webpc_server_errors' ? json_decode('SERVER_ERRORS') : $value; }
+require 'CALLBACK';
+if (PLUGIN_ACTIVE && 'LOADING_MODE' === 'passthru' && 'SERVER_ERRORS' === '[]') {
+    add_action('init', [new \\WebpConverter\\Loader\\PassthruLoader(), 'start_buffering']);
+}
+ksort($callbacks);
+foreach ($callbacks as $group) foreach ($group as $callback) $callback();
+fwrite(STDERR, (string) ($before_plugin ?? ob_get_level()));
 echo stream_get_contents(STDIN);
 while (ob_get_level()) ob_end_flush();
+}
 """
+    for name, value in (('PASSTHRU', PASSTHRU), ('CALLBACK', str(CALLBACK)),
+                        ('ADMIN_REQUEST', str(admin).lower()), ('PLUGIN_ACTIVE', str(plugin).lower()),
+                        ('LOADING_MODE', mode), ('SERVER_ERRORS', json.dumps(list(errors)))):
+        code = code.replace(name, value)
     result = subprocess.run(['php', '-d', 'output_buffering=0', '-r', code], input=page, text=True,
                             capture_output=True, check=True)
-    assert not result.stderr
-    return result.stdout
+    return result.stdout, int(result.stderr)
 
 
-def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images():
-    schema = json.dumps({'@type': 'ImageObject', '@id': PHOTO, 'url': PHOTO}, separators=(',', ':')).replace('\\/', '/')
-    head = (f'<meta property="og:image" content="{PHOTO}" />\n'
-            f'<meta name="twitter:image" content="{PHOTO}" />\n'
-            f'<script type="application/ld+json" class="rank-math-schema">{schema}</script>\n')
-    page = rendered_page(head + f'<img src="{PHOTO}">')
-    assert page == head + f'<img src="{PASSTHRU}{PHOTO}&amp;nocache=1">'
+def json_ld(url):
+    return json.dumps({'@type': 'ImageObject', '@id': url, 'url': url}, separators=(',', ':'))
 
 
-def test_passthru_mode_keeps_canonical_urls_in_the_image_sitemap():
-    entry = f'<url><image:image><image:loc>{PHOTO}</image:loc></image:image></url>'
-    assert rendered_page(entry) == entry
+@pytest.mark.parametrize('name', [
+    'hof.jpg', 'hof.jpg?v=1', 'hof.jpg?fallback=mini.jpg', 'obst&amp;gemuese.jpg', 'a&#038;b.png', 'hof.1600x0.jpeg',
+])
+def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images(name):
+    url = UPLOADS + name
+    head = DOCTYPE + (f'<meta property="og:image" content="{url}" />\n'
+                      f"<meta name='twitter:image' content='{url}'>\n"
+                      f'<script type="application/ld+json" class="rank-math-schema">{json_ld(url)}</script>\n')
+    page, _ = rendered_page(head + f'<img src="{PHOTO}">')
+    assert page == head + f'<img src="{WRAPPED}">'
+
+
+@pytest.mark.parametrize('entries', [
+    f'<image:loc>{PHOTO}</image:loc>\n<image:loc>{UPLOADS}b.png</image:loc>',
+    f'<image:loc>{PHOTO}</image:loc><image:loc>{UPLOADS}b.png</image:loc>',
+    f'<image:loc><![CDATA[{PHOTO}]]></image:loc>',
+])
+def test_passthru_mode_keeps_canonical_urls_in_the_image_sitemap(entries):
+    sitemap = f'<?xml version="1.0" encoding="UTF-8"?><?xml-stylesheet href="//bioco.ch/main.xsl"?>\n<urlset>{entries}</urlset>'
+    assert rendered_page(sitemap)[0] == sitemap
 
 
 def test_repeated_passthru_prefixes_are_removed_from_metadata():
-    nested = f'<meta property="og:image" content="{PASSTHRU}{PHOTO}&amp;nocache=1&#038;nocache=1">'
-    assert rendered_page(nested) == f'<meta property="og:image" content="{PHOTO}">'
+    nested = f'{DOCTYPE}<meta property="og:image" content="{WRAPPED}&#038;nocache=1">'
+    assert rendered_page(nested)[0] == f'{DOCTYPE}<meta property="og:image" content="{PHOTO}">'
 
 
-def test_metadata_without_an_upload_and_other_scripts_stay_unchanged():
-    page = ('<meta property="og:image" content="https://example.org/a.jpg">'
-            f'<script>const photo = "{PASSTHRU}x";</script>')
-    assert rendered_page(page) == page
+@pytest.mark.parametrize('markup', [
+    '<meta data-note="a > b" property="og:image" content="{}">',
+    '<META PROPERTY="og:image" CONTENT="{}">',
+    '<script type="application/ld+json">{}</script >',
+    "<script class='x' type='Application/LD+JSON' id=\"y\">{}</script>",
+    '<script type=application/ld+json>{}</script>',
+])
+def test_every_spelling_of_the_metadata_elements_is_restored(markup):
+    page = DOCTYPE + markup.format(PHOTO)
+    assert rendered_page(page)[0] == page
 
 
-@pytest.mark.parametrize('case', [{'mode': 'htaccess'}, {'plugin': False}, {'admin': True}])
-def test_no_page_buffer_is_opened_when_the_plugin_does_not_rewrite_pages(case):
-    tag = f'<meta property="og:image" content="{PHOTO}">'
-    # The fixture always converts; an untouched result would mean our buffer ran.
-    assert PASSTHRU in rendered_page(tag, **case)
+@pytest.mark.parametrize('markup', [
+    '<img src="{}">', '<a href="{}">Foto</a>',
+    '<script>const a = \'<meta content="{}">\';</script>',
+    '<script data-format="application/ld+json">"{}"</script>',
+    '<script data-x=\' type="application/ld+json"\'>"{}"</script>',
+    '<script type="application/json">"{}"</script>',
+    '<!-- <meta property="og:image" content="{}"> -->',
+    '<textarea><meta content="{}"></textarea>',
+    '<template><meta content="{}"></template>',
+    '<metadata content="{}"></metadata>',
+])
+def test_everything_else_stays_as_the_plugin_wrote_it(markup):
+    assert rendered_page(DOCTYPE + markup.format(PHOTO))[0] == DOCTYPE + markup.format(WRAPPED)
+
+
+@pytest.mark.parametrize('response', [
+    '{{"html":"<meta content=\'{}\'>"}}',
+    'Text <meta content="{}">',
+    '<?xml version="1.0"?><rss><channel><image:loc>{}</image:loc></channel></rss>',
+])
+def test_other_responses_stay_as_the_plugin_wrote_them(response):
+    assert rendered_page(response.format(PHOTO))[0] == response.format(WRAPPED)
+
+
+@pytest.mark.parametrize('filler', ['x', '<b>', '-'])
+def test_large_schema_does_not_cancel_the_repair(filler):
+    size = 6_000_000 // len(filler)
+    page = (f'{DOCTYPE}<meta property="og:image" content="{PHOTO}">'
+            f'<script type="application/ld+json">"{filler * size}" "{PHOTO}"</script><!--{filler * size}-->')
+    unchanged = rendered_page(page)[0] == page
+    assert unchanged  # Comparing here would make pytest diff twelve megabytes.
+
+
+def test_buffer_opens_in_passthru_mode():
+    assert rendered_page('')[1] == 1
+
+
+@pytest.mark.parametrize('state', [
+    {'mode': 'htaccess'}, {'plugin': False}, {'admin': True}, {'errors': ['passthru_not_working']},
+])
+def test_no_buffer_opens_when_the_plugin_leaves_pages_alone(state):
+    assert rendered_page('', **state)[1] == 0

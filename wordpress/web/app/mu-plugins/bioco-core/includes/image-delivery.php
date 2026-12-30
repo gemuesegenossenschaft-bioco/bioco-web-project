@@ -20,29 +20,70 @@ add_action('wp_loaded', 'bioco_image_delivery_use_core_responsive_sizes', 100);
  * "Pass Thru" mode, including the ones that only machines read. Give those the
  * canonical upload URL back (#300). Visible images stay with the plugin.
  */
-function bioco_image_delivery_restore_metadata_urls(string $html): string {
-    if (!str_contains($html, '/webpc-passthru.php?src=')) {
-        return $html;
+function bioco_image_delivery_restore_metadata_urls(string $page): string {
+    if (!str_contains($page, '/webpc-passthru.php?src=')) {
+        return $page;
+    }
+    // An image sitemap has no visible images. Feeds, JSON and text stay as they are.
+    if (preg_match('~^\s*<\?xml\b[^>]*>(?:\s|<\?[^>]*>|<!--.*?-->)*<urlset\b~is', $page)) {
+        return bioco_image_delivery_unwrap_urls($page);
+    }
+    if (!preg_match('~^\s*<(?:!doctype\s+html|html)\b~i', $page)) {
+        return $page;
     }
 
-    $restored = preg_replace_callback(
-        '~<meta\b[^>]*>|<script\b[^>]*\bapplication/ld\+json\b[^>]*>.*?</script>|<image:loc>[^<]*</image:loc>~is',
-        // The prefix repeats when the page went through the plugin twice.
-        static fn (array $match): string => preg_replace(
-            '~(?:https?://[^\s"\'<>?]+/webpc-passthru\.php\?src=)+(https?://[^\s"\'<>?&]+)(?:&(?:amp;|#0*38;)?nocache=1)*~i',
-            '$1',
-            $match[0]
-        ) ?? $match[0],
-        $html
-    );
+    // One pass over the elements that matter. Comments and raw text elements
+    // are stepped over as a whole, so markup inside them does not count.
+    $attributes = '((?:[^"\'>]++|"[^"]*+"|\'[^\']*+\')*+)>';
+    $restored = '';
+    $offset = 0;
+    while (preg_match('~<!--|<(meta|script|style|textarea|title|template)(?=[\s/>])' . $attributes . '~i',
+        $page, $match, PREG_OFFSET_CAPTURE, $offset)) {
+        [$tag, $start] = $match[0];
+        $element = strtolower($match[1][0] ?? '');
+        $end = $start + strlen($tag);
+        if ($element !== 'meta') {
+            $closing = $element === '' ? '~-->~' : '~</' . $element . '(?=[\s/>])~i';
+            $end = preg_match($closing, $page, $close, PREG_OFFSET_CAPTURE, $end) ? $close[0][1] : strlen($page);
+        }
+        $token = substr($page, $start, $end - $start);
+        if ($element === 'meta' || ($element === 'script' && bioco_image_delivery_is_json_ld($match[2][0]))) {
+            $token = bioco_image_delivery_unwrap_urls($token);
+        }
+        $restored .= substr($page, $offset, $start - $offset) . $token;
+        $offset = $end;
+    }
 
-    return $restored ?? $html;
+    return $restored . substr($page, $offset);
+}
+
+function bioco_image_delivery_is_json_ld(string $attributes): bool {
+    preg_match_all('~([^\s"\'>/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'>]+)))?~', $attributes, $found, PREG_SET_ORDER);
+    foreach ($found as $attribute) {
+        if (strtolower($attribute[1]) === 'type') {
+            return strtolower(trim(implode('', array_slice($attribute, 2)))) === 'application/ld+json';
+        }
+    }
+
+    return false;
+}
+
+/** Undo the plugin's replacement: wrapper + URL without space, bracket or quote + suffix. */
+function bioco_image_delivery_unwrap_urls(string $text): string {
+    return preg_replace(
+        // The wrapper repeats when the text went through the plugin more than once.
+        '~(?:https?://[^\s()"\'<>?]+/webpc-passthru\.php\?src=)+(https?://[^\s()"\']+?)(?:&(?:amp;|#0*38;)nocache=1)+~',
+        '$1',
+        $text
+    ) ?? $text;
 }
 
 function bioco_image_delivery_buffer_metadata_urls(): void {
     $settings = get_option('webpc_settings');
     if (is_admin() || !is_array($settings) || ($settings['loader_type'] ?? '') !== 'passthru'
-        || !class_exists('WebpConverter\Loader\PassthruLoader')) {
+        || !class_exists('WebpConverter\Loader\PassthruLoader')
+        // The plugin leaves pages alone while it reports a server error.
+        || apply_filters('webpc_server_errors', [], true) !== []) {
         return;
     }
 
