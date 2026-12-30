@@ -20,8 +20,8 @@ OWNED = {
 }
 
 
-def git(*args, binary=False):
-    result = subprocess.run(['git', *args], cwd=ROOT, capture_output=True, check=True)
+def git(*args, binary=False, repository=ROOT):
+    result = subprocess.run(['git', *args], cwd=repository, capture_output=True, check=True)
     return result.stdout if binary else result.stdout.decode().strip()
 
 
@@ -33,12 +33,12 @@ def digest(data):
     return sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
 
 
-def owned_files(commit):
+def owned_files(commit, repository=ROOT):
     """Read Git objects, never an ignored or locally substituted release input."""
     if not SHA.fullmatch(commit):
         raise ValueError('Commit must be a full lowercase Git SHA.')
     files = {}
-    for row in git('ls-tree', '-rz', commit, '--', *OWNED, binary=True).split(b'\0'):
+    for row in git('ls-tree', '-rz', commit, '--', *OWNED, binary=True, repository=repository).split(b'\0'):
         if not row:
             continue
         metadata, name = row.split(b'\t', 1)
@@ -52,7 +52,8 @@ def owned_files(commit):
             raise ValueError('Unsafe owned source path: ' + path)
         if mode not in ('100644', '100755') or kind != 'blob':
             raise ValueError('Unsupported owned source: ' + path)
-        files[path] = {'mode': int(mode[-3:], 8), 'data': git('cat-file', 'blob', oid, binary=True)}
+        files[path] = {'mode': int(mode[-3:], 8),
+                       'data': git('cat-file', 'blob', oid, binary=True, repository=repository)}
     for source in OWNED:
         if not any(path == source or path.startswith(source + '/') for path in files):
             raise ValueError('Missing owned source: ' + source)

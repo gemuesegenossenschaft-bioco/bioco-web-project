@@ -84,6 +84,42 @@ attempt receipts under the private server backup directory, including partial-in
 CI excludes JSON from public artifacts. Failed installations retain the previous success marker and require reviewed
 recovery. See [ADR 0009](adr/0009-staging-package-lease.md).
 
+### Re-baseline the release marker after a history rewrite
+
+`git filter-repo` gives every commit a new ID, so the `bioco_release_marker` option on staging and
+production names commits that no longer exist and the next release refuses to start.
+`scripts/rebaseline-release-marker.py` (#322) maps the commit IDs in one marker and changes nothing
+else. The `backup` and `receipt` paths keep the old ID because the files on the server keep their names.
+
+```bash
+# BIOCO_WP_HOST, BIOCO_WP_USER, BIOCO_WP_CONTENT and BIOCO_WP_SSH_PORT as for a staging release
+python3 wordpress/scripts/rebaseline-release-marker.py --site=staging \
+  --commit-map=/private/commit-map --old-repository=/private/before-rewrite.git
+```
+
+Run it from a checkout of the rewritten history. The default is a dry run; `--apply` writes. Each site
+needs its own approval. For `--site=production`, point the same `BIOCO_WP_*` variables at production and
+set `BIOCO_RELEASE_BACKUP_DIR` to a private directory outside WordPress. The site URL is fixed per
+`--site`, and the remote `siteurl` and `home` must match it.
+
+- **Same files:** installed code must match the new commit. Every old commit is compared with its new
+  commit in all owned paths, including file modes. This needs the old objects: `--old-repository` is a
+  private clone made before the rewrite. Without them the command stops.
+- **Removed documents:** the only accepted difference is a document listed in `PURGED_DOCUMENTS`
+  (`scripts/wordpress_containment.py`) that the old commit shipped with exactly those bytes and that is
+  now gone from both the new commit and the server. Each case is logged as `exception=purged-document`.
+- **Commit fields:** only the fields the release commands write are mapped. If another field holds an ID
+  from the commit map, the command stops until someone reviews that field.
+- **Backup:** the prior marker goes to `<backup directory>/markers/` with mode 600. The server resolves
+  symlinks first. Existing directories must be owned by the SSH user with mode 700 and lie outside every
+  WordPress installation. Logs and receipts contain the changed IDs, not the marker or the backup path.
+  A failed remote step reports only its name and exit status.
+- **Writing:** apply holds the site's release lock. One SQL statement compares the exact stored value and
+  writes. If the connection drops, the stored marker decides whether the write succeeded.
+- **Repeat:** a marker that already has the new IDs is reported as `rebaseline-already-done`.
+- **Private files:** keep the commit map and the old clone outside the repository. Git ignores
+  `commit-map*`. Logs and receipts go to `output/releases/`.
+
 A normal release is **code-only**: it never writes content. Editorial pages, events, groups and Divi
 builder metadata survive exactly as the editors left them. `wp bioco verify --runtime` is the release
 gate for that contract: it accepts editorially changed pages and checks instead that every required

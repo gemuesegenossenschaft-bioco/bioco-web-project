@@ -59,5 +59,8 @@ Thumbs.db
 /output/releases/
 /output/visual-parity/
 
+# Zuordnung alter zu neuen Commit-IDs aus git-filter-repo (#322): nur privat aufbewahren
+commit-map*
+
 # Private generated WordPress credentials
 **/wordpress-zugaenge-*.md
