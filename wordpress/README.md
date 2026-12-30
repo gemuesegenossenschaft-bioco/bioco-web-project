@@ -51,6 +51,10 @@ since Divi has no `theme.json` to generate them).
 compares that same composed tree with stored page content. The retired ACF block serializer and
 ACF JSON default fallback are not part of the import path.
 
+The README files in both `content-seed` trees contain historical notes about the former system.
+Their references to `cms/migrations/`, `frontend/tests/`, `site/templates/component-registry.json`
+and the ProcessWire image field no longer apply; the schema and content rules still do.
+
 ## Local dev
 ```bash
 cd wordpress
