@@ -39,9 +39,12 @@ def installed_paths(files):
     return dict(sorted(result.items()))
 
 
-class Staging:
-    def __init__(self, args):
-        self.args = args
+class Installation:
+    """One WordPress installation behind SSH, bound to a fixed public identity."""
+
+    def __init__(self, site, *, private=False):
+        self.site = site
+        self.private = private
         host, user = (os.environ.get('BIOCO_WP_' + key, '') for key in ('HOST', 'USER'))
         self.content = os.environ.get('BIOCO_WP_CONTENT', '')
         port = os.environ.get('BIOCO_WP_SSH_PORT', '22')
@@ -53,26 +56,57 @@ class Staging:
         self.root = self.content.removesuffix('/wp-content')
         self.ssh = [os.environ.get('BIOCO_RELEASE_SSH_BIN', 'ssh'), '-p', port,
                     '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', user + '@' + host]
+        self.env = dict(os.environ)
+        self.lease = None
+
+    def remote(self, command, *, input_text=None, label='remote command'):
+        return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
+                           lease=self.lease, input_text=input_text,
+                           private_label=label if self.private else None).strip()
+
+    def wp(self, command, *, label='WP-CLI command'):
+        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command, label=label)
+
+    def identity(self):
+        values = self.wp('option get siteurl; wp option get home', label='site identity').splitlines()
+        if len(values) != 2 or any(value.rstrip('/') != self.site for value in values):
+            raise ValueError('Remote WordPress does not match the fixed site identity ' + self.site + '.')
+
+    def raw_marker(self):
+        return self.wp('option get bioco_release_marker --format=json')
+
+    def marker(self):
+        value = json.loads(self.raw_marker())
+        if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
+                or not SHA.fullmatch(value['commit'])):
+            raise ValueError('A valid accepted release marker is required.')
+        return value
+
+    def manifest(self):
+        sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
+        prefix = 'cd ' + shlex.quote(self.content) + '; find ' + ' '.join(shlex.quote(path) for path in sources)
+        if self.remote(prefix + ' -type l -print', label='installed code'):
+            raise ValueError('Symlink in installed owned code.')
+        found = {}
+        for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
+            match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
+            if not match or match[2] in found:
+                raise ValueError('Invalid installed code manifest.')
+            found[match[2]] = match[1]
+        return dict(sorted(found.items()))
+
+
+class Staging(Installation):
+    def __init__(self, args):
+        super().__init__(SITE)
+        self.args = args
         resolve = os.environ.get('BIOCO_RELEASE_RESOLVE', '')
         self.env = os.environ | {'BIOCO_RELEASE_REPO_ROOT': str(ROOT), 'BIOCO_RELEASE_URL': SITE,
                                  'BIOCO_RELEASE_RENDER_URL': SITE, 'BIOCO_STAGING_URL': SITE,
                                  'BIOCO_RELEASE_RENDER_RESOLVE': resolve, 'BIOCO_STAGING_RESOLVE': resolve}
-        self.lease = None
         self.receipt_path = None
         self.evidence = {'commit': args.commit, 'previous': args.expected_baseline,
                          'site': SITE, 'status': 'failed', 'mode': 'apply' if args.apply else 'dry-run'}
-
-    def remote(self, command, *, input_text=None):
-        return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
-                           lease=self.lease, input_text=input_text).strip()
-
-    def wp(self, command):
-        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command)
-
-    def identity(self):
-        values = self.wp('option get siteurl; wp option get home').splitlines()
-        if len(values) != 2 or any(value.rstrip('/') != SITE for value in values):
-            raise ValueError('Remote WordPress does not match the fixed staging identity.')
 
     def integration_tip(self):
         tip = run_guarded(['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/wordpress'],
@@ -80,26 +114,6 @@ class Staging:
         if tip != self.args.commit + '\trefs/heads/wordpress':
             raise ValueError('Candidate is not the current remote integration tip; fetch and coordinate again.')
         self.evidence.setdefault('gates', {})['integration-tip'] = 'passed'
-
-    def marker(self):
-        value = json.loads(self.wp('option get bioco_release_marker --format=json'))
-        if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
-                or not SHA.fullmatch(value['commit'])):
-            raise ValueError('Staging requires a valid accepted release marker.')
-        return value
-
-    def manifest(self):
-        sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
-        prefix = 'cd ' + shlex.quote(self.content) + '; find ' + ' '.join(shlex.quote(path) for path in sources)
-        if self.remote(prefix + ' -type l -print'):
-            raise ValueError('Symlink in installed owned code.')
-        found = {}
-        for line in self.remote(prefix + ' -type f -exec sha256sum {} +').splitlines():
-            match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
-            if not match or match[2] in found:
-                raise ValueError('Invalid installed code manifest.')
-            found[match[2]] = match[1]
-        return dict(sorted(found.items()))
 
     def compatibility(self):
         plugins = json.loads(self.wp('plugin list --format=json'))

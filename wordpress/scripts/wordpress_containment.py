@@ -9,11 +9,17 @@ import stat
 OPERATION = '1e2a432153ee36dcad0423a078a5f02471a82c5d3d31420b9a931fe464d4a18c'
 QUARANTINE = '/home/bioco/.private/member-document-containment-20261015-thread42'
 PREFIX = 'mu-plugins/bioco-import/content-seed/documents/'
-PROTECTED = frozenset({
-    '1833504d7aa115dddc0a5ce13dd93ddf154bcc3356801de104d7fdd81021a651',
-    '3e0848acd1c69aa0d78c593f1c3040b1f7e826d678b80b3f53757fe72b8f5627',
-    'c033418188915baedbdfeb6852f3e67db60d43c378d00abf986d9847fc3b6b5d',
-})
+# Complete list of owned files the history rewrite (#232) may remove, with their
+# only published bytes. Every release before e0bff4a shipped them.
+PURGED_DOCUMENTS = {
+    'wordpress/content-seed/documents/2510_fahrspesenrueckforderung.pdf':
+        '3e0848acd1c69aa0d78c593f1c3040b1f7e826d678b80b3f53757fe72b8f5627',
+    'wordpress/content-seed/documents/gemuese_ausliefertour_dienstag_2026_04.pdf':
+        '1833504d7aa115dddc0a5ce13dd93ddf154bcc3356801de104d7fdd81021a651',
+    'wordpress/content-seed/documents/gemuese_ausliefertour_freitag_2026_04.pdf':
+        'c033418188915baedbdfeb6852f3e67db60d43c378d00abf986d9847fc3b6b5d',
+}
+PROTECTED = frozenset(PURGED_DOCUMENTS.values())
 
 
 def sha(data):
