@@ -84,7 +84,7 @@ def test_workflow_lint_steps_parse_as_bash_and_fail_on_bad_php(tmp_path):
     php_step = next(step["run"] for step in job["steps"] if step.get("name") == "Lint owned PHP")
     shell_step = next(step["run"] for step in job["steps"] if step.get("name") == "Lint shell scripts")
     for directory in ("wordpress/web/app/mu-plugins", "wordpress/web/app/themes/bioco-divi",
-                      "scripts", "tests", "wordpress/scripts"):
+                      "tests", "wordpress/scripts"):
         (tmp_path / directory).mkdir(parents=True, exist_ok=True)
     php_file = tmp_path / "wordpress/web/app/mu-plugins/broken.php"
     php_file.write_text("<?php function broken( {\n")

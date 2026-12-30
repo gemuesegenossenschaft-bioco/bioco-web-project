@@ -78,7 +78,7 @@ def test_depot_catalog_preserves_names_and_coordinates_without_publishing_privat
 
 
 def test_vegetable_snapshot_preserves_every_existing_name_and_month():
-    source=(ROOT/'frontend/components/Saisonkalender.tsx').read_text()
+    source=(ROOT/'tests/fixtures/legacy-reference/Saisonkalender.tsx').read_text()
     body=source[source.index('const SEASONAL_DATA'):source.index('export function')]
     expected={}
     for month,(_,values) in enumerate(re.findall(r'([^\s:,]+):\s*\[([^]]*)\]',body),1):

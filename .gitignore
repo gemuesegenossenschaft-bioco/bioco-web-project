@@ -1,29 +1,22 @@
-# ProcessWire: Sensible Konfigurationsdatei
-# Diese Datei wird manuell auf Staging und Live gepflegt.
+# Lokale Reste des früheren Systems (#312). Bestehende Checkouts können sie noch
+# enthalten, auch mit Zugangsdaten. Sie dürfen nicht in dieses öffentliche Repository.
 /site/config.php
 /site/config-dev.php
-
-# ProcessWire: Cache, Logs, Sessions, Backups
-# Diese Ordner werden vom System generiert und sollen nicht ins Git.
-/site/assets/cache/
-/site/assets/logs/
-/site/assets/sessions/
-/site/assets/backups/
-
-# Benutzer-Uploads
-# Diese Dateien existieren nur auf dem jeweiligen Server (Live/Staging)
-# und gehören nicht in die Code-Versionskontrolle.
-/site/assets/files/
-/site/assets/images/
-
-# Matomo-Verzeichnis (wird separat verwaltet)
-/matomo/
-
-# Vendor-Verzeichnis (falls Composer genutzt wird)
-/vendor/
+/site/assets/
 /site/vendor/
+/frontend/node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/build/
+/frontend/coverage/
+/frontend/output/
+/frontend/.env*.local
+/frontend/*.pem
+/frontend/*.tsbuildinfo
+/frontend/next-env.d.ts
 
-# Node.js / NPM (falls für Frontend-Builds genutzt)
+# Abhängigkeiten und Protokolle
+/vendor/
 /node_modules/
 npm-debug.log
 
@@ -63,7 +56,6 @@ __pycache__/
 Thumbs.db
 
 # Lokale Test-Artefakte (Playwright-Screenshots, Vergleichslaeufe)
-/frontend/output/
 /output/releases/
 /output/visual-parity/
 

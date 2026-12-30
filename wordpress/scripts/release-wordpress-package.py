@@ -24,6 +24,8 @@ POLICY = ('wordpress/scripts/release-wordpress-preflight.sh',
           '.github/workflows/build-wordpress-release.yml',
           '.github/workflows/check-required-tests.py',
           '.github/workflows/wordpress-required-tests.json')
+# inputs() keeps only paths tracked at the candidate commit. The last entry left the
+# repository with #312; packages built before that commit still have to list it.
 DEPENDENCIES = ('.github/workflows/requirements-ci.txt', 'wordpress/composer.lock',
                 'frontend/package-lock.json')
 REPOSITORY = 'gemuesegenossenschaft-bioco/bioco-web-project'
@@ -111,7 +113,7 @@ def build(commit, output):
         if not any(line.startswith('gate=' + gate + ' status=passed') for line in log.splitlines()):
             raise ValueError('Missing required passing gate: ' + gate)
     run_check([sys.executable, str(ROOT / 'wordpress/scripts/build-divi-design-system.py'), '--check'])
-    for path in git('ls-files', '-z', 'scripts', 'wordpress', 'tests').split('\0'):
+    for path in git('ls-files', '-z', 'wordpress', 'tests').split('\0'):
         if path.endswith('.sh'):
             run_check(['bash', '-n', str(ROOT / path)])
     clean_candidate(commit)

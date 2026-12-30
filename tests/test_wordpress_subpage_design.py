@@ -50,20 +50,25 @@ def test_every_seed_has_one_data_owned_page_heading():
     assert intro["section_title"] == "Beiträge"
 
 
-def test_page_intro_heading_level_is_shared_with_processwire_frontend():
-    registry = json.loads((ROOT / "site/templates/component-registry.json").read_text())
-    page_intro = next(item for item in registry if item["key"] == "page_intro")
-    assert page_intro["defaultConfig"]["headingLevel"] == "2"
-    heading_schema = next(
-        item for item in page_intro["configSchema"] if item["key"] == "headingLevel"
-    )
-    assert [option["value"] for option in heading_schema["options"]] == ["1", "2"]
+def test_page_intro_heading_level_defaults_to_h2_and_offers_only_h1_or_h2():
+    group = json.loads((CORE / "acf-json/group_bioco_block_page_intro.json").read_text())
+    field = next(item for item in group["fields"] if item["name"] == "heading_level")
+    assert field["default_value"] == "2"
+    assert list(field["choices"]) == ["1", "2"]
 
-    frontend = (
-        ROOT / "frontend/components/sections/RegisteredSectionComponents.tsx"
-    ).read_text()
-    assert "configValue(config, 'headingLevel', '2')" in frontend
-    assert "renderHeader(section, visualEditor, headingLevel)" in frontend
+    for saved in ("null", "'3'"):
+        rendered = run_php(r'''
+        define('ABSPATH', __DIR__);
+        $fields = ['title'=>'Abschnitt','text'=>'<p>Text</p>','heading_level'=>SAVED];
+        function get_field($name) { global $fields; return $fields[$name] ?? null; }
+        function __($v,$d=null){return $v;} function esc_attr($v){return $v;}
+        function esc_html($v){return $v;} function esc_url($v){return $v;}
+        function bioco_text_has_heading_html($v){return false;}
+        function bioco_kses_rich_text($v){return $v;}
+        $block=[]; $is_preview=false;
+        require 'wordpress/web/app/mu-plugins/bioco-core/blocks/page-intro/render.php';
+        '''.replace("SAVED", saved))
+        assert "<h2>Abschnitt</h2>" in rendered
 
 
 def test_page_intro_heading_level_and_text_only_media_render_behaviour():

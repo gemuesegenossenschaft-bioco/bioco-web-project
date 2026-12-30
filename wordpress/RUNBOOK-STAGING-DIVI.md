@@ -365,9 +365,9 @@ Mitgliedschaft zusätzlich:
 ### Redirects und URLs
 
 - [ ] Alle alten Live-URLs gegen Staging prüfen
-- [ ] Alle Redirects aus dem alten Next.js-Setup nach WordPress portiert
+- [ ] Alle Redirects aus `bioco-core/content/redirects.json` funktionieren
 - [ ] Legacy-Uploads-Regeln geprüft, insbesondere alte `/wp-content/uploads/...`-Links
-- [ ] `/wir`, `/intranet`, `/statuten` besonders prüfen, weil Apache-Dateien/Symlinks Next bisher umgehen konnten
+- [ ] `/wir`, `/intranet`, `/statuten` besonders prüfen, weil gleichnamige Dateien oder Symlinks auf dem Server WordPress umgehen können
 - [ ] Keine wichtigen Seiten mit 404
 - [ ] Canonicals, Seitentitel und Descriptions prüfen
 
@@ -398,55 +398,6 @@ Prüfen:
 - [ ] `Plugins` → `Must-Use`: alle bioco-mu-plugins aktiv
 - [ ] OPcache nach Deploy wirklich frisch
 
-## 6. Umschalten auf `bioco.ch` später in W13
+## 6. Produktion
 
-Produktion bleibt bis zum Cutover auf Next.js + ProcessWire. Beide bleiben auch direkt nach dem Cutover am Leben, damit Rollback sofort möglich ist.
-
-### Prinzip
-
-Heute läuft Produktion über Apache `.htaccess` als Proxy auf Next.js:
-
-```apache
-RewriteRule ^(.*)$ http://127.0.0.1:49154/$1 [P,L]
-```
-
-WordPress soll später direkt per Apache/PHP-FPM aus dem Bedrock-Webroot dienen.
-
-Cutover ist kein Code-Deploy, sondern ein kontrollierter Webroot/`.htaccess`-Flip.
-
-### Vorbereitung
-
-- [ ] Finalen Staging-Stand deployen
-- [ ] DB/Uploads für Produktion vorbereiten
-- [ ] Vollständiges Backup von `.htaccess`, WordPress-DB, Uploads und aktuellem `public_html`
-- [ ] Redirect-Matrix bereit
-- [ ] DNS nicht unnötig anfassen, wenn derselbe Server bleibt
-- [ ] Wartungsfenster festlegen
-- [ ] Rollback-Datei für alte `.htaccess` bereithalten
-
-### Cutover
-
-- [ ] `bioco.ch` Docroot bzw. Apache-Regeln auf Bedrock `web/` zeigen lassen
-- [ ] Proxy-Regel auf `127.0.0.1:49154` für Produktion deaktivieren
-- [ ] `/cms` und `/matomo` nicht kaputtmachen
-- [ ] Permalinks in wp-admin einmal speichern
-- [ ] OPcache resetten
-- [ ] Startseite, Kernseiten, Formulare, Matomo prüfen
-- [ ] Redirects testen
-
-### Sofort-Rollback
-
-Wenn etwas kritisch ist:
-
-- [ ] alte `.htaccess` wiederherstellen
-- [ ] Docroot/Regel zurück auf Next.js-Proxy
-- [ ] Next.js-Prozess auf Port `49154` muss deshalb weiterlaufen
-- [ ] ProcessWire bleibt ebenfalls online, bis WordPress stabil abgenommen ist
-
-Erst nach stabiler Produktion:
-
-- [ ] Next.js-Watchdog/Cron deaktivieren
-- [ ] `next-server` stoppen
-- [ ] ProcessWire nur nach separater Freigabe stilllegen
-- [ ] alte sharp-/Node-/ISR-Betriebsreste entfernen
-- [ ] finale Backups dokumentieren
+WordPress läuft seit dem 9. Oktober 2026 auf `bioco.ch`. Ablauf der Umstellung und offene Schritte für das Aufräumen auf dem Server: [PRODUCTION-CUTOVER.md](PRODUCTION-CUTOVER.md). Code-Releases auf die Produktion: [ADR 0006](adr/0006-production-code-promotion.md).

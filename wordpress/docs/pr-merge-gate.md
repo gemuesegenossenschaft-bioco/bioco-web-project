@@ -1,7 +1,7 @@
 # WordPress PR merge gate
 
 WordPress changes merge into `wordpress`. The default branch remains `main`,
-which retains the legacy application. Changing the default branch needs a
+which receives `wordpress` through a separate sync PR. Changing the default branch needs a
 separate reviewed decision. The staging release still runs on pushes to
 `wordpress`; PR validation does not deploy.
 
@@ -13,7 +13,7 @@ forks. There is no path filter. Every change requires all three job results:
 | Required check name | Gate |
 | --- | --- |
 | `WordPress tests` | Full pytest suite, isolated form browsers, required-coverage report check |
-| `WordPress PHP and shell lint` | PHP 8.2 syntax for all mu-plugins and `bioco-divi`; `bash -n` for shell scripts under `scripts/`, `wordpress/`, and `tests/` |
+| `WordPress PHP and shell lint` | PHP 8.2 syntax for all mu-plugins and `bioco-divi`; `bash -n` for shell scripts under `wordpress/` and `tests/` |
 | `WordPress generation and conformance` | Design-system bundle drift, Divi manifest contract, hardcoded-content baseline, seed plan, seed mirror equality |
 
 The jobs use SHA-pinned actions and `contents: read`. Checkout does not retain
@@ -212,6 +212,6 @@ allowlisted login requires a reviewed workflow change.
 Issue/comment events load their workflow from the default branch. Because this
 lane targets `wordpress` while `main` remains default, a maintainer must backport
 the Claude workflow hardening to `main` through a separate reviewed PR before
-claiming those event triggers are hardened on GitHub. Preserve the legacy
-application and default branch during that backport. This lane changes code
+claiming those event triggers are hardened on GitHub. Preserve the default
+branch during that backport. This lane changes code
 only and does not activate the event workflow on `main`.
