@@ -37,12 +37,15 @@ function bioco_docs_detach_version($data) {
 add_action('_wp_put_post_revision', 'bioco_docs_describe_version', 20, 2);
 function bioco_docs_describe_version($version_id, $page_id = 0): void {
     if (get_post_type($page_id) !== BIOCO_DOCS_TYPE || wp_is_post_autosave($version_id)) return;
-    $author = wp_get_current_user();
-    // update_post_meta() would write to the page instead of the version.
-    update_metadata('post', $version_id, BIOCO_DOCS_VERSION_AUTHOR, wp_slash((string) $author->display_name));
-    update_metadata('post', $version_id, BIOCO_DOCS_VERSION_USER, $author->ID);
+    bioco_docs_name_person((int) $version_id, wp_get_current_user());
     update_metadata('post', $version_id, BIOCO_DOCS_VERSION_STATUS, get_post_status($page_id));
     bioco_docs_new_version((int) $page_id, (int) $version_id);
+}
+
+function bioco_docs_name_person(int $version_id, WP_User $person): void {
+    // update_post_meta() would write to the page instead of the version.
+    update_metadata('post', $version_id, BIOCO_DOCS_VERSION_AUTHOR, wp_slash((string) $person->display_name));
+    update_metadata('post', $version_id, BIOCO_DOCS_VERSION_USER, $person->ID);
 }
 
 /** Version saved by the update of a page that is running or has just finished, or 0. */
@@ -52,15 +55,46 @@ function bioco_docs_new_version(int $page_id, ?int $version_id = null): int {
     return $new[$page_id] ?? 0;
 }
 
+/**
+ * WordPress writes automatic saves of an own draft into the page and saves no version. Keep
+ * that text before the next update replaces it. Only the author of a draft can do this.
+ */
 add_action('pre_post_update', 'bioco_docs_begin_update');
 function bioco_docs_begin_update($post_id): void {
+    $page = get_post($post_id);
+    if (!$page || $page->post_type !== BIOCO_DOCS_TYPE) return;
+    $version_id = wp_save_post_revision($post_id);
+    if (is_int($version_id) && $version_id) {
+        bioco_docs_name_person($version_id, new WP_User($page->post_status === 'draft' ? (int) $page->post_author : 0));
+    }
     bioco_docs_new_version((int) $post_id, 0);
 }
 
-add_filter('wp_save_post_revision_post_has_changed', 'bioco_docs_status_is_a_change', 20, 3);
-function bioco_docs_status_is_a_change($changed, $version = null, $post = null) {
-    if ($changed || !$post instanceof WP_Post || $post->post_type !== BIOCO_DOCS_TYPE) return $changed;
+/**
+ * WordPress collapses whitespace before it compares, and takes a field that was never set
+ * for a change. Compare what is stored instead: title, text, fields and status.
+ */
+add_filter('wp_save_post_revision_post_has_changed', 'bioco_docs_has_changed', 20, 3);
+function bioco_docs_has_changed($changed, $version = null, $post = null) {
+    if (!$version instanceof WP_Post || !$post instanceof WP_Post || $post->post_type !== BIOCO_DOCS_TYPE) return $changed;
+    foreach (array_keys(_wp_post_revision_fields($post)) as $field) {
+        if (bioco_docs_lines((string) $post->$field) !== bioco_docs_lines((string) $version->$field)) return true;
+    }
+    foreach (wp_post_revision_meta_keys(BIOCO_DOCS_TYPE) as $key) {
+        if (bioco_docs_stored_field($post->ID, $post->ID, $key) !== bioco_docs_stored_field($version->ID, $post->ID, $key)) return true;
+    }
     return get_metadata('post', $version->ID, BIOCO_DOCS_VERSION_STATUS, true) !== $post->post_status;
+}
+
+/** Browsers send line ends as CRLF, the block editor as LF. That alone is no change. */
+function bioco_docs_lines(string $text): array {
+    return explode("\n", str_replace(["\r\n", "\r"], "\n", $text));
+}
+
+/** Values of a field, where a missing one counts as its default and an empty one as none. */
+function bioco_docs_stored_field(int $id, int $page_id, string $key): array {
+    $values = get_metadata_raw('post', $id, $key) ?? get_metadata_default('post', $page_id, $key);
+    return array_values(array_filter(array_map(static fn($value) => (string) maybe_serialize($value), (array) $values), 'strlen'));
 }
 
 /**
@@ -120,11 +154,28 @@ function bioco_docs_rest_version($response, $version = null, $request = null) {
 add_filter('wp_get_revision_ui_diff', 'bioco_docs_compare_fields', 10, 3);
 function bioco_docs_compare_fields($rows, $from = null, $to = null) {
     if (!$to instanceof WP_Post || !bioco_docs_page_id($to)) return $rows;
+    $rows = array_column((array) $rows, null, 'id');
+    $texts = [];
+    foreach (_wp_post_revision_fields($to) as $field => $label) {
+        // The comparison of WordPress hides whitespace, for example the indentation of code.
+        $diff = bioco_docs_compare_text($from instanceof WP_Post ? $from->$field : '', $to->$field);
+        if ($diff !== '') $texts[$field] = ['id' => $field, 'name' => $label, 'diff' => $diff];
+        elseif (isset($rows[$field])) $texts[$field] = $rows[$field];
+    }
+    $rows = array_values($texts + $rows);
     foreach (bioco_docs_fields() + [BIOCO_DOCS_VERSION_STATUS => 'Status'] as $key => $label) {
         $diff = wp_text_diff(bioco_docs_version_value($from, $key), bioco_docs_version_value($to, $key), ['show_split_view' => true]);
         if ($diff) $rows[] = ['id' => $key, 'name' => $label, 'diff' => $diff];
     }
     return $rows;
+}
+
+/** Like wp_text_diff(), but with whitespace as stored. */
+function bioco_docs_compare_text(string $from, string $to): string {
+    if (!class_exists('WP_Text_Diff_Renderer_Table', false)) require ABSPATH . WPINC . '/wp-diff.php';
+    $renderer = new WP_Text_Diff_Renderer_Table(['show_split_view' => true]);
+    $diff = $renderer->render(new Text_Diff(bioco_docs_lines($from), bioco_docs_lines($to)));
+    return $diff ? "<table class='diff is-split-view'><tbody>$diff</tbody></table>" : '';
 }
 
 function bioco_docs_version_value($version, string $key): string {

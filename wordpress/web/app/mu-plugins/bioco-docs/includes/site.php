@@ -137,6 +137,29 @@ function bioco_docs_stop_code($result) {
     return bioco_docs_is_current() ? '' : $result;
 }
 
+/**
+ * Handlers for single addresses and cached embeds answer before pre_oembed_result. WordPress
+ * looks for addresses that stand alone. Written with an entity, they read the same to people.
+ */
+add_filter('the_content', 'bioco_docs_without_embeds', PHP_INT_MIN);
+function bioco_docs_without_embeds($content) {
+    return bioco_docs_is_current() ? preg_replace('#(^|[\s>])(https?):(?=//)#i', '$1$2&#58;', (string) $content) : $content;
+}
+
+/** Filling the embed cache names the page only inside WP_Embed, not as the current post. */
+add_filter('embed_cache_oembed_types', 'bioco_docs_without_embed_cache', PHP_INT_MAX);
+function bioco_docs_without_embed_cache($types) {
+    return array_diff((array) $types, [BIOCO_DOCS_TYPE]);
+}
+
+/** WordPress would run the_content for it, also when another post is the current one. */
+add_filter('get_the_excerpt', 'bioco_docs_excerpt', 1, 2);
+function bioco_docs_excerpt($excerpt, $post = null) {
+    if (!$post instanceof WP_Post || !bioco_docs_page_id($post)) return $excerpt;
+    // Not empty, because WordPress then builds its own.
+    return wp_trim_words($post->post_content) ?: '…';
+}
+
 function bioco_docs_is_current(): bool {
     return ($GLOBALS['post'] ?? null) instanceof WP_Post && bioco_docs_page_id($GLOBALS['post']) > 0;
 }

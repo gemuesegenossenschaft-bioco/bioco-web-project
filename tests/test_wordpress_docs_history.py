@@ -293,3 +293,80 @@ def test_restore_after_a_save_in_the_same_request_completes_only_its_own_version
         echo json_encode(array_map(fn($v) => [$v->post_content, get_metadata('post', $v->ID, '_bioco_doc_section')],
             array_values(wp_get_post_revisions($id, ['order' => 'ASC']))));"""))
     assert result == [['A', ['Eins']], ['B', ['Zwei']], ['A', ['Eins']], ['A', ['Eins']]]
+
+
+CODE = '<!-- wp:code --><pre class="wp-block-code"><code>wenn:%sdann</code></pre><!-- /wp:code -->'
+
+
+def classic_save(client, page, title, content):
+    """The form of the classic editor. Browsers send line ends as CRLF."""
+    screen = client.get(f'/wp-admin/post.php?post={page["id"]}&action=edit').text
+    nonce = re.search(r'name="_wpnonce" value="(\w+)"', screen)[1]
+    response = client.request('POST', '/wp-admin/post.php', {
+        'action': 'editpost', 'post_ID': page['id'], 'post_type': 'bioco_doc', '_wpnonce': nonce, 'post_title': title,
+        'content': content.replace('\n', '\r\n'), 'post_status': 'private', 'visibility': 'private', 'original_post_status': 'private'})
+    assert response.status == 302 and 'message=' in response.location, response.text[:500]
+
+
+def rest_save(client, page, title, content):
+    update(client, page, title=title, content=content)
+
+
+@pytest.mark.parametrize('save', [rest_save, classic_save])
+def test_a_change_of_whitespace_alone_is_a_version(site, save):
+    """WordPress collapses whitespace before it compares versions."""
+    client, editor = site.client('subscriber'), site.client('editor')
+    page = create(client, 'Einzug', CODE % '\n  ', section='Redaktion')
+    known = [entry['id'] for entry in versions(client, page)]
+    for title, space in (('Einzug', '\n    '), ('Einzug', '\n\t'), ('Einzug', '\n\n\t'), ('Einzug  x', '\n\n\t'), ('Einzug x', '\n\n\t')):
+        for attempt in ('changed', 'unchanged'):
+            save(editor, page, title, CODE % space)
+            history = versions(client, page)
+            new = [entry for entry in history if entry['id'] not in known]
+            assert len(new) == (attempt == 'changed'), (attempt, title, space)
+            if new:
+                assert new[0] == history[0] and new[0]['author'] == user_id(site, 'editor') and new[0]['modified_gmt']
+                raw = editor.rest('GET', f'{ROUTE}/{page["id"]}/revisions/{new[0]["id"]}?context=edit').json()
+                assert raw['content']['raw'].replace('\r\n', '\n') == CODE % space and raw['title']['raw'] == title
+                known.append(new[0]['id'])
+
+
+def test_a_save_without_change_adds_no_version_even_if_fields_were_never_set(site):
+    client = site.client('subscriber')
+    page = create(client, 'Ohne Felder')
+    content = client.rest('GET', f'{ROUTE}/{page["id"]}?context=edit').json()['content']['raw']
+    update(client, page, title='Ohne Felder', content=content)
+    update(client, page, meta={'_bioco_doc_section': '', '_bioco_doc_order': 0, '_bioco_doc_archived': ''})
+    assert len(versions(client, page)) == 1
+    update(client, page, meta={'_bioco_doc_order': 1})
+    assert len(versions(client, page)) == 2
+
+
+def test_comparison_shows_changed_whitespace(site):
+    client = site.client('subscriber')
+    page = create(client, 'Vergleich Einzug', CODE % '\n  ')
+    update(client, page, content=CODE % '\n      ')
+    update(client, page, content=(CODE % '\n\t').replace('wenn', 'falls'))
+    first, second, third = versions(client, page)[::-1]
+    rows = lambda a, b: {row['id']: row['diff'] for row in json.loads(site.php(
+        f"require ABSPATH.'wp-admin/includes/revision.php'; echo json_encode(wp_get_revision_ui_diff({page['id']}, {a['id']}, {b['id']}));"))}
+    diff = rows(first, second)
+    assert 'post_title' in diff and '<ins>    </ins>' in diff['post_content'] and 'diff-addedline' in diff['post_content']
+    diff = rows(second, third)
+    assert '\t' in diff['post_content'] and 'falls' in diff['post_content']
+    assert 'post_content' not in rows(first, first)
+
+
+def test_autosaved_draft_becomes_a_version_before_someone_overwrites_it(site):
+    """WordPress writes automatic saves of an own draft into the page itself, without a version."""
+    author, editor = site.client('subscriber'), site.client('editor')
+    page = create(author, 'Entwurf', 'eins', status='draft')
+    for text in ('zw', 'zwei'):
+        author.rest('POST', f'{ROUTE}/{page["id"]}/autosaves', {'content': text})
+    assert editor.rest('GET', f'{ROUTE}/{page["id"]}?context=edit').json()['content']['raw'] == 'zwei'
+    update(editor, page, content='drei')
+    history = editor.rest('GET', f'{ROUTE}/{page["id"]}/revisions?context=edit').json()
+    people = {name: user_id(site, name) for name in ('subscriber', 'editor')}
+    assert [(entry['content']['raw'], entry['author']) for entry in history] == [
+        ('drei', people['editor']), ('zwei', people['subscriber']), ('eins', people['subscriber'])]
+    assert 'Name subscriber' in editor.get(f'/wp-admin/revision.php?revision={history[1]["id"]}').text

@@ -17,12 +17,17 @@ host (#358) follow.
   and only listed core blocks are rendered.
 - **Nothing executes the text outside that list.** REST answers contain the raw text only,
   never `content.rendered`. Without that field WordPress does not run `the_content` for them.
-  For all other code that renders the current page, such as the excerpt in the page list or
-  an SEO plugin, other blocks, shortcodes and embeds give nothing.
+  For all other code that renders the current page, such as an SEO plugin, other blocks,
+  shortcodes and embeds give nothing. Excerpts are plain text, whichever post is current, and
+  the embed cache of WordPress skips the documentation. Posts and pages render as before.
 - **History is complete.** Section, order and archive date are revisioned metadata. Each
   version also stores the display name and the status, so the name survives a deleted
   account, and trash and restore are visible. Single versions cannot be deleted. Restoring
   always adds one version and never changes an older one.
+- **The comparison uses what is stored.** WordPress collapses whitespace when it looks for a
+  change and when it shows one. For this type a changed indentation makes a version and is
+  visible in the comparison. Only CRLF and LF count as equal. Automatic saves of an own draft
+  go into the page without a version, so the next update first saves that text as one.
 - **The stored data protects itself.** WordPress deletes on its own in three cases, and after
   a rollback no hook of this plugin would stop it:
   - Trash older than `EMPTY_TRASH_DAYS`, selected by `_wp_trash_meta_time`. Trashed pages do

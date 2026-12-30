@@ -1,5 +1,6 @@
 """Documentation access over real HTTP: who may read and write, and nobody else (#355)."""
 import json
+import re
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
@@ -117,9 +118,21 @@ add_action('init', function () {
     add_shortcode('probe', fn() => docs_probe('shortcode'));
 });
 add_filter('pre_oembed_result', fn($result) => $result ?? docs_probe('embed'), PHP_INT_MAX);
+// Handlers and cached HTML answer before the filter above is asked.
+wp_embed_register_handler('probe', '#https://probe\.test/#', fn() => docs_probe('handler'));
+add_filter('embed_oembed_html', fn($html, $url) => str_contains($url, 'cached.test') ? docs_probe('cached') : $html, 10, 2);
 """
 ACTIVE = ('<!-- wp:probe/run /--><!-- wp:group --><div class="wp-block-group"><!-- wp:probe/run /--></div><!-- /wp:group -->'
-          '<!-- wp:paragraph --><p>Vorher [probe] nachher</p><!-- /wp:paragraph -->\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\n')
+          '<!-- wp:paragraph --><p>Vorher [probe] nachher</p><!-- /wp:paragraph -->\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\nhttps://probe.test/1\n\n'
+          '<!-- wp:paragraph --><p>https://probe.test/2</p><!-- /wp:paragraph -->\n\n[embed]https://probe.test/3[/embed]\n\nhttps://cached.test/1\n\n')
+EVERYTHING = {'block', 'shortcode', 'embed', 'handler', 'cached'}
+
+
+def store_embed(site, post_id):
+    """Makes this the only HTML that WordPress has cached for a page."""
+    site.sql(f"DELETE FROM wp_postmeta WHERE post_id = {post_id} AND meta_key LIKE '_oembed_%'")
+    site.php(f"$id = {post_id}; $key = md5('https://cached.test/1' . serialize(wp_embed_defaults('https://cached.test/1')));"
+             "update_post_meta($id, '_oembed_' . $key, '<b>alt</b>'); update_post_meta($id, '_oembed_time_' . $key, time());")
 
 
 @pytest.fixture
@@ -139,7 +152,7 @@ def executed(site):
 
 def test_rest_answers_never_execute_blocks_shortcodes_or_embeds(site, executed):
     control = site.client('administrator').rest('POST', '/wp/v2/posts', {'title': 'Kontrolle', 'content': ACTIVE, 'status': 'publish'})
-    assert 'PROBE-' in control.json()['content']['rendered'] and executed() == {'block', 'shortcode', 'embed'}
+    assert 'PROBE-' in control.json()['content']['rendered'] and executed() >= {'block', 'shortcode', 'embed', 'handler'}
     # Otherwise the public feed would run it in later tests.
     site.sql(f"DELETE FROM wp_posts WHERE ID = {control.json()['id']}")
 
@@ -166,6 +179,8 @@ def test_no_other_path_executes_blocks_shortcodes_or_embeds(site, executed):
     author = site.client('subscriber')
     page, untitled = create(author, 'Aktive Pfade', ACTIVE), create(author, '', ACTIVE)
     draft = create(author, 'Aktiver Entwurf', ACTIVE, status='draft')
+    for number in (page['id'], untitled['id'], draft['id']):
+        store_embed(site, number)
     author.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}/autosaves', {'content': ACTIVE + ' auto'})
     version = author.rest('GET', f'/wp/v2/bioco-docs/{page["id"]}/revisions').json()[0]['id']
     for role in ('subscriber', 'administrator'):
@@ -194,9 +209,65 @@ def test_no_other_path_executes_blocks_shortcodes_or_embeds(site, executed):
 def test_code_of_other_plugins_cannot_execute_the_text(site, executed):
     """SEO plugins and page builders render the current post with these functions."""
     page = create(site.client('subscriber'), 'Fremder Aufruf', ACTIVE)
+    store_embed(site, page['id'])
     code = ("wp_set_current_user(1); $GLOBALS['post'] = get_post(%d); setup_postdata($GLOBALS['post']); $text = $GLOBALS['post']->post_content;"
-            "echo do_shortcode($text), do_blocks($text), apply_filters('the_content', $text), get_the_excerpt($GLOBALS['post']);")
-    assert 'PROBE-' not in site.php(code % page['id']) and executed() == set()
+            "echo do_shortcode($text), do_blocks($text), apply_filters('the_content', $text), get_the_excerpt($GLOBALS['post']), $GLOBALS['wp_embed']->run_shortcode($text);")
+    text = site.php(code % page['id'])
+    assert 'PROBE-' not in text and executed() == set()
+    assert 'https&#58;//probe.test/1' in text, 'the address stays readable'
+
+
+@pytest.mark.parametrize('content', [ACTIVE, '<!-- wp:probe/run /-->', '[[probe]]', 'https://probe.test/1'])
+def test_excerpt_of_a_page_that_is_not_the_current_one_executes_nothing(site, executed, content):
+    page = create(site.client('subscriber'), 'Auszug', content)
+    store_embed(site, page['id'])
+    other = site.client('editor').rest('POST', '/wp/v2/posts', {'title': 'Andere', 'status': 'draft'}).json()
+    for current in ('null', f"get_post({other['id']})"):
+        text = site.php(f"wp_set_current_user(1); $GLOBALS['post'] = {current}; echo get_the_excerpt({page['id']});")
+        assert text and 'PROBE-' not in text and executed() == set(), current
+
+
+def test_embed_cache_skips_the_documentation_and_keeps_posts(site, executed):
+    """This path names the page only in WP_Embed::$post_ID, not as the current post."""
+    author, editor = site.client('subscriber'), site.client('editor')
+    page = create(author, 'Einbettung', ACTIVE)
+    post = editor.rest('POST', '/wp/v2/posts', {'title': 'Einbettung', 'content': ACTIVE, 'status': 'draft'}).json()
+    executed()
+    for post_id, expected in ((page['id'], set()), (post['id'], {'embed', 'handler'})):
+        for client in (author, editor):
+            store_embed(site, post_id)
+            assert client.get(f'/wp-admin/admin-ajax.php?action=oembed-cache&post={post_id}').status == 200
+            assert executed() - {'cached'} == expected, post_id
+        store_embed(site, post_id)
+        site.php(f"$GLOBALS['wp_embed']->cache_oembed({post_id});")
+        assert executed() - {'cached'} == expected, post_id
+    cached = "SELECT COUNT(*) AS n FROM wp_postmeta WHERE meta_key LIKE '_oembed_%%' AND post_id = %d"
+    assert int(site.sql(cached % page['id'])[0]['n']) == 2, 'only the two rows of this test'
+    assert int(site.sql(cached % post['id'])[0]['n']) > 2
+
+
+def test_posts_and_pages_render_exactly_as_without_the_plugin(site, executed):
+    editor = site.client('administrator')
+    items = [editor.rest('POST', f'/wp/v2/{kind}', {'title': f'Gleich {kind}', 'content': ACTIVE, 'status': 'publish'}).json() for kind in ('posts', 'pages')]
+
+    def rendered():
+        result = []
+        for item, kind in zip(items, ('posts', 'pages')):
+            store_embed(site, item['id'])
+            executed()
+            view = site.client().get(urlsplit(item['link']).path)
+            assert view.status == 200 and executed() == EVERYTHING, kind
+            store_embed(site, item['id'])
+            answer = site.client().rest('GET', f'/wp/v2/{kind}/{item["id"]}?_fields=content,excerpt').json()
+            assert executed() == EVERYTHING, kind
+            result.append((re.findall('PROBE-[a-z]+', view.text), answer, site.php(f"echo get_the_excerpt({item['id']});")))
+            executed()
+        return result
+    with_plugin = rendered()
+    with site.without_plugin():
+        assert rendered() == with_plugin
+    for item in items:
+        site.sql(f"DELETE FROM wp_posts WHERE ID = {item['id']}")
 
 
 def test_reading_view_has_sections_search_contents_and_edit_link(site):
