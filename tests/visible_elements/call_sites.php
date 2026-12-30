@@ -36,7 +36,8 @@ const INERT = ['add_query_arg', 'add_option', 'add_post_meta', 'add_settings_err
     'add_submenu_page', 'add_management_page', 'register_setting', 'register_post_type', 'register_rest_route',
     'wp_register_script', 'wp_register_style', 'wp_add_inline_script', 'wp_add_inline_style'];
 // WordPress stores registrations here.
-const REGISTRIES = ['wp_filter', 'shortcode_tags', 'WP_Block_Type_Registry', 'WP_Hook'];
+const REGISTRIES = ['wp_filter', 'shortcode_tags'];
+const REGISTRY_CLASSES = ['wp_block_type_registry', 'wp_hook'];
 const ASSETS = ['css', 'js', 'json', 'svg', 'png', 'webp', 'jpg', 'jpeg', 'gif', 'ico', 'woff', 'woff2', 'md'];
 
 /** Index of the last token of the expression or statement that starts at $start. */
@@ -238,6 +239,17 @@ foreach ($files as $path) {
         || in_array($value[$value[0][0] === T_STATIC ? 1 : 0][0], [T_FUNCTION, T_FN], true)
             && functions_in($value)[0]['end'] === count($value) - 1;
 
+    // Only an unconditional global function replaces a WordPress function of the
+    // same name. A method, a nested or a namespaced function does not.
+    if (!in_array(T_NAMESPACE, array_column($tokens, 0), true)) {
+        $depth = 0;
+        foreach ($tokens as $i => [$type, $text]) {
+            if ($text === '{' || $text === '${') $depth++;
+            elseif ($text === '}') $depth--;
+            elseif ($depth === 0 && $type === T_FUNCTION && ($tokens[$i + 1][0] ?? null) === T_STRING) $owned[strtolower($tokens[$i + 1][1])] = true;
+        }
+    }
+
     foreach ($tokens as $i => [$type, $text, $line]) {
         $called = ($tokens[$i + 1][1] ?? '') === '(';
         if (!$called && !in_array($type, [T_STRING, T_NAME_FULLY_QUALIFIED, T_VARIABLE, T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_EVAL], true)) continue;
@@ -245,10 +257,9 @@ foreach ($files as $path) {
         $site = ['file' => $path, 'line' => $line, 'function' => $text, 'type' => 'opaque'];
         if (in_array($type, [T_STRING, T_NAME_FULLY_QUALIFIED], true)) {
             $name = strtolower(ltrim($text, '\\'));
-            if (in_array(ltrim($text, '\\'), REGISTRIES, true)) $found[] = $site;
+            if (in_array($name, REGISTRY_CLASSES, true)) $found[] = $site;
             // use function add_shortcode as something;
             if ($before === T_FUNCTION && $tokens[$i - 2][0] === T_USE && in_array($name, RECORDED, true)) $found[] = $site;
-            if ($called && $before === T_FUNCTION) $owned[$name] = true;
             if (!$called || in_array($before, [T_FUNCTION, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_NEW], true)
                 || ($before === T_DOUBLE_COLON && $name !== 'register_module')) continue;
             if (in_array($name, RECORDED, true)) {
@@ -281,7 +292,8 @@ foreach ($files as $path) {
                 if (($tokens[$next + 1][1] ?? '') !== '.') break;
             }
             $asks = ($tokens[$i - 1][1] ?? '') === '(' && ltrim($tokens[$i - 2][1] ?? '', '\\') === 'function_exists';
-            if (!$asks && (preg_match($names_registration, $value) || in_array($value, REGISTRIES, true))) $found[] = ['function' => 'Zeichenkette ' . substr($text, 0, 60)] + $site;
+            if (!$asks && (preg_match($names_registration, $value) || in_array($value, REGISTRIES, true)
+                || in_array(strtolower(ltrim($value, '\\')), REGISTRY_CLASSES, true))) $found[] = ['function' => 'Zeichenkette ' . substr($text, 0, 60)] + $site;
         } elseif ($type === T_EVAL || ($type === T_VARIABLE && in_array(substr($text, 1), REGISTRIES, true))) {
             $found[] = $site;
         } elseif ($type === T_VARIABLE && $called && $before !== T_NEW) {
