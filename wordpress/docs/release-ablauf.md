@@ -6,14 +6,14 @@ Code geht über [staging.bioco.ch](https://staging.bioco.ch) nach [bioco.ch](htt
 
 Ein Push auf `wordpress`, also auch ein Merge, startet den [Workflow für Staging](../../.github/workflows/deploy-wordpress-staging.yml), wenn er eine Datei unter `wordpress/`, `tests/` oder `cms/content-seed/`, den Workflow selbst oder `.github/workflows/requirements-ci.txt` ändert.
 
-- Von Hand in GitHub: Der Workflow lässt sich auf dem Branch `wordpress` starten. Er verlangt den akzeptierten Staging-Stand als vollständige Commit-ID und die Nummer des Paket-Laufs.
+- Von Hand in GitHub: Der Workflow lässt sich auf dem Branch `wordpress` starten. Er installiert die Spitze des Branches und verlangt den akzeptierten Staging-Stand als vollständige Commit-ID und die GitHub-Run-ID eines erfolgreichen Paket-Laufs für genau diese Spitze.
 - Lokal: [`scripts/release-wordpress-staging.sh`](../scripts/release-wordpress-staging.sh) mit `--commit` und `--expected-baseline`. Ohne `--package-run-id` baut der Befehl das Paket selbst. Ohne `--apply` ist es ein Probelauf.
 - Anleitung: [README](../README.md#deploy-to-staging), [Runbook](../RUNBOOK-SOFTACULOUS.md), [ADR 0009](../adr/0009-staging-package-lease.md).
-- Der automatische Release liest den akzeptierten Staging-Stand aus der GitHub-Variable `STAGING_ACCEPTED_BASELINE`. Sie wird nach jedem Release von Hand nachgeführt ([#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320)).
+- Der automatische Release liest den akzeptierten Staging-Stand aus der GitHub-Variable `STAGING_ACCEPTED_BASELINE`. Sie muss nach jedem erfolgreichen Staging-Release von Hand nachgeführt werden ([#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320)).
 
 ## Produktion
 
-Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`](../scripts/release-wordpress-production.py) ([ADR 0006](../adr/0006-production-code-promotion.md)). Er verlangt `--commit`, `--expected-baseline` und mit `--review-evidence` eine private Review-Datei zum gemergten Pull Request, dazu einen erfolgreichen Staging-Release desselben Commits. Enthält der bisherige Stand geschützte Dokumente, braucht es zusätzlich `--containment-evidence` ([ADR 0008](../adr/0008-contained-document-baseline.md)). Ohne `--apply` ist es ein Probelauf.
+Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`](../scripts/release-wordpress-production.py) ([ADR 0006](../adr/0006-production-code-promotion.md)). Er verlangt `--commit`, `--expected-baseline` und mit `--review-evidence` eine private Review-Datei zum gemergten Pull Request, dazu einen erfolgreichen Staging-Release desselben Commits. Enthält der akzeptierte Git-Stand geschützte Dokumente, deren öffentliche Kopien auf dem Server schon entfernt sind, braucht es zusätzlich `--containment-evidence` ([ADR 0008](../adr/0008-contained-document-baseline.md)). Ohne `--apply` ist es ein Probelauf.
 
 Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflows/deploy-wordpress-production.yml). Er wird von Hand auf dem Branch `wordpress` gestartet und kann `--containment-evidence` nicht übergeben. Er ist noch nie gelaufen, und seine GitHub-Umgebung hat noch keine Secrets. Über GitHub lässt sich Produktion deshalb heute nicht aktualisieren ([#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344)).
 
