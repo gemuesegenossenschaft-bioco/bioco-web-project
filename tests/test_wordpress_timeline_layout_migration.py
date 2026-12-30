@@ -4,6 +4,7 @@ The fixture is the composer output from before the change, so it does not depend
 on the current defaults. Keep/Replace/Remove map: tests/README.md.
 """
 import copy
+import itertools
 import json
 import subprocess
 from pathlib import Path
@@ -79,47 +80,143 @@ def test_other_import_widths_stay(width):
         assert controls(row)['sizing']['desktop']['value'] == {'width': '80%', 'maxWidth': width, 'alignment': 'center'}
 
 
-def edited(change):
-    saved = copy.deepcopy(SAVED)
-    item = saved['innerBlocks'][2]
-    badge, content = item['innerBlocks']
-    if change == 'section padding':
-        controls(saved)['spacing']['phone']['value']['padding']['left'] = '10px'
-    elif change == 'section padding missing':
-        del controls(saved)['spacing']['tablet']
-    elif change == 'row width':
-        controls(item)['sizing']['desktop']['value']['maxWidth'] = '900px'
-    elif change == 'row distance':
-        controls(item)['spacing']['desktop']['value']['margin']['bottom'] = '40px'
-    elif change == 'row responsive border':
-        controls(item)['border'] = {'tablet': {'value': {'styles': {'left': {'width': '4px'}}}}}
-    elif change == 'badge alignment':
-        controls(badge)['layout']['desktop']['value']['alignItems'] = 'center'
-    elif change == 'content responsive padding':
-        controls(content)['spacing']['tablet'] = {'value': {'padding': {'left': '8px'}}}
-    elif change == 'extra column':
-        item['innerBlocks'].append(copy.deepcopy(content))
+PARTS = {
+    'section': lambda t: t,
+    'header': lambda t: t['innerBlocks'][0],
+    'item': lambda t: t['innerBlocks'][2],
+    'badge': lambda t: t['innerBlocks'][2]['innerBlocks'][0],
+    'content': lambda t: t['innerBlocks'][2]['innerBlocks'][1],
+}
+EDITS = {
+    'sizing': {'maxWidth': '900px'},
+    'spacing': {'margin': {'top': '40px'}},
+    'layout': {'columnGap': '40px'},
+    'border': {'styles': {'left': {'width': '7px'}}},
+    'transform': {'translate': {'x': '9px'}},
+    'position': {'mode': 'relative'},
+}
+
+
+def merge(target, change):
+    for key, item in change.items():
+        if isinstance(item, dict):
+            merge(target.setdefault(key, {}), item)
+        else:
+            target[key] = item
+
+
+def leaves(node, path=()):
+    for key, item in node.items():
+        if isinstance(item, dict):
+            yield from leaves(item, path + (key,))
+        else:
+            yield path + (key,)
+
+
+def php_many(trees):
+    """One PHP process for a whole class of inputs."""
+    script = HARNESS.split('try {')[0] + r"""
+    $out = [];
+    foreach (json_decode(stream_get_contents(STDIN), true) as $tree) {
+        try { $out[] = ['count' => bioco_import_timeline_layout_content(serialize_blocks([$tree]))[1]]; }
+        catch (RuntimeException $error) { $out[] = ['error' => $error->getMessage()]; }
+    }
+    echo json_encode($out);"""
+    return php(script, trees)
+
+
+@pytest.fixture(scope='module')
+def current():
+    return convert([SAVED])['blocks'][0]
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_any_layout_edit_on_any_device_or_state_is_refused(state, current):
+    base = SAVED if state == 'former' else current
+    names, trees = [], []
+    for part, find in PARTS.items():
+        for control, change in EDITS.items():
+            for device, mode in [('desktop', 'value'), ('tablet', 'value'), ('phone', 'value'), ('desktop', 'hover')]:
+                tree = copy.deepcopy(base)
+                merge(controls(find(tree)), {control: {device: {mode: change}}})
+                names.append((part, control, device, mode)); trees.append(tree)
+        # Every value the import wrote, removed and changed.
+        geometry = {k: v for k, v in controls(find(base)).items() if k not in ('background', 'attributes')}
+        for path in leaves(geometry):
+            for action in ('remove', 'change'):
+                tree = copy.deepcopy(base)
+                node = controls(find(tree))
+                for key in path[:-1]:
+                    node = node[key]
+                if action == 'remove':
+                    del node[path[-1]]
+                else:
+                    node[path[-1]] = '13px'
+                names.append((part, *path, action)); trees.append(tree)
+        for attrs in ({'css': {'desktop': {'value': {'mainElement': 'margin-left:9px'}}}}, {'modulePreset': ['editor-preset']}):
+            tree = copy.deepcopy(base)
+            find(tree)['attrs'].update(attrs)
+            names.append((part, *attrs)); trees.append(tree)
+    results = php_many(trees)
+    assert len(results) > 200
+    assert [n for n, r in zip(names, results, strict=True) if 'imeline' not in r.get('error', '')] == []
+
+
+def test_rows_with_different_import_widths_are_refused():
+    combinations = list(itertools.product(['820px', '1040px', '1280px'], repeat=3))
+    trees = []
+    for widths in combinations:
+        tree = copy.deepcopy(SAVED)
+        for row, width in zip(tree['innerBlocks'], widths, strict=True):
+            controls(row)['sizing']['desktop']['value']['maxWidth'] = width
+        trees.append(tree)
+    for widths, result in zip(combinations, php_many(trees), strict=True):
+        assert ('error' in result) == (len(set(widths)) > 1), widths
+
+
+def test_partly_converted_timelines_are_refused(current):
+    trees = []
+    for index in range(len(SAVED['innerBlocks'])):
+        tree = copy.deepcopy(SAVED)
+        tree['innerBlocks'][index] = copy.deepcopy(current['innerBlocks'][index])
+        trees.append(tree)
+    for source, other in [(SAVED, current), (current, SAVED)]:
+        tree = copy.deepcopy(source)
+        tree['attrs'] = copy.deepcopy(other['attrs'])
+        trees.append(tree)
+    assert all('error' in r for r in php_many(trees))
+
+
+@pytest.mark.parametrize('change', ['extra column', 'other row', 'no rows', 'swapped columns'])
+def test_other_structures_are_refused(change):
+    tree = copy.deepcopy(SAVED)
+    item = tree['innerBlocks'][2]
+    if change == 'extra column':
+        item['innerBlocks'].append(copy.deepcopy(item['innerBlocks'][1]))
         item['innerContent'].append(None)
     elif change == 'other row':
         item['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['class'] = 'eigene-zeile'
-    return saved
+    elif change == 'no rows':
+        tree['innerBlocks'], tree['innerContent'] = [], []
+    else:
+        item['innerBlocks'].reverse()
+    assert 'imeline' in convert([tree])['error']
 
 
-@pytest.mark.parametrize('change', [
-    'section padding', 'section padding missing', 'row width', 'row distance', 'row responsive border',
-    'badge alignment', 'content responsive padding', 'extra column', 'other row',
-])
-def test_layout_edited_in_divi_is_refused_as_a_whole(change):
-    assert 'imeline' in convert([edited(change)])['error']
+def test_divi_save_defaults_and_colors_are_not_layout_edits():
+    saved = copy.deepcopy(SAVED)
+    for block in (saved, saved['innerBlocks'][0]):
+        controls(block)['layout'] = {'desktop': {'value': {'display': 'block'}}}
+    controls(saved)['background']['desktop']['value']['color'] = '#ffffff'
+    controls(saved['innerBlocks'][1])['border'] = {}
+    result = convert([saved])
+    assert result['count'] == 1 and result['second'] == 0
+    assert controls(result['blocks'][0])['background']['desktop']['value']['color'] == '#ffffff'
+    assert controls(result['blocks'][0])['layout'] == {'desktop': {'value': {'display': 'block'}}}
 
 
-def test_edits_after_the_conversion_belong_to_the_editor():
-    converted = convert([SAVED])['blocks'][0]
-    controls(converted['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '1040px'
-    result = convert([converted])
-    assert result['count'] == 0 and result['blocks'][0]['attrs'] == converted['attrs']
-    assert controls(result['blocks'][0]['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] == '1040px'
-
+EDITED = copy.deepcopy(SAVED)
+controls(EDITED['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
 
 CLI = HARNESS.split('try {')[0] + r"""
 class WP_CLI {
@@ -158,7 +255,7 @@ def test_command_previews_by_default_and_writes_only_with_apply():
     ({'post': '99', 'apply': True}, {}),
     ({'post': '34', 'apply': True}, {'type': 'post'}),
     ({'post': '34', 'apply': True}, {'blocks': (SAVED['innerBlocks'][0],)}),
-    ({'post': '34', 'apply': True}, {'blocks': (SAVED, edited('row width'))}),
+    ({'post': '34', 'apply': True}, {'blocks': (SAVED, EDITED)}),
 ])
 def test_command_refuses_without_writing(flags, options):
     result = command(flags, **options)

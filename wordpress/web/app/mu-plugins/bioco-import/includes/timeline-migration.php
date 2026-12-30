@@ -117,97 +117,151 @@ function bioco_import_timeline_section(array $section, int &$count): array {
     return $native;
 }
 
-/** Former import default => current default, per timeline part; null means "not set". */
-function bioco_import_timeline_layout_changes(): array {
+/**
+ * Complete import layout of every timeline container, before and after #213.
+ * The current values must match Bioco_Import_Divi_Composer::timelineSection().
+ */
+function bioco_import_timeline_layouts(string $formerWidth): array {
+    $v = static fn(array $value): array => ['value' => $value];
     $rail = ['width' => '2px', 'style' => 'solid', 'color' => 'var(--wp--preset--color--bioco-border, #E1E4E8)'];
-    $width = [
-        'sizing.desktop.value.width' => ['100%', '80%'],
-        'sizing.desktop.value.maxWidth' => ['1040px', '1080px'],
+    $left = static fn(array $border): array => $v(['styles' => ['left' => $border]]);
+    $none = ['top' => '0px', 'right' => '0px', 'bottom' => '0px', 'left' => '0px'];
+    $column = ['desktop' => $v(['width' => '100%', 'minWidth' => '0px'])];
+    $grid = static fn(string $align): array => [
+        'desktop' => $v(['display' => 'grid', 'gridColumnWidths' => 'manual', 'gridTemplateColumns' => '120px minmax(0, 1fr)', 'columnGap' => '24px', 'rowGap' => '28px', 'alignItems' => $align]),
+        'tablet' => $v(['gridTemplateColumns' => 'minmax(0, 1fr)', 'rowGap' => '12px']),
+        'phone' => $v(['gridTemplateColumns' => 'minmax(0, 1fr)', 'rowGap' => '12px']),
     ];
+    $badge = static fn(string $align): array => [
+        'desktop' => $v(['display' => 'flex', 'flexDirection' => 'column', 'alignItems' => $align]),
+        'tablet' => $v(['alignItems' => 'flex-start']),
+        'phone' => $v(['alignItems' => 'flex-start']),
+    ];
+    $content = ['desktop' => $v(['display' => 'flex', 'flexDirection' => 'column', 'rowGap' => '10px'])];
+    $formerSize = ['desktop' => $v(['width' => '100%', 'maxWidth' => $formerWidth, 'alignment' => 'center'])];
+    $size = ['desktop' => $v(['width' => '80%', 'maxWidth' => $formerWidth === '1040px' ? '1080px' : $formerWidth, 'alignment' => 'center'])];
+    $rowSpacing = ['desktop' => $v(['padding' => $none, 'margin' => ['bottom' => '28px']])];
     return [
-        'section' => [
-            'spacing.desktop.value.padding' => [['left' => '6vw', 'right' => '6vw'], ['top' => '54px', 'bottom' => '54px', 'left' => '0px', 'right' => '0px']],
-            'spacing.tablet.value.padding' => [['left' => '20px', 'right' => '20px'], null],
-            'spacing.phone.value.padding' => [['top' => '32px', 'bottom' => '32px', 'left' => '20px', 'right' => '20px'], ['top' => '32px', 'bottom' => '32px', 'left' => '6vw', 'right' => '6vw']],
+        'former' => [
+            'section' => ['spacing' => [
+                'desktop' => $v(['padding' => ['left' => '6vw', 'right' => '6vw']]),
+                'tablet' => $v(['padding' => ['left' => '20px', 'right' => '20px']]),
+                'phone' => $v(['padding' => ['top' => '32px', 'bottom' => '32px', 'left' => '20px', 'right' => '20px']]),
+            ]],
+            'header' => ['sizing' => $formerSize, 'spacing' => $rowSpacing],
+            'item' => ['sizing' => $formerSize, 'spacing' => $rowSpacing, 'layout' => $grid('start')],
+            'badge' => ['layout' => $badge('flex-end'), 'sizing' => $column],
+            'content' => ['layout' => $content, 'sizing' => $column, 'spacing' => ['desktop' => $v(['padding' => ['left' => '20px']])], 'border' => ['desktop' => $left($rail)]],
         ],
-        'header' => $width,
-        'item' => $width + [
-            'spacing.desktop.value.margin.bottom' => ['28px', '0px'],
-            'spacing.tablet.value.padding.left' => [null, '20px'],
-            'layout.desktop.value.alignItems' => ['start', 'stretch'],
-            'border.tablet.value.styles.left' => [null, $rail],
-        ],
-        'badge' => [
-            'layout.desktop.value.alignItems' => ['flex-end', 'flex-start'],
-            'spacing.desktop.value.padding.bottom' => [null, '28px'],
-            'spacing.tablet.value.padding.bottom' => [null, '0px'],
-        ],
-        'content' => [
-            'spacing.desktop.value.padding.bottom' => [null, '28px'],
-            'spacing.tablet.value.padding.left' => [null, '0px'],
-            'border.tablet.value.styles.left' => [null, ['width' => '0px'] + $rail],
+        'current' => [
+            'section' => ['spacing' => [
+                'desktop' => $v(['padding' => ['top' => '54px', 'bottom' => '54px', 'left' => '0px', 'right' => '0px']]),
+                'phone' => $v(['padding' => ['top' => '32px', 'bottom' => '32px', 'left' => '6vw', 'right' => '6vw']]),
+            ]],
+            'header' => ['sizing' => $size, 'spacing' => $rowSpacing],
+            'item' => ['sizing' => $size, 'spacing' => [
+                'desktop' => $v(['padding' => $none, 'margin' => ['bottom' => '0px']]),
+                'tablet' => $v(['padding' => ['left' => '20px']]),
+            ], 'layout' => $grid('stretch'), 'border' => ['tablet' => $left($rail)]],
+            'badge' => ['layout' => $badge('flex-start'), 'sizing' => $column, 'spacing' => [
+                'desktop' => $v(['padding' => ['bottom' => '28px']]),
+                'tablet' => $v(['padding' => ['bottom' => '0px']]),
+            ]],
+            'content' => ['layout' => $content, 'sizing' => $column, 'spacing' => [
+                'desktop' => $v(['padding' => ['bottom' => '28px', 'left' => '20px']]),
+                'tablet' => $v(['padding' => ['left' => '0px']]),
+            ], 'border' => ['desktop' => $left($rail), 'tablet' => $left(['width' => '0px'] + $rail)]],
         ],
     ];
 }
 
-/** Editors may have chosen one of the other import widths; those stay. */
-function bioco_import_timeline_layout_kept(string $path, $value): bool {
-    return $path === 'sizing.desktop.value.maxWidth' && in_array($value, ['820px', '1280px'], true);
-}
-
-function bioco_import_timeline_layout_swap(array $decoration, array $keys, string $path, $from, $to): array {
-    $key = array_shift($keys);
-    if ($keys) {
-        $child = $decoration[$key] ?? [];
-        if (!is_array($child)) throw new RuntimeException('Unsupported saved timeline control: ' . $path);
-        $child = bioco_import_timeline_layout_swap($child, $keys, $path, $from, $to);
-        if ($child) $decoration[$key] = $child;
-        else unset($decoration[$key]);
-        return $decoration;
+/** Compare saved controls regardless of key order and empty leftovers. */
+function bioco_import_timeline_normalized(array $value): array {
+    foreach ($value as $key => $child) {
+        if (!is_array($child)) continue;
+        $value[$key] = bioco_import_timeline_normalized($child);
+        if (!$value[$key]) unset($value[$key]);
     }
-    $saved = $decoration[$key] ?? null;
-    if (bioco_import_timeline_layout_kept($path, $saved)) return $decoration;
-    // Loose comparison only ignores the key order of a control's values.
-    $same = is_array($saved) && is_array($from) ? $saved == $from : $saved === $from;
-    if (!$same) throw new RuntimeException('Timeline has an edited control, adjust it in Divi: ' . $path);
-    if ($to === null) unset($decoration[$key]);
-    else $decoration[$key] = $to;
-    return $decoration;
+    ksort($value);
+    return $value;
 }
 
-function bioco_import_timeline_layout_block(array $block, string $name, string $part): array {
-    if (($block['blockName'] ?? '') !== $name) throw new RuntimeException('Unrecognized timeline structure.');
-    $decoration = $block['attrs']['module']['decoration'] ?? [];
-    foreach (bioco_import_timeline_layout_changes()[$part] as $path => [$from, $to]) {
-        $decoration = bioco_import_timeline_layout_swap($decoration, explode('.', $path), $path, $from, $to);
+/** Name the first control that differs from an import layout; null means an exact match. */
+function bioco_import_timeline_layout_difference(array $block, string $part, array $layout): ?string {
+    $name = ['section' => 'divi/section', 'header' => 'divi/row', 'item' => 'divi/row'][$part] ?? 'divi/column';
+    if (($block['blockName'] ?? '') !== $name) return $part . ' structure';
+    $attrs = bioco_import_timeline_normalized($block['attrs'] ?? []);
+    // Advanced CSS and other presets can move a container without a visible control.
+    if (!empty($attrs['css'])) return $part . ' CSS';
+    $preset = ['section' => 'BIOCO Standard Section', 'header' => 'BIOCO Content Row', 'item' => 'BIOCO Content Row'][$part] ?? null;
+    $expected = $preset === null ? [] : ['bioco-' . substr(hash('sha256', 'module' . $preset), 0, 16)];
+    if (array_values((array) ($attrs['modulePreset'] ?? [])) !== $expected || !empty($attrs['groupPreset'])) return $part . ' preset';
+    $saved = array_diff_key($attrs['module']['decoration'] ?? [], ['attributes' => true, 'background' => true]);
+    // Divi writes this default for block containers when a page is saved.
+    if (in_array($part, ['section', 'header'], true) && ($saved['layout'] ?? null) === ['desktop' => ['value' => ['display' => 'block']]]) unset($saved['layout']);
+    $layout = bioco_import_timeline_normalized($layout);
+    foreach (array_keys($saved + $layout) as $control) {
+        if (($saved[$control] ?? null) !== ($layout[$control] ?? null)) return $part . ' ' . $control;
     }
-    $block['attrs']['module']['decoration'] = $decoration;
-    return $block;
+    return null;
 }
 
-/** Saved native timeline: move untouched import defaults to the current ones, refuse edited layouts. */
-function bioco_import_timeline_layout_section(array $section): array {
-    $current = bioco_import_timeline_layout_changes()['section']['spacing.desktop.value.padding'][1];
-    // Already converted. Everything saved since then belongs to the editors.
-    if (($section['attrs']['module']['decoration']['spacing']['desktop']['value']['padding'] ?? null) == $current) return $section;
-    $section = bioco_import_timeline_layout_block($section, 'divi/section', 'section');
+/** References to every container whose layout belongs to the timeline geometry. */
+function bioco_import_timeline_layout_parts(array &$section): array {
+    $parts = [['section', &$section]];
     foreach ($section['innerBlocks'] as &$row) {
         if (bioco_import_editorial_has_class($row, 'bioco-timeline-header')) {
-            $row = bioco_import_timeline_layout_block($row, 'divi/row', 'header');
+            $parts[] = ['header', &$row];
             continue;
         }
-        if (!bioco_import_editorial_has_class($row, 'bioco-timeline-item-row') || count($row['innerBlocks']) !== 2) {
+        if (!bioco_import_editorial_has_class($row, 'bioco-timeline-item-row') || count($row['innerBlocks']) !== 2
+            || !bioco_import_editorial_has_class($row['innerBlocks'][0], 'bioco-timeline-badge-col')
+            || !bioco_import_editorial_has_class($row['innerBlocks'][1], 'bioco-timeline-item-content')) {
             throw new RuntimeException('Unrecognized timeline row.');
         }
-        $row = bioco_import_timeline_layout_block($row, 'divi/row', 'item');
-        foreach (['badge' => 'bioco-timeline-badge-col', 'content' => 'bioco-timeline-item-content'] as $part => $class) {
-            $index = $part === 'badge' ? 0 : 1;
-            if (!bioco_import_editorial_has_class($row['innerBlocks'][$index], $class)) throw new RuntimeException('Unrecognized timeline column.');
-            $row['innerBlocks'][$index] = bioco_import_timeline_layout_block($row['innerBlocks'][$index], 'divi/column', $part);
-        }
+        $parts[] = ['item', &$row];
+        $parts[] = ['badge', &$row['innerBlocks'][0]];
+        $parts[] = ['content', &$row['innerBlocks'][1]];
     }
-    unset($row);
-    return $section;
+    return $parts;
+}
+
+/**
+ * All or nothing: every container carries the former import layout (converted)
+ * or the current one (unchanged). Anything else was edited and is refused.
+ */
+function bioco_import_timeline_layout_section(array $section): array {
+    $parts = bioco_import_timeline_layout_parts($section);
+    $reason = 'no rows';
+    if (count($parts) > 1) {
+        // The import used one width for all rows, so the first row decides.
+        $width = $parts[1][1]['attrs']['module']['decoration']['sizing']['desktop']['value']['maxWidth'] ?? '';
+        $formerWidth = $width === '1080px' ? '1040px' : $width;
+        if (!in_array($formerWidth, ['820px', '1040px', '1280px'], true)) {
+            throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $parts[1][0] . ' sizing');
+        }
+        $layouts = bioco_import_timeline_layouts($formerWidth);
+        $differences = [];
+        foreach ($layouts as $state => $layout) {
+            foreach ($parts as [$part, $block]) {
+                $differences[$state] = bioco_import_timeline_layout_difference($block, $part, $layout[$part]);
+                if ($differences[$state] !== null) break;
+            }
+        }
+        if ($differences['current'] === null) return $section;
+        if ($differences['former'] === null) {
+            foreach ($parts as $index => [$part]) {
+                $decoration = $parts[$index][1]['attrs']['module']['decoration'];
+                $parts[$index][1]['attrs']['module']['decoration'] = $layouts['current'][$part] + $decoration;
+            }
+            unset($parts);
+            return $section;
+        }
+        // Compare with the state the section itself is in, for a useful message.
+        $isCurrent = bioco_import_timeline_layout_difference($section, 'section', $layouts['current']['section']) === null;
+        $reason = $differences[$isCurrent ? 'current' : 'former'];
+    }
+    throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $reason);
 }
 
 function bioco_import_timeline_layout_tree(array $blocks, int &$found, int &$count): array {
