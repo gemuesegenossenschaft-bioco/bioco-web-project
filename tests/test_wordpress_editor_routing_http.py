@@ -5,6 +5,7 @@ Apache executes the actual generated .htaccess, including its internal rewrites.
 """
 import importlib.util
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -347,6 +348,31 @@ def test_image_plugin_rewrites_deliver_webp_on_the_staging_layout(apache_site):
         assert image(base, photo, 'image/webp,*/*') == (b'CONVERTED_WEBP', 'image/webp')
         assert image(base, photo, '*/*')[0] == b'ORIGINAL_JPEG'
         assert image(base, '/wp-content/uploads/2026/klein.jpg', 'image/webp,*/*')[0] == b'UNCONVERTED_JPEG'
+        assert get(base, '/wp-content/uploads/2026/editor.php')[0] == 403
+    finally:
+        cleanup()
+        (docroot / '.htaccess').write_text(production_config)
+
+
+def test_documented_routing_rule_enables_the_plugin_on_the_production_layout(apache_site):
+    base, docroot, production_config, _ = apache_site
+    adr = (ROOT / 'wordpress/adr/0011-converter-for-media.md').read_text()
+    rule = re.search(r'`(RewriteRule \^\(wp-content/uploads/[^`]+)`', adr)[1]
+    wordpress = (docroot / '_bioco_wp').resolve()
+    jpg = IMAGE_PLUGIN_RULES.format(root=f'{wordpress}/', output='/')
+    # The plugin repeats its rule once per source format.
+    rules = '\n'.join(jpg.replace('jpg', extension) for extension in ('jpg', 'jpeg', 'png', 'gif'))
+    cleanup = image_plugin_site(wordpress, rules)
+    try:
+        general = next(line for line in production_config.splitlines() if line.startswith('RewriteRule ^(wp-admin|wp-content'))
+        (docroot / '.htaccess').write_text(production_config.replace(general, rule + '\n' + general))
+        for extension in ('jpg', 'jpeg', 'png', 'gif'):
+            (wordpress / f'wp-content/uploads/2026/test.{extension}').write_bytes(b'ORIGINAL')
+            (wordpress / f'wp-content/uploads-webpc/uploads/2026/test.{extension}.webp').write_bytes(b'CONVERTED')
+            photo = f'/wp-content/uploads/2026/test.{extension}'
+            assert image(base, photo, 'image/webp,*/*') == (b'CONVERTED', 'image/webp'), extension
+            assert image(base, photo, '*/*')[0] == b'ORIGINAL', extension
+            assert get(base, '/_bioco_wp' + photo)[0] == 403
         assert get(base, '/wp-content/uploads/2026/editor.php')[0] == 403
     finally:
         cleanup()

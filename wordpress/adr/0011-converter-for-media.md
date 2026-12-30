@@ -4,14 +4,14 @@ Betrifft #300 und #233. Ersetzt die Plugin-Wahl aus [ADR 0005](0005-image-delive
 
 ## Entscheid
 
-Das auf Produktion installierte Plugin «Converter for Media» (`webp-converter-for-media`) bleibt. Composer hält die installierte Version 6.7.0 exakt fest. Einstellungen bleiben in der Admin-Oberfläche des Plugins, der eigene Code schreibt keine Bild-URLs im Theme um.
+Das auf Produktion installierte Plugin «Converter for Media» (`webp-converter-for-media`) bleibt. Composer hält 6.7.7 exakt fest, die neueste stabile Version vom 30. Dezember 2026. Installiert ist auf Produktion und Staging weiterhin 6.7.0 (siehe [Plugin-Update](#plugin-update)). Einstellungen bleiben in der Admin-Oberfläche des Plugins, der eigene Code schreibt keine Bild-URLs im Theme um.
 
 Regeln für den Betrieb:
 
 - Ziel ist der Modus «per .htaccess»: Seiten enthalten die normale Upload-URL, Apache wählt anhand des `Accept`-Headers WebP oder Original.
 - Produktion bleibt auf «Pass Thru», bis das Routing angepasst ist (siehe unten).
 - `bioco-core/includes/image-delivery.php` stellt die Upload-URL in `<meta>`, JSON-LD und Bild-Sitemap wieder her, solange das Plugin Seiten im Modus «Pass Thru» umschreibt. Sonst tut der Code nichts.
-- Releases übertragen keine Plugins. Eine neue Plugin-Version braucht deshalb zwei Schritte: Update auf dem Server und Anpassung in `wordpress/composer.json` samt Lockdatei.
+- Releases übertragen keine Plugins. Composer bestimmt nur, was ein Neuaufbau installiert. Eine neue Plugin-Version braucht deshalb zwei Schritte: Update auf dem Server und Anpassung in `wordpress/composer.json` samt Lockdatei.
 
 ## Warum Produktion «Pass Thru» braucht
 
@@ -56,7 +56,7 @@ Einstellungen über die Admin-Oberfläche speichern, nicht über WP-CLI: Das Plu
 Erst nach dem Nachweis auf Staging und dem separaten Routing-Change. Die Reihenfolge ist zwingend.
 
 1. Zustand sichern wie auf Staging, zusätzlich die Root-`.htaccess`.
-2. Routing-Change: In `generate-production-routing.py` vor der allgemeinen `wp-content`-Regel `RewriteRule ^(wp-content/uploads/.+\.(?:jpe?g|png))$ /_bioco_wp/$1 [NC,L]` ergänzen, prüfen und ausrollen. Für sich allein ändert das die Auslieferung nicht.
+2. Routing-Change: In `generate-production-routing.py` vor der allgemeinen `wp-content`-Regel `RewriteRule ^(wp-content/uploads/.+\.(?:jpe?g|png|gif))$ /_bioco_wp/$1 [NC,L]` ergänzen, prüfen und ausrollen. Für sich allein ändert das die Auslieferung nicht. Die Regel deckt alle Quellformate des Plugins ausser `.webp` ab, also auch `.gif`, falls es später aktiviert wird.
 3. `/wp-admin/options-general.php?page=webpc_admin_page&action=expert` öffnen. Der Reiter *Experten-Einstellungen* erscheint nur über diese Adresse. `htaccess_rewrite_root` auf `ABSPATH` und `htaccess_rewrite_output` auf `/` setzen, *Änderungen speichern*. Ohne diese Werte zeigen die Regeln auf Serverpfade statt auf URLs.
 4. *Erweiterte Einstellungen*: `.webp` abwählen, Lademodus «per .htaccess», *Änderungen speichern*.
 5. Prüfen wie auf Staging, mit `https://bioco.ch`. Zusätzlich muss `/_bioco_wp/wp-content/uploads/…` weiterhin 403 liefern.
@@ -70,12 +70,34 @@ Erst nach dem Nachweis auf Staging und dem separaten Routing-Change. Die Reihenf
 
 Originale bleiben bei jedem Schritt unverändert. Die WebP-Kopien liegen getrennt in `wp-content/uploads-webpc/`.
 
+## Plugin-Update
+
+6.7.0 enthält Sicherheitslücken, die 6.7.3 und 6.7.6 schliessen (CVE-2026-135006, CVE-2026-159877, CVE-2026-159878). Das Update auf 6.7.7 ist ein eigener Schritt und braucht die Freigabe der Projektleitung. Zuerst auf Staging, dann auf Produktion, nie während eines Releases: Der Release bricht ab, wenn sich eine Plugin-Version ändert.
+
+1. Datenbank und `wp-content/plugins/webp-converter-for-media` sichern, dazu `wp option get webpc_settings --format=json`.
+2. Update:
+
+   ```sh
+   wp plugin update webp-converter-for-media --version=6.7.7
+   ```
+
+   Alternativ in der Admin-Oberfläche unter *Plugins*. Dort wird die neueste Version installiert; weicht sie von 6.7.7 ab, Composer nachziehen.
+3. *Einstellungen → Converter for Media* einmal öffnen. Das Plugin schreibt dabei `webpc-passthru.php` neu. Es darf keinen Fehler anzeigen.
+4. `stat -c %a wp-content/webpc-passthru.php` muss `644` ergeben, sonst `chmod 644` ausführen.
+5. Ein Bild mit und ohne `Accept: image/webp` abrufen, ein Testbild hochladen, `og:image` der Startseite prüfen.
+
+Ab 6.7.3 wandelt das Plugin Bilder in Verzeichnissen mit einer Sperre per `.htaccess` nicht mehr um und löscht deren alte WebP-Kopien. Originale bleiben erhalten.
+
+Rollback: `wp plugin install webp-converter-for-media --version=6.7.0 --force`, danach die Schritte 3 bis 5. Einstellungen und WebP-Kopien bleiben dabei erhalten. Der Rollback bringt die Sicherheitslücken zurück und ist nur eine Übergangslösung.
+
+Der Pass-Thru-Code ist in 6.7.0 und 6.7.7 identisch, die Korrektur in `image-delivery.php` passt zu beiden.
+
 ## Bilder hochladen
 
 Fotos normal als JPEG oder PNG in die Mediathek laden. Das Plugin legt die WebP-Kopien selbst an und behält das Original. Schlägt die Umwandlung fehl, zeigt die Website das Original. Wiederholen lässt sie sich unter *Einstellungen → Converter for Media* mit *Starte die Massenoptimierung*.
 
 ## Offen
 
-- **Plugin-Update.** Ab 6.7.3 und 6.7.6 behebt der Hersteller Sicherheitslücken (CVE-2026-135006, CVE-2026-159877, CVE-2026-159878). 6.7.0 ist hier festgehalten, weil es installiert ist, nicht als Empfehlung. Das Update auf mindestens 6.7.7 zuerst auf Staging prüfen, dann Composer nachziehen.
+- Plugin-Update auf Staging und Produktion, siehe oben.
 - Budgets pro Bildverwendung, kontrollierte Verarbeitung des Bestands und Qualitätsprüfung bleiben in #233.
 - `bioco_image_delivery_use_core_responsive_sizes()` greift nur mit «Modern Image Formats» und bleibt vorerst ohne Wirkung.
