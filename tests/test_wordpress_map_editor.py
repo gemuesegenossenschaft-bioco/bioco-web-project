@@ -29,7 +29,7 @@ function get_post_type($id){return $GLOBALS['state']['records'][$id]['type']??'p
 function get_post_status($id){return $GLOBALS['state']['records'][$id]['status']??'publish';}
 // A matching password cookie: WordPress itself would let this visitor in.
 function post_password_required($id){return false;}
-function get_post_field($field,$id){$r=$GLOBALS['state']['records'][$id];return $field==='post_password'?(($r['protected']??false)?'pw':''):($r['title']??'');}
+function get_post_field($field,$id,$context='display'){$r=$GLOBALS['state']['records'][$id];return $field==='post_password'?(($r['protected']??false)?'pw':''):($r['title']??'');}
 function current_user_can($cap,$id){return false;}
 function get_queried_object_id(){return 999;}
 function get_the_title($id){return $GLOBALS['state']['records'][$id]['title'];}

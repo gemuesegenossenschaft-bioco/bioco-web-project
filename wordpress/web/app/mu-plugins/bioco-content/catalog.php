@@ -27,10 +27,11 @@ add_action('init', function () {
 function bioco_depot_private_meta($value, $id, $key, $single) {
     static $loading = false;
     $private = ['depot_description', 'depot_public_address'];
-    $key = (string) $key;
+    // WordPress returns all fields for every falsy key, including '0'.
+    $key = $key ? (string) $key : '';
     if ($loading || ($key !== '' && !in_array($key, $private, true)) || get_post_type((int) $id) !== 'bioco_depot'
         || (defined('WP_CLI') && WP_CLI) || current_user_can('edit_post', (int) $id)) return $value;
-    if ($key !== '') return $single ? [''] : [];
+    if ($key !== '') return $single ? '' : [];
     $loading = true;
     try { $all = get_post_meta((int) $id); }
     finally { $loading = false; }
@@ -42,7 +43,7 @@ add_filter('get_post_metadata', 'bioco_depot_private_meta', 20, 4);
 /** One visibility rule for map, list and Divi loop: named, visible, no password, valid coordinates. */
 function bioco_depot_is_public(int $id): bool {
     // Not post_password_required(): a visitor's cookie must not change the public list.
-    if ((string) get_post_field('post_password', $id) !== '' || trim((string) get_post_field('post_title', $id)) === '') return false;
+    if ((string) get_post_field('post_password', $id, 'raw') !== '' || trim((string) get_post_field('post_title', $id)) === '') return false;
     if (metadata_exists('post', $id, 'depot_public') && !get_post_meta($id, 'depot_public', true)) return false;
     $lat = get_post_meta($id, 'depot_lat', true);
     $lng = get_post_meta($id, 'depot_lng', true);

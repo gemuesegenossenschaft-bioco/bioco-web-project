@@ -23,15 +23,18 @@ function get_posts($args){return array_values(array_filter($GLOBALS['posts'],fn(
 function get_post_meta($id,$key='',$single=false){
     $check=($GLOBALS['filters']['get_post_metadata']??fn($v)=>$v)(null,$id,$key,$single);
     if($check!==null)return $single&&is_array($check)?$check[0]:$check;
-    if($key==='')return array_map(fn($v)=>[$v],$GLOBALS['meta'][$id]??[]);
+    if(!$key)return array_map(fn($v)=>[$v],$GLOBALS['meta'][$id]??[]);
     $has=array_key_exists($key,$GLOBALS['meta'][$id]??[]);
     return $single?($has?$GLOBALS['meta'][$id][$key]:''):($has?[$GLOBALS['meta'][$id][$key]]:[]);
 }
 function add_filter($hook,$fn,...$rest){$GLOBALS['filters'][$hook]=$fn;}
-function get_post_field($field,$id){return $GLOBALS['posts'][$id]->$field??'';}
+function get_post_field($field,$id,$context='display'){return $context==='display'&&$field==='post_password'?'':($GLOBALS['posts'][$id]->$field??'');}
 function get_post_type($id){return $GLOBALS['posts'][$id]->post_type??false;}
 function current_user_can($cap,...$args){return $GLOBALS['can_edit']??false;}
-function metadata_exists($type,$id,$key){return array_key_exists($key,$GLOBALS['meta'][$id]??[]);}
+function metadata_exists($type,$id,$key){
+    $check=($GLOBALS['filters']['get_post_metadata']??fn($v)=>$v)(null,$id,$key,true);
+    if($check!==null)return (bool)$check;
+    return array_key_exists($key,$GLOBALS['meta'][$id]??[]);}
 function update_post_meta($id,$key,$value){$GLOBALS['meta'][$id][$key]=$value;return true;}
 function wp_insert_post($data,$error=false){$id=count($GLOBALS['posts'])+1;$GLOBALS['posts'][$id]=(object)($data+['ID'=>$id]);$GLOBALS['writes']++;foreach($data['meta_input']??[] as $key=>$value)update_post_meta($id,$key,$value);return $id;}
 function is_wp_error($v){return false;}
@@ -165,6 +168,15 @@ echo json_encode(bioco_catalog_rows('depots'));
     assert out[0]['website'] == out[0]['website_label'] == ''
 
 
+def test_stored_password_hides_a_depot_even_when_its_display_value_is_blank():
+    out = catalog(r"""
+wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'=>'Depot','post_password'=>'pw',
+    'meta_input'=>['depot_lat'=>'47.1','depot_lng'=>'8.2']]);
+echo json_encode(bioco_catalog_rows('depots'));
+""")
+    assert out == []
+
+
 def test_private_depot_fields_are_unreadable_by_any_generic_binding_without_edit_rights():
     """Divi custom-field bindings and ACF shortcodes read meta directly, past the BIOCO bindings."""
     out = catalog(r'''
@@ -172,14 +184,16 @@ $private=['depot_lat'=>'47.1','depot_lng'=>'8.2','depot_description'=>'SECRET NO
 wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'=>'Depot','meta_input'=>$private]);
 wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'Page','meta_input'=>['depot_description'=>'UNRELATED']]);
 $read=fn($id)=>[get_post_meta($id,'depot_description',true),get_post_meta($id,'depot_description'),
-    get_post_meta($id,'depot_public_address',true),get_post_meta($id),get_post_meta($id,'',true)];
+    get_post_meta($id,'depot_public_address',true),get_post_meta($id),get_post_meta($id,'',true),
+    get_post_meta($id,'0'),get_post_meta($id,'0',true),metadata_exists('post',$id,'depot_description')];
 $public=$read(1);$lat=get_post_meta(1,'depot_lat',true);$page=get_post_meta(2,'depot_description',true);
 $can_edit=true;$editor=$read(1);
 echo json_encode(compact('public','lat','page','editor','meta'));
 ''')
     assert 'SECRET' not in json.dumps(out['public'])
     assert out['public'][:3] == ['', [], ''] and out['public'][3] == {'depot_lat': ['47.1'], 'depot_lng': ['8.2']}
-    assert out['public'][4] == out['public'][3]
+    assert out['public'][4:7] == [out['public'][3]] * 3 and out['public'][7] is False
+    assert out['editor'][7] is True
     assert out['lat'] == '47.1' and out['page'] == 'UNRELATED'
     assert out['editor'][:3] == ['SECRET NOTE', ['SECRET NOTE'], 'SECRET ADDRESS']
     assert out['editor'][3]['depot_description'] == ['SECRET NOTE']
