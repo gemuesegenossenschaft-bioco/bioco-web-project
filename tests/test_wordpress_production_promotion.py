@@ -53,14 +53,15 @@ def fixture(tmp_path):
     script = repo / 'wordpress/scripts/release-wordpress-production.py'
     script.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCRIPT, script)
-    shutil.copy2(ROOT / 'wordpress/scripts/wordpress_release.py', script.parent / 'wordpress_release.py')
-    shutil.copy2(ROOT / 'wordpress/scripts/wordpress_containment.py', script.parent / 'wordpress_containment.py')
-    shutil.copy2(ROOT / 'wordpress/scripts/editorial-fingerprint.php', script.parent / 'editorial-fingerprint.php')
+    for library in [*(ROOT / 'wordpress/scripts').glob('wordpress_*.py'),
+                    ROOT / 'wordpress/scripts/editorial-fingerprint.php']:
+        shutil.copy2(library, script.parent / library.name)
     for name in ['release-wordpress-preflight.sh', 'deploy-wp-code.sh', 'flush-wordpress-web-opcache.sh']:
         path = script.parent / name
         path.write_text('#!/bin/sh\n'
             'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
-            + ('echo "rollback=${BIOCO_RELEASE_ROLLBACK:-0}" >> "$BIOCO_TEST_EVENTS"\n'
+            + ('if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
+               'echo "rollback=${BIOCO_RELEASE_ROLLBACK:-0}" >> "$BIOCO_TEST_EVENTS"\n'
                'if [ "${BIOCO_RELEASE_ROLLBACK:-0}" = 1 ]; then cp "$BIOCO_TEST_BASELINE" "$BIOCO_TEST_PROD_MANIFEST"; else cp "$BIOCO_TEST_CANDIDATE" "$BIOCO_TEST_PROD_MANIFEST"; fi\n' if name == 'deploy-wp-code.sh' else ''))
         path.chmod(0o755)
     smoke = repo / 'tests/wordpress-staging-render-gate.sh'
@@ -96,29 +97,41 @@ def fixture(tmp_path):
     review.chmod(0o600)
     ssh = tmp_path / 'ssh'
     ssh.write_text('''#!/usr/bin/env python3
-import json,os,sys,shlex
+import json,os,select,subprocess,sys,shlex
 from pathlib import Path
 args=sys.argv[1:]; target=next(arg for arg in args if '@' in arg); cmd=args[-1]
 events=Path(os.environ['BIOCO_TEST_EVENTS'])
-with events.open('a') as file:file.write(('stage:' if 'stage.test' in target else 'prod:')+cmd+'\\n')
+leased=os.getenv('BIOCO_TEST_UNDER_LEASE')=='1'
+with events.open('a') as file:file.write(('stage:' if 'stage.test' in target else 'lease:' if leased else 'prod:')+cmd+'\\n')
 if 'flock -n' in cmd:
  print('READY',flush=True)
- sys.stdin.read()
- sys.exit(0)
+ while True:
+  if Path(str(events)+'.sync-started').exists():sys.exit(1)
+  if not select.select([sys.stdin],[],[],0.05)[0]:continue
+  line=sys.stdin.readline()
+  if not line:sys.exit(0)
+  # Like the real holder: run the command inside the locked session.
+  done=subprocess.run([sys.executable,__file__,target,line.rstrip('\\n')],env=os.environ|{'BIOCO_TEST_UNDER_LEASE':'1'},stdin=subprocess.DEVNULL,stdout=sys.stderr)
+  print('DONE',done.returncode,flush=True)
 if 'wp option get siteurl' in cmd:
  url='https://staging.bioco.ch' if 'stage.test' in target else 'https://bioco.ch'
  if os.getenv('BIOCO_TEST_WRONG_IDENTITY')=='1' and 'prod.test' in target:url='https://staging.bioco.ch'
  print(url+'\\n'+url)
 elif 'wp option get bioco_release_marker' in cmd:
  print(Path(os.environ['BIOCO_TEST_STAGE_MARKER' if 'stage.test' in target else 'BIOCO_TEST_PROD_MARKER']).read_text())
+elif '-type l' in cmd:
+ link=os.getenv('BIOCO_TEST_SYMLINK','')
+ if link and link in target:print('themes/bioco/linked.php')
 elif 'sha256sum' in cmd:
  data=json.loads(Path(os.environ['BIOCO_TEST_STAGE_MANIFEST' if 'stage.test' in target else 'BIOCO_TEST_PROD_MANIFEST']).read_text())
  for name,sha in sorted(data.items()):print(sha+'  '+name)
 elif 'wp eval ' in cmd:print('a'*64)
 elif 'wp option update bioco_release_marker' in cmd:
+ if os.getenv('BIOCO_TEST_FAIL_MARKER')=='1':sys.exit(1)
  words=shlex.split(cmd)
  data=json.loads(words[words.index('bioco_release_marker')+1])
  Path(os.environ['BIOCO_TEST_PROD_MARKER']).write_text(json.dumps(data))
+elif 'wp db export' in cmd and os.getenv('BIOCO_TEST_FAIL_BACKUP')=='1':print('private-remote-output');print('private-remote-output',file=sys.stderr);sys.exit(1)
 elif 'wp db export' in cmd or 'wp cache flush' in cmd or 'wp bioco verify --runtime' in cmd:pass
 else:print('unexpected ssh command: '+cmd,file=sys.stderr);sys.exit(1)
 ''')
@@ -215,6 +228,108 @@ def test_conflicts_stop_before_production_lease_or_backup(tmp_path, change):
     assert result.returncode != 0
     assert json.loads(marker.read_text()) == {'commit': baseline}
     if events.exists(): assert 'flock -n' not in events.read_text() and 'wp db export' not in events.read_text()
+
+
+def prepared(tmp_path, rollback):
+    values = fixture(tmp_path)
+    script, env, candidate, baseline, review, events, marker = values
+    if rollback:
+        assert promote(script, env, candidate, baseline, review, apply=True).returncode == 0
+        events.unlink()
+    return values
+
+
+@pytest.mark.parametrize('host, rollback', [('prod.test', False), ('prod.test', True), ('stage.test', False)])
+def test_symlink_in_installed_code_stops_before_production_lease(tmp_path, host, rollback):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)
+    before = marker.read_text()
+    env['BIOCO_TEST_SYMLINK'] = host
+    result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
+    assert result.returncode == 1, result.stdout
+    assert 'Symlink in installed owned code' in result.stderr
+    assert 'flock -n' not in events.read_text() and 'deploy-wp-code.sh' not in events.read_text()
+    assert marker.read_text() == before
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_lost_lease_cancels_running_step_and_keeps_marker(tmp_path, rollback):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)
+    before = marker.read_text()
+    env['BIOCO_TEST_LOSE_LEASE'] = '1'
+    result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
+    assert result.returncode == 1, result.stdout
+    assert 'Production server lease was lost.' in result.stderr
+    text = events.read_text()
+    assert 'deploy-wp-code.sh' in text and 'sync-finished' not in text
+    assert 'wp cache flush' not in text and 'wp option update' not in text
+    assert marker.read_text() == before
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_marker_is_published_through_the_locked_session(tmp_path, rollback):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)
+    before = marker.read_text()
+    failed = promote(script, env | {'BIOCO_TEST_FAIL_MARKER': '1'}, candidate, baseline, review,
+                     apply=True, rollback=rollback)
+    assert failed.returncode == 1, failed.stdout
+    assert 'under production lease failed' in failed.stderr
+    assert marker.read_text() == before
+    # The failed attempt left code installed; restore it to repeat the same request.
+    source = 'BIOCO_TEST_CANDIDATE' if rollback else 'BIOCO_TEST_BASELINE'
+    shutil.copy2(env[source], env['BIOCO_TEST_PROD_MANIFEST'])
+    result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
+    assert result.returncode == 0, result.stderr + result.stdout
+    updates = [line for line in events.read_text().splitlines() if 'wp option update' in line]
+    assert len(updates) == 2 and all(line.startswith('lease:') for line in updates)
+    assert json.loads(marker.read_text())['commit'] == (baseline if rollback else candidate)
+
+
+def test_failed_remote_step_names_itself_without_its_output_or_target(tmp_path):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    env['BIOCO_TEST_FAIL_BACKUP'] = '1'
+    result = promote(script, env, candidate, baseline, review, apply=True)
+    assert result.returncode == 1, result.stdout
+    assert 'Remote step failed: database backup' in result.stderr
+    assert 'private-remote-output' not in result.stdout + result.stderr
+    assert 'prod.test' not in result.stdout + result.stderr
+    assert 'deploy-wp-code.sh' not in events.read_text()
+
+
+@pytest.mark.parametrize('missing', ['BIOCO_PROD_', 'BIOCO_STAGE_'])
+def test_missing_credentials_never_fall_back_to_another_target(tmp_path, missing):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    for key in ('HOST', 'USER', 'CONTENT'):
+        env['BIOCO_WP_' + key] = env.pop(missing + key)
+    result = promote(script, env, candidate, baseline, review, apply=True)
+    assert result.returncode == 1, result.stdout
+    assert missing + '*' in result.stderr
+    assert not events.exists()
+
+
+@pytest.mark.parametrize('flag', ['--skip-worktree', '--assume-unchanged'])
+def test_checkout_change_hidden_from_git_status_is_never_deployed(tmp_path, flag):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    repo = script.parents[2]
+    owned = 'wordpress/web/app/mu-plugins/bioco-core/owned.txt'
+    command(['git', 'update-index', flag, owned], repo)
+    (repo / owned).write_text('hidden change\n')
+    assert command(['git', 'status', '--porcelain'], repo) == ''
+    result = promote(script, env, candidate, baseline, review, apply=True)
+    assert result.returncode == 1, result.stdout
+    assert 'Checkout differs from the requested commit.' in result.stderr
+    assert not events.exists()
+
+
+@pytest.mark.parametrize('stored', ['null', '{"note": "no commit"}'])
+def test_bootstrap_rollback_accepts_a_marker_without_commit(tmp_path, stored):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    marker.write_text(stored)
+    review.write_text(json.dumps(json.loads(review.read_text()) | {'bootstrap_baseline': True}))
+    refused = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
+    assert refused.returncode == 1 and marker.read_text() == stored
+    result = promote(script, env, candidate, baseline, review, apply=True, rollback=True, bootstrap=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert json.loads(marker.read_text())['commit'] == baseline
 
 
 def test_workflow_has_fixed_profile_separate_secrets_and_no_caller_url():

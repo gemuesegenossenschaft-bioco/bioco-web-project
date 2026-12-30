@@ -25,7 +25,7 @@ def fixture(tmp_path):
     for plugin in ('bioco-core', 'bioco-content', 'bioco-forms', 'bioco-import'):
         (repo / 'wordpress/web/app/mu-plugins' / plugin / (plugin + '.php')).write_text('<?php /* plugin */\n')
     for name in ('release-wordpress-staging.sh', 'release-wordpress-staging.py',
-                 'stage-wordpress-code.sh', 'wordpress_staging_lease.py',
+                 'stage-wordpress-code.sh', 'wordpress_staging_lease.py', 'wordpress_installation.py',
                  'deploy-wp-code.sh', 'editorial-fingerprint.php'):
         source = ROOT / 'wordpress/scripts' / name
         if source.exists():

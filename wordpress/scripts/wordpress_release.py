@@ -63,3 +63,28 @@ def owned_files(commit, repository=ROOT):
 def file_manifest(files):
     return {name: {'sha256': sha256(item['data']), 'mode': item['mode']}
             for name, item in files.items()}
+
+
+def directory_files(root):
+    """Read the owned files of a checkout or extraction in the shape of owned_files()."""
+    files = {}
+    for source in OWNED:
+        path = Path(root) / source
+        for item in [path, *path.rglob('*')]:
+            if item.is_symlink():
+                raise ValueError('Symlink in owned source: ' + source)
+            if item.is_file():
+                files[item.relative_to(root).as_posix()] = {
+                    'mode': item.stat().st_mode & 0o777, 'data': item.read_bytes()}
+    return dict(sorted(files.items()))
+
+
+def installed_paths(files):
+    """Map a file_manifest() to {path below wp-content: SHA-256}."""
+    result = {}
+    for path, entry in files.items():
+        for source, target in OWNED.items():
+            if path == source or path.startswith(source + '/'):
+                result[target + path[len(source):]] = entry['sha256']
+                break
+    return dict(sorted(result.items()))
