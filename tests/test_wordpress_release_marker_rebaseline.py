@@ -272,6 +272,27 @@ def test_replace_refs_cannot_fake_the_old_tree(tmp_path):
     case.refuses('Shipped files differ', old_repository=False)
 
 
+@pytest.mark.parametrize('variable,path', [('GIT_DIR', '.git'), ('GIT_OBJECT_DIRECTORY', '.git/objects')])
+def test_git_environment_cannot_redirect_the_compared_repositories(tmp_path, variable, path):
+    case = Case(tmp_path)
+    case.env[variable] = str(case.repo / path)
+    accepted = case.run()
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    altered = case.altered_commit(case.old_repository, CHANGED, b'<?php /* differs before the rewrite */')
+    case.write_map({altered: case.new_previous, case.old_commit: case.new_commit})
+    case.write_marker(case.marker | {'previous': altered})
+    case.refuses('Shipped files differ')
+
+    # An equal commit that exists only in the other repository is not local.
+    git(case.old_repository, 'fetch', '-q', str(case.repo), 'HEAD')
+    content = subprocess.check_output(['git', 'show', case.new_previous + ':' + CHANGED], cwd=case.repo)
+    foreign = case.altered_commit(case.old_repository, CHANGED, content)
+    case.write_map({case.old_previous: foreign, case.old_commit: case.new_commit})
+    case.write_marker(case.marker)
+    case.env[variable] = str(case.old_repository / path)
+    case.refuses('New commit does not exist locally')
+
+
 def purge(case, *, path=None, content=b'synthetic-0', listed=b'synthetic-0', mode='100644'):
     """Give the old previous commit one document that the rewrite removed."""
     module = case.repo / 'wordpress/scripts/wordpress_containment.py'

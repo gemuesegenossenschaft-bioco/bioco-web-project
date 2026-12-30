@@ -305,6 +305,10 @@ def main():
     site = SITES[args.site]
     if os.environ.get('BIOCO_RELEASE_URL', site).rstrip('/') != site:
         raise ValueError('BIOCO_RELEASE_URL does not match the selected site ' + site)
+    # GIT_DIR, GIT_OBJECT_DIRECTORY, GIT_CONFIG_* and others would redirect every
+    # git call away from the repository it names. This command needs none of them.
+    for name in [name for name in os.environ if name.startswith('GIT_')]:
+        del os.environ[name]
     # git-filter-repo can leave refs/replace/<old>, which would present the new
     # commit under the old ID and make every tree comparison pass.
     os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
