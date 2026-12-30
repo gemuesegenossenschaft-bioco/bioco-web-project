@@ -39,9 +39,11 @@ def installed_paths(files):
     return dict(sorted(result.items()))
 
 
-class Staging:
-    def __init__(self, args):
-        self.args = args
+class Installation:
+    """One WordPress installation behind SSH, bound to a fixed public identity."""
+
+    def __init__(self, site):
+        self.site = site
         host, user = (os.environ.get('BIOCO_WP_' + key, '') for key in ('HOST', 'USER'))
         self.content = os.environ.get('BIOCO_WP_CONTENT', '')
         port = os.environ.get('BIOCO_WP_SSH_PORT', '22')
@@ -53,14 +55,8 @@ class Staging:
         self.root = self.content.removesuffix('/wp-content')
         self.ssh = [os.environ.get('BIOCO_RELEASE_SSH_BIN', 'ssh'), '-p', port,
                     '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', user + '@' + host]
-        resolve = os.environ.get('BIOCO_RELEASE_RESOLVE', '')
-        self.env = os.environ | {'BIOCO_RELEASE_REPO_ROOT': str(ROOT), 'BIOCO_RELEASE_URL': SITE,
-                                 'BIOCO_RELEASE_RENDER_URL': SITE, 'BIOCO_STAGING_URL': SITE,
-                                 'BIOCO_RELEASE_RENDER_RESOLVE': resolve, 'BIOCO_STAGING_RESOLVE': resolve}
+        self.env = dict(os.environ)
         self.lease = None
-        self.receipt_path = None
-        self.evidence = {'commit': args.commit, 'previous': args.expected_baseline,
-                         'site': SITE, 'status': 'failed', 'mode': 'apply' if args.apply else 'dry-run'}
 
     def remote(self, command, *, input_text=None):
         return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
@@ -71,21 +67,17 @@ class Staging:
 
     def identity(self):
         values = self.wp('option get siteurl; wp option get home').splitlines()
-        if len(values) != 2 or any(value.rstrip('/') != SITE for value in values):
-            raise ValueError('Remote WordPress does not match the fixed staging identity.')
+        if len(values) != 2 or any(value.rstrip('/') != self.site for value in values):
+            raise ValueError('Remote WordPress does not match the fixed site identity ' + self.site + '.')
 
-    def integration_tip(self):
-        tip = run_guarded(['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/wordpress'],
-                          env=self.env, cwd=ROOT, lease=self.lease).strip()
-        if tip != self.args.commit + '\trefs/heads/wordpress':
-            raise ValueError('Candidate is not the current remote integration tip; fetch and coordinate again.')
-        self.evidence.setdefault('gates', {})['integration-tip'] = 'passed'
+    def raw_marker(self):
+        return self.wp('option get bioco_release_marker --format=json')
 
     def marker(self):
-        value = json.loads(self.wp('option get bioco_release_marker --format=json'))
+        value = json.loads(self.raw_marker())
         if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
                 or not SHA.fullmatch(value['commit'])):
-            raise ValueError('Staging requires a valid accepted release marker.')
+            raise ValueError('A valid accepted release marker is required.')
         return value
 
     def manifest(self):
@@ -100,6 +92,26 @@ class Staging:
                 raise ValueError('Invalid installed code manifest.')
             found[match[2]] = match[1]
         return dict(sorted(found.items()))
+
+
+class Staging(Installation):
+    def __init__(self, args):
+        super().__init__(SITE)
+        self.args = args
+        resolve = os.environ.get('BIOCO_RELEASE_RESOLVE', '')
+        self.env = os.environ | {'BIOCO_RELEASE_REPO_ROOT': str(ROOT), 'BIOCO_RELEASE_URL': SITE,
+                                 'BIOCO_RELEASE_RENDER_URL': SITE, 'BIOCO_STAGING_URL': SITE,
+                                 'BIOCO_RELEASE_RENDER_RESOLVE': resolve, 'BIOCO_STAGING_RESOLVE': resolve}
+        self.receipt_path = None
+        self.evidence = {'commit': args.commit, 'previous': args.expected_baseline,
+                         'site': SITE, 'status': 'failed', 'mode': 'apply' if args.apply else 'dry-run'}
+
+    def integration_tip(self):
+        tip = run_guarded(['git', 'ls-remote', '--exit-code', 'origin', 'refs/heads/wordpress'],
+                          env=self.env, cwd=ROOT, lease=self.lease).strip()
+        if tip != self.args.commit + '\trefs/heads/wordpress':
+            raise ValueError('Candidate is not the current remote integration tip; fetch and coordinate again.')
+        self.evidence.setdefault('gates', {})['integration-tip'] = 'passed'
 
     def compatibility(self):
         plugins = json.loads(self.wp('plugin list --format=json'))
