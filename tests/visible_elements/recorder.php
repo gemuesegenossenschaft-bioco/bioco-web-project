@@ -28,6 +28,7 @@ namespace ET\Builder\VisualBuilder\Assets {
 
 namespace {
     error_reporting(0);
+    require __DIR__ . '/fingerprint.php';
 
     /** The request is over: redirect or wp_die(). */
     final class Request_Ended extends Exception {}
@@ -41,10 +42,56 @@ namespace {
         private static array $elements = [];
         private static array $callbacks = [];
 
-        // A callback inspects these. Other parameters get a value by type.
+        private const TEXT = 'Sichtprobe';
+        private const HTML = '<p>Sichtprobe</p>';
+        // Filters whose first argument reaches the visitor. A callback that is
+        // not visible hands it back unchanged. The rest is what WordPress passes.
+        private const DISPLAY = [
+            'the_title' => [[self::TEXT, 1]],
+            'single_post_title' => [[self::TEXT, 'post']],
+            'get_the_archive_title' => [[self::TEXT, self::TEXT, '']],
+            'get_the_archive_description' => [[self::HTML]],
+            'document_title' => [[self::TEXT]],
+            'document_title_parts' => [[['title' => self::TEXT, 'site' => self::TEXT]]],
+            'widget_title' => [[self::TEXT, ['title' => self::TEXT], 'text']],
+            'nav_menu_item_title' => [[self::TEXT, 'item', 'menu', 0]],
+            'the_author' => [[self::TEXT]],
+            'get_the_date' => [[self::TEXT, 'd.m.Y', 'post']],
+            'get_the_time' => [[self::TEXT, 'H:i', 'post']],
+            'bloginfo' => [[self::TEXT, 'name'], [self::TEXT, 'description']],
+            'gettext' => [[self::TEXT, self::TEXT, 'bioco']],
+            'comment_text' => [[self::HTML, null, []]],
+            'the_content' => [[self::HTML]],
+            'the_excerpt' => [[self::HTML]],
+            'get_the_excerpt' => [[self::TEXT, 'post']],
+            'the_content_more_link' => [[self::HTML, self::TEXT]],
+            'the_password_form' => [[self::HTML, 'post']],
+            'widget_text' => [[self::HTML, ['text' => self::HTML], null]],
+            'widget_text_content' => [[self::HTML, ['text' => self::HTML], null]],
+            'widget_block_content' => [[self::HTML, ['content' => self::HTML], null]],
+            'wp_nav_menu_items' => [[self::HTML, 'menu']],
+            'wp_nav_menu' => [[self::HTML, 'menu']],
+            'wp_nav_menu_objects' => [[['item'], 'menu']],
+            'walker_nav_menu_start_el' => [[self::HTML, 'item', 0, 'menu']],
+            'wp_page_menu' => [[self::HTML, [], []]],
+            'the_posts' => [[['post'], null]],
+            'post_thumbnail_html' => [[self::HTML, 1, 1, 'full', []]],
+            'wp_get_attachment_image' => [[self::HTML, 1, 'full', false, []]],
+            'get_custom_logo' => [[self::HTML, 1]],
+            'get_search_form' => [[self::HTML, []]],
+            'the_category' => [[self::HTML, '', '']],
+            'the_tags' => [[self::HTML, '', '', '', 1]],
+            'do_shortcode_tag' => [[self::HTML, 'gallery', [], []]],
+            'embed_oembed_html' => [[self::HTML, 'https://example.test/', [], 1]],
+            'render_block' => [
+                [self::HTML, ['blockName' => 'divi/text', 'attrs' => []], 'block'],
+                [self::HTML, ['blockName' => 'core/paragraph', 'attrs' => []], 'block'],
+                [self::HTML, ['blockName' => 'divi/section', 'attrs' => ['module' => ['advanced' => ['htmlAttributes' =>
+                    ['desktop' => ['value' => ['class' => 'bioco-doi-state-success']]]]]]], 'block'],
+            ],
+        ];
+        // Other hooks whose callbacks inspect their input. The rest get values by type.
         private const ARGUMENTS = [
-            'the_content' => [['<p>Text</p>']],
-            'render_block' => [['<p>Text</p>', ['blockName' => 'divi/text', 'attrs' => []]]],
             'body_class' => [[['page', 'et_fixed_nav']]],
             'et_theme_builder_template_layouts' => [[['et_template' => 1, 'et_body_layout' => ['id' => 1, 'enabled' => true, 'override' => true]]]],
             'rank_math/frontend/robots' => [[['index' => 'index']]],
@@ -57,24 +104,24 @@ namespace {
             'widgets_init', 'wp_loaded', 'rest_api_init', 'admin_menu', 'admin_init', 'wp', 'template_redirect',
             'wp_enqueue_scripts', 'wp_head', 'wp_body_open', 'wp_footer'];
 
-        public static function add(string $kind, string $name, string $source, $callback = null, ?string $hook = null, int $priority = 10): void {
-            [$file, $line, $function] = self::caller();
+        public static function add(string $kind, string $name, string $source, $callback = null, ?string $hook = null, int $priority = 10, int $accepted = 1): void {
+            [$file, $line, $function] = $kind === 'template' ? [$source, 1, 'template'] : self::caller();
             $element = ['id' => $kind . ':' . $name, 'kind' => $kind, 'source' => self::relative($source),
                 'line' => $source === $file ? $line : 1, 'site' => [self::relative($file), $line, $function],
-                'printed' => false, 'completed' => false];
+                'visible' => false, 'completed' => []];
             if ($callback instanceof Closure && $kind === 'hook') {
                 $closure = new ReflectionFunction($callback);
                 static $files = [];
                 $files[$closure->getFileName()] ??= file($closure->getFileName());
                 $lines = array_slice($files[$closure->getFileName()], $closure->getStartLine() - 1,
                     $closure->getEndLine() - $closure->getStartLine() + 1);
-                $element['fingerprint'] = substr(hash('sha256', preg_replace('/\s+/', '', implode('', $lines))), 0, 12);
+                $element['fingerprint'] = code_fingerprint(implode('', $lines));
             }
             // Running a callback again must not look like a second registration.
             $key = json_encode([$element['id'], $element['source'], $element['site'], $element['fingerprint'] ?? '']);
             if (isset(self::$elements[$key])) return;
             self::$elements[$key] = $element;
-            if ($callback) self::$callbacks[$key] = [$callback, $kind, $hook, $priority];
+            if ($callback) self::$callbacks[$key] = [$callback, $kind, $hook, $priority, $accepted];
         }
 
         public static function from_metadata(string $kind, string $path, $callback = null): void {
@@ -82,13 +129,13 @@ namespace {
             self::add($kind, $metadata['name'], $path, $callback);
         }
 
-        public static function hook(string $hook, $callback, int $priority): void {
+        public static function hook(string $hook, $callback, int $priority, int $accepted): void {
             $file = self::caller()[0];
             if (is_string($callback)) $name = $callback;
             elseif (is_array($callback)) $name = (is_object($callback[0]) ? get_class($callback[0]) : $callback[0]) . '::' . $callback[1];
             elseif ($callback instanceof Closure) $name = 'closure(' . self::relative($file) . ')';
             else $name = get_class($callback);
-            self::add('hook', $hook . ':' . $name, $file, $callback, $hook, $priority);
+            self::add('hook', $hook . ':' . $name, $file, $callback, $hook, $priority, $accepted);
         }
 
         public static function templates(): void {
@@ -112,15 +159,28 @@ namespace {
         }
 
         private static function run(string $key): void {
-            [$callback, $kind, $hook] = self::$callbacks[$key];
+            [$callback, $kind, $hook, , $accepted] = self::$callbacks[$key];
             unset(self::$callbacks[$key]);
             self::$running = self::$elements[$key]['id'];
             if (is_string($callback) && !function_exists($callback)) stand_in($callback);
-            foreach (self::ARGUMENTS[$hook] ?? [self::arguments($callback, $kind)] as $arguments) {
-                [$completed, $markup] = self::call($callback, $arguments);
-                self::$elements[$key]['completed'] = self::$elements[$key]['completed'] || $completed;
-                self::$elements[$key]['printed'] = self::$elements[$key]['printed'] || $markup;
+            $display = self::DISPLAY[str_starts_with((string) $hook, 'render_block_') && $hook !== 'render_block_data' ? 'render_block' : $hook] ?? null;
+            $sets = $display ?? self::ARGUMENTS[$hook] ?? null;
+            foreach ($sets ? array_map(static fn($set) => array_slice($set, 0, $accepted), $sets) : [self::arguments($callback, $kind)] as $number => $arguments) {
+                [$completed, $visible] = self::call($callback, array_map([self::class, 'realistic'], $arguments), $display !== null);
+                self::$elements[$key]['completed'][$number] = $completed;
+                self::$elements[$key]['visible'] = self::$elements[$key]['visible'] || $visible;
             }
+        }
+
+        /** Objects that a constant cannot hold. */
+        private static function realistic($argument) {
+            return match (is_array($argument) ? $argument[0] ?? null : $argument) {
+                'post' => is_array($argument) ? [example_post()] : example_post(),
+                'item' => is_array($argument) ? [example_menu_item()] : example_menu_item(),
+                'menu' => (object) ['theme_location' => 'primary', 'menu' => 1, 'menu_class' => 'menu', 'depth' => 0],
+                'block' => new WP_Block(),
+                default => $argument,
+            };
         }
 
         private static function arguments($callback, string $kind): array {
@@ -135,8 +195,13 @@ namespace {
             }, $function->getParameters());
         }
 
-        /** Returns whether the callback finished and whether it printed or returned new markup. */
-        private static function call($callback, array $arguments): array {
+        /**
+         * Returns whether the callback finished and whether a visitor could see
+         * a result: any output, a string that is not the input, or, on a
+         * display filter, any other change to the input.
+         */
+        private static function call($callback, array $arguments, bool $display): array {
+            $before = json_encode($arguments[0] ?? null);
             for (;;) {
                 $level = ob_get_level();
                 ob_start();
@@ -158,9 +223,11 @@ namespace {
                     stand_in($missing);
                     continue;
                 }
-                $markup = $output . (is_string($result) ? $result : '');
-                foreach ($arguments as $argument) if (is_string($argument) && $argument !== '') $markup = str_replace($argument, '', $markup);
-                return [$completed, (bool) preg_match('~</?[a-z]~i', $markup)];
+                $input = $arguments[0] ?? null;
+                $visible = trim($output) !== '';
+                if ($completed && $display) $visible = $visible || json_encode(is_string($result) ? trim($result) : $result) !== $before;
+                else $visible = $visible || (is_string($result) && trim($result) !== '' && $result !== $input);
+                return [$completed, $visible];
             }
         }
 
@@ -197,13 +264,14 @@ namespace {
     function stand_in(string $name): void {
         $body = 'return "";';
         if (preg_match('/^(esc_|sanitize_|wp_kses|wp_strip|wp_slash$|wp_unslash$|maybe_|absint$|trailingslashit$)/', $name)) $body = 'return $args[0] ?? "";';
+        elseif (preg_match('/^(is|has|in|did|doing)_/', $name)) $body = 'return state("active") ? true : "";';
         elseif (preg_match('/^(get_posts|get_terms|parse_blocks|wp_parse_args|shortcode_atts)$/', $name)) $body = 'return [];';
         eval('function ' . $name . '(...$args) { ' . $body . ' }');
     }
 
     // Registration calls: observed.
-    function add_filter($hook, $callback, $priority = 10, $args = 1) { Visible_Element_Recorder::hook($hook, $callback, $priority); return true; }
-    function add_action($hook, $callback, $priority = 10, $args = 1) { Visible_Element_Recorder::hook($hook, $callback, $priority); return true; }
+    function add_filter($hook, $callback, $priority = 10, $args = 1) { Visible_Element_Recorder::hook($hook, $callback, $priority, $args); return true; }
+    function add_action($hook, $callback, $priority = 10, $args = 1) { Visible_Element_Recorder::hook($hook, $callback, $priority, $args); return true; }
     function add_shortcode($tag, $callback) { Visible_Element_Recorder::add('shortcode', $tag, called_from(), $callback); }
     function register_block_type($type, $args = []) {
         if (is_dir($type)) $type .= '/block.json';
@@ -240,9 +308,16 @@ namespace {
     function get_post_status($post = null) { return 'publish'; }
     function get_queried_object_id() { return state('singular') ? 1 : 0; }
     function get_the_ID() { return get_queried_object_id(); }
-    function get_post($post = null) {
-        return state('singular') ? (object) ['ID' => 1, 'post_type' => state('type'), 'post_status' => 'publish',
-            'post_name' => 'text', 'post_title' => 'Text', 'post_content' => '<p>Text</p>'] : null;
+    function get_post($post = null) { return state('singular') ? example_post() : null; }
+    function in_the_loop() { return (bool) state('singular'); }
+    function is_main_query() { return true; }
+    function example_post(): object {
+        return (object) ['ID' => 1, 'post_type' => state('type') ?? 'page', 'post_status' => 'publish', 'post_parent' => 0,
+            'post_name' => 'text', 'post_title' => 'Text', 'post_excerpt' => 'Text', 'post_content' => '<p>Text</p>'];
+    }
+    function example_menu_item(): object {
+        return (object) ['ID' => 2, 'title' => 'Text', 'url' => 'https://example.test/', 'object' => 'page', 'object_id' => 1,
+            'type' => 'post_type', 'menu_item_parent' => 0, 'classes' => [], 'current' => false];
     }
 
     final class WP_Block {
@@ -262,6 +337,7 @@ namespace {
     final class WP_Error { public function __construct(...$args) {} }
 
     // Values owned code relies on.
+    function wp_verify_nonce(...$args) { return false; }
     function __($text, $domain = 'default') { return $text; }
     function __return_true() { return true; }
     function __return_false() { return false; }
@@ -274,7 +350,7 @@ namespace {
     function get_template_directory_uri() { return 'https://example.test/themes/Divi'; }
     function get_stylesheet_directory() { return Visible_Element_Recorder::$app . '/themes/bioco-divi'; }
     function get_stylesheet_directory_uri() { return 'https://example.test/themes/bioco-divi'; }
-    function get_option($name, $default = false) { return $default; }
+    function get_option($name, $default = false) { return $default ?: (state('active') ? '1' : $default); }
     function get_transient($name) { return false; }
     function wp_json_encode($value, $flags = 0) { return json_encode($value, $flags); }
     function wp_get_environment_type() { return 'local'; }
