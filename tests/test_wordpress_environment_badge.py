@@ -135,6 +135,21 @@ def test_missing_badge_file_is_reported_and_leaves_the_environment_module_workin
 def test_complete_deploy_reports_nothing_and_registers_the_badge_once(tmp_path):
     result = load_plugins(tmp_path, [])
     assert (result["notices"], result["badge"]) == ("", 1)
+    assert result["assets"] == BADGE_ASSETS
+
+
+def test_badge_does_not_need_the_main_file_of_bioco_core(tmp_path):
+    """The loader loads the badge before bioco-core.php. Login and wp-admin run without it."""
+    result = load_plugins(tmp_path, ["bioco-core/bioco-core.php"])
+    assert "bioco-core/bioco-core.php" in result["notices"] and result["badge"] == 1
+    assert result["assets"] == BADGE_ASSETS and "LIVE" in result["login"]
+
+
+CORE_URL = "https://bioco.ch/mu-plugins/bioco-core/assets/"
+BADGE_ASSETS = {
+    "login_enqueue_scripts": [[CORE_URL + "bioco-environment.css", True]],
+    "admin_enqueue_scripts": [[CORE_URL + "bioco-environment.css", True], [CORE_URL + "bioco-environment.js", True]],
+}
 
 
 def load_plugins(tmp_path, missing):
@@ -155,13 +170,26 @@ def load_plugins(tmp_path, missing):
     function esc_html($text) { return htmlspecialchars($text, ENT_QUOTES); }
     function wp_get_environment_type() { return $GLOBALS['type']; }
     function home_url($path = '') { return 'https://bioco.ch' . $path; }
-    function wp_enqueue_script($handle) { $GLOBALS['scripts'][] = $handle; }
+    function wp_enqueue_script($handle, $url = '', $dependencies = [], $version = '') { $GLOBALS['scripts'][] = $handle; $GLOBALS['urls'][] = [$url, ctype_digit($version)]; }
+    function wp_enqueue_style(...$args) { wp_enqueue_script(...$args); }
+    function wp_add_inline_script() {} function wp_json_encode(...$args) { return json_encode(...$args); }
+    function is_user_logged_in() { return true; } function is_admin() { return true; } function get_current_screen() { return null; }
+    function esc_attr($text) { return esc_html($text); } function esc_url($url) { return $url; }
+    function plugin_dir_url($file) { return 'https://bioco.ch' . substr(dirname($file), strlen(dirname($GLOBALS['scenario']['loader'], 2))) . '/'; }
     $type = 'staging';
     require $scenario['loader'];
     ob_start(); foreach ($hooks['admin_notices'] as $callback) $callback(); $notices = ob_get_clean();
     $turnstile = bioco_forms_turnstile_config();
     $type = 'production'; if (function_exists('bioco_core_enqueue_matomo')) bioco_core_enqueue_matomo();
-    echo json_encode(compact('notices', 'turnstile', 'scripts') + ['badge' => count($hooks['admin_bar_menu'] ?? [])]);
+    $matomo = $scripts; $assets = [];
+    $run = function ($hook) {
+        $GLOBALS['urls'] = []; ob_start();
+        foreach ($GLOBALS['hooks'][$hook] ?? [] as $callback) if (is_string($callback) && str_starts_with($callback, 'bioco_environment')) $callback();
+        return ob_get_clean();
+    };
+    foreach (['login_enqueue_scripts', 'admin_enqueue_scripts'] as $hook) { $run($hook); $assets[$hook] = $urls; }
+    $login = $run('login_header'); $scripts = $matomo;
+    echo json_encode(compact('notices', 'turnstile', 'scripts', 'assets', 'login') + ['badge' => count($hooks['admin_bar_menu'] ?? [])]);
     ''', dict(loader=str(installed / "bioco-mu-loader.php")))
 
 
@@ -207,7 +235,6 @@ function wp_enqueue_style($handle) { $GLOBALS['styles'][] = $handle; }
 function wp_enqueue_script($handle) { $GLOBALS['scripts'][] = $handle; }
 function wp_add_inline_script($handle, $code, $position) { $GLOBALS['inline'][] = $code; }
 final class WP_Admin_Bar { public array $nodes = []; public function add_node($node) { $this->nodes[] = $node; } }
-define('BIOCO_CORE_DIR', 'wordpress/web/app/mu-plugins/bioco-core');
 require 'wordpress/web/app/mu-plugins/bioco-core/includes/environment.php';
 require 'wordpress/web/app/mu-plugins/bioco-core/includes/environment-badge.php';
 if ($scenario['click']) {
@@ -461,6 +488,26 @@ def test_badge_follows_the_admin_bar_when_an_editor_hides_and_shows_it(browser, 
     page.evaluate("document.getElementById('wpadminbar').style.cssText = ''")
     page.locator(".bioco-environment--floating").wait_for(state="hidden")
     assert badges(page) == ["wp-admin-bar-bioco-environment"]
+    page.close()
+
+
+@pytest.mark.parametrize("place,floating", [
+    ("position:fixed;top:100vh", True), ("position:fixed;left:100vw;top:0", True), ("position:fixed;right:100vw;top:0", True),
+    # Partly visible, with the middle of the badge outside: still the bar.
+    ("position:fixed;top:0;left:-150px", False), ("position:fixed;top:calc(100vh - 8px);left:0", False),
+    # Phones: the bar scrolls away with the page.
+    ("position:absolute;top:-60px", False),
+], ids=["below", "right", "left", "partly-left", "partly-below", "scrolled-away"])
+def test_only_a_bar_outside_the_viewport_is_replaced(browser, place, floating):
+    page = open_page(browser, "/wp-admin/", {"/wp-admin/": f"<!--bar--><style>#wpadminbar{{{place};width:250px;height:40px}}"
+                     "#wpadminbar *{margin:0;padding:0;width:100%;height:100%}</style>" + BAR})
+    assert page.locator(".bioco-environment--floating").is_visible() is floating
+    page.close()
+
+
+def test_dialog_over_the_admin_bar_does_not_add_a_second_badge(browser):
+    page = open_page(browser, "/wp-admin/", {"/wp-admin/": BAR + '<div style="position:fixed;inset:0;z-index:9;background:#0008"></div>'})
+    assert not page.locator(".bioco-environment--floating").is_visible()
     page.close()
 
 

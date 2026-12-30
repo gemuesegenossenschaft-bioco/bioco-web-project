@@ -36,6 +36,7 @@
     var box = node.getBoundingClientRect();
     var bar = document.getElementById('wpadminbar');
     if (box.bottom <= 0) return !bar || getComputedStyle(bar).position !== 'fixed'; // Scrolled away on phones.
+    if (box.top >= window.innerHeight || box.right <= 0 || box.left >= window.innerWidth) return false;
     var top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
     // Dialogs may dim the bar for a moment. An editor laid over it replaces it.
     return !top || node.contains(top) || !(top.tagName === 'IFRAME' || isBuilder());

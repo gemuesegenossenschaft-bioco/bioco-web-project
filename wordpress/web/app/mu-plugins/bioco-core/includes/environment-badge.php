@@ -78,7 +78,7 @@ function bioco_environment_open_live(): void {
 }
 
 function bioco_environment_badge_style(): void {
-    $path = BIOCO_CORE_DIR . '/assets/bioco-environment.css';
+    $path = dirname(__DIR__) . '/assets/bioco-environment.css';
     wp_enqueue_style('bioco-environment', plugin_dir_url($path) . 'bioco-environment.css', [], (string) filemtime($path));
 }
 
@@ -95,7 +95,7 @@ function bioco_environment_badge_assets(): void {
     $builder = isset($_GET['et_fb']) && current_user_can('edit_posts');
     if (!is_user_logged_in() || !(is_admin() || is_admin_bar_showing() || $builder)) return;
     bioco_environment_badge_style();
-    $path = BIOCO_CORE_DIR . '/assets/bioco-environment.js';
+    $path = dirname(__DIR__) . '/assets/bioco-environment.js';
     wp_enqueue_script('bioco-environment', plugin_dir_url($path) . 'bioco-environment.js', [], (string) filemtime($path), true);
     $badge = bioco_environment_badge();
     unset($badge['notice']); // Too long for the floating badge.
