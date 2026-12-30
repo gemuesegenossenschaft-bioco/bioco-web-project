@@ -102,12 +102,19 @@ needs its own approval. For `--site=production`, point the same `BIOCO_WP_*` var
 set `BIOCO_RELEASE_BACKUP_DIR` to a private directory outside WordPress. The site URL is fixed per
 `--site`, and the remote `siteurl` and `home` must match it.
 
-- **Same files:** installed code must match the new commit, and so must the marker's `manifest` digest if
-  present. Each old commit is also compared with its new commit in all owned paths. `--old-repository`
-  supplies the old objects from a private clone made before the rewrite. Without them, only the installed
-  commit can be proven, through `manifest`; any other old ID, usually `previous`, stops the command.
-- **Writing:** apply holds the site's release lock, saves the prior marker with mode 600 under
-  `<backup directory>/markers/`, and writes only if the marker is still the one it read.
+- **Same files:** installed code must match the new commit. Every old commit is compared with its new
+  commit in all owned paths, including file modes. This needs the old objects: `--old-repository` is a
+  private clone made before the rewrite. Without them the command stops.
+- **Removed documents:** the only accepted difference is a document listed in `PURGED_DOCUMENTS`
+  (`scripts/wordpress_containment.py`) that the old commit shipped with exactly those bytes and that is
+  now gone from both the new commit and the server. Each case is logged as `exception=purged-document`.
+- **Commit fields:** only the fields the release commands write are mapped. If another field holds an ID
+  from the commit map, the command stops until someone reviews that field.
+- **Backup:** the prior marker goes to `<backup directory>/markers/` with mode 600. The server resolves
+  symlinks first. Existing directories must be owned by the SSH user with mode 700 and lie outside every
+  WordPress installation. Logs and receipts contain the changed IDs, not the marker or the backup path.
+- **Writing:** apply holds the site's release lock. One SQL statement compares the exact stored value and
+  writes. If the connection drops, the stored marker decides whether the write succeeded.
 - **Repeat:** a marker that already has the new IDs is reported as `rebaseline-already-done`.
 - **Private files:** keep the commit map and the old clone outside the repository. Git ignores
   `commit-map*`. Logs and receipts go to `output/releases/`.

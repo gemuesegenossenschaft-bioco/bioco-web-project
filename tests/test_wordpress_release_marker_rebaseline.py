@@ -13,7 +13,11 @@ from test_wordpress_staging_lease import command as release, fixture as staging_
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'wordpress/scripts'))
+from wordpress_containment import PURGED_DOCUMENTS
+
 SCRIPT = 'rebaseline-release-marker.py'
+TOOLS = (SCRIPT, 'wordpress_containment.py')
 CHANGED = 'wordpress/web/app/mu-plugins/bioco-core/owned.php'
 
 
@@ -28,12 +32,15 @@ class Case:
         shutil.copy2(repo / CHANGED, self.content / 'mu-plugins/bioco-core/owned.php')
         self.old_repository = tmp_path / 'before-rewrite'
         git(repo, 'clone', '-q', '--no-local', str(repo), str(self.old_repository))
+        git(self.old_repository, 'config', 'user.name', 'Test')
+        git(self.old_repository, 'config', 'user.email', 'test@example.test')
         self.new_previous = self.rewrite(self.old_previous)
         self.new_commit = self.rewrite(self.old_commit, self.new_previous)
         git(repo, 'reset', '-q', '--hard', self.new_commit)
         for ref in ('refs/heads/wordpress', 'refs/remotes/origin/wordpress'):
             git(repo, 'update-ref', ref, self.new_commit)
-        shutil.copy2(ROOT / 'wordpress/scripts' / SCRIPT, repo / 'wordpress/scripts' / SCRIPT)
+        for name in TOOLS:
+            shutil.copy2(ROOT / 'wordpress/scripts' / name, repo / 'wordpress/scripts' / name)
         if prune:
             git(repo, 'update-ref', '-d', 'ORIG_HEAD')
             git(repo, 'reflog', 'expire', '--expire=now', '--all')
@@ -48,6 +55,17 @@ class Case:
             'manifest': self.installed_digest(), 'verify': 'passed', 'smoke': 'passed',
             'backup': f'/private/20261230T100000Z-{self.old_commit}.sql'}
         self.write_marker(self.marker)
+
+    def altered_commit(self, repository, path, content, mode='100644'):
+        """Commit the previous tree plus one changed file, without touching a checkout."""
+        blob = subprocess.run(['git', 'hash-object', '-w', '--stdin'], cwd=repository, input=content,
+                              check=True, capture_output=True).stdout.decode().strip()
+        tree = (self.new_previous if repository == self.repo else self.old_previous) + '^{tree}'
+        git(repository, 'read-tree', tree)
+        git(repository, 'update-index', '--add', '--cacheinfo', f'{mode},{blob},{path}')
+        commit = git(repository, 'commit-tree', git(repository, 'write-tree'), '-m', 'altered')
+        git(repository, 'read-tree', 'HEAD')
+        return commit
 
     def rewrite(self, commit, parent=None, tree=None):
         return git(self.repo, 'commit-tree', tree or commit + '^{tree}',
@@ -103,7 +121,7 @@ def test_dry_run_reports_mapping_without_remote_write(tmp_path):
     case = Case(tmp_path)
     result = case.run()
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f'field=commit old={case.old_commit} new={case.new_commit} proof=old-objects' in result.stdout
+    assert f'field=commit old={case.old_commit} new={case.new_commit}' in result.stdout
     assert f'field=previous old={case.old_previous} new={case.new_previous}' in result.stdout
     assert 'rebaseline-dry-run-complete remote-mutations=0' in result.stdout
     assert case.stored() == case.marker
@@ -112,14 +130,15 @@ def test_dry_run_reports_mapping_without_remote_write(tmp_path):
 
 def test_apply_maps_only_commit_ids_and_repeat_is_a_noop(tmp_path):
     case = Case(tmp_path)
-    prior = (case.host / 'marker.json').read_text()
     result = case.run('--apply')
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'rebaseline-complete commit=' + case.new_commit in result.stdout
     assert case.stored() == case.expected()
     assert list(case.stored()) == list(case.marker)
     saved = list((case.host / 'backups/markers').iterdir())
-    assert [path.read_text() for path in saved] == [prior + '\n']
+    assert [json.loads(path.read_text())['marker'] for path in saved] == [case.marker]
+    assert (case.host / 'cache-deletes').read_text().splitlines() == [
+        'options:bioco_release_marker', 'options:alloptions']
     assert saved[0].stat().st_mode & 0o077 == 0
     assert all(path.stat().st_mode & 0o077 == 0 for path in (case.repo / 'output/releases').iterdir())
     events = (case.host / 'events').read_text()
@@ -136,7 +155,7 @@ def test_apply_maps_only_commit_ids_and_repeat_is_a_noop(tmp_path):
 def test_next_staging_release_accepts_the_rebaselined_marker(tmp_path):
     case = Case(tmp_path)
     repo = case.repo
-    git(repo, 'add', 'wordpress/scripts/' + SCRIPT)
+    git(repo, 'add', *('wordpress/scripts/' + name for name in TOOLS))
     (repo / CHANGED).write_text('<?php /* next release */\n')
     git(repo, 'commit', '-qam', 'next')
     candidate = git(repo, 'rev-parse', 'HEAD')
@@ -164,24 +183,20 @@ def test_production_profile_maps_every_commit_field_under_its_own_lock(tmp_path)
     assert (case.host / 'lock-name').read_text() == '/tmp/bioco-wordpress-production.lock'
 
 
-def test_recorded_manifest_proves_the_installed_commit_without_old_objects(tmp_path):
+@pytest.mark.parametrize('fields', [('commit',), ('commit', 'previous')])
+def test_refuses_without_the_old_objects(tmp_path, fields):
     case = Case(tmp_path)
-    case.marker.pop('previous')
+    case.write_marker({key: value for key, value in case.marker.items()
+                       if key not in ('commit', 'previous') or key in fields})
+    case.refuses('Old commit is not available', old_repository=False)
+
+
+def test_rollback_marker_maps_its_own_commit_field(tmp_path):
+    case = Case(tmp_path)
+    case.marker['rolled_back_from'] = case.marker.pop('previous')
     case.write_marker(case.marker)
-    result = case.run('--apply', old_repository=False)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'proof=recorded-manifest' in result.stdout
-    assert case.stored() == case.marker | {'commit': case.new_commit}
-
-
-@pytest.mark.parametrize('scenario', ['previous', 'no-manifest'])
-def test_refuses_without_proof_of_the_old_tree(tmp_path, scenario):
-    case = Case(tmp_path)
-    if scenario == 'no-manifest':
-        case.marker.pop('previous')
-        case.marker.pop('manifest')
-        case.write_marker(case.marker)
-    case.refuses('No proof of equal shipped files', old_repository=False)
+    assert case.run('--apply').returncode == 0
+    assert case.stored() == case.marker | {'commit': case.new_commit, 'rolled_back_from': case.new_previous}
 
 
 @pytest.mark.parametrize('site,remote,configured', [
@@ -200,11 +215,9 @@ def test_production_requires_an_explicit_private_backup_directory(tmp_path):
     case.env.update(TEST_SITE_URL='https://bioco.ch', BIOCO_RELEASE_URL='https://bioco.ch')
     case.env.pop('BIOCO_RELEASE_BACKUP_DIR')
     case.refuses('BIOCO_RELEASE_BACKUP_DIR', site='production')
-    case.env['BIOCO_RELEASE_BACKUP_DIR'] = str(case.content / 'uploads')
-    case.refuses('BIOCO_RELEASE_BACKUP_DIR', site='production')
 
 
-@pytest.mark.parametrize('field', ['commit', 'previous', 'unknown_field'])
+@pytest.mark.parametrize('field', ['commit', 'previous'])
 def test_refuses_a_commit_missing_from_the_map(tmp_path, field):
     case = Case(tmp_path)
     case.write_marker(case.marker | {field: 'd' * 40})
@@ -237,25 +250,93 @@ def test_refuses_malformed_maps_and_markers(tmp_path):
 
 
 @pytest.mark.parametrize('changed', ['commit', 'previous'])
-def test_refuses_a_rewrite_that_changed_shipped_files(tmp_path, changed):
+@pytest.mark.parametrize('content,mode', [(b'<?php /* altered by the rewrite */', '100644'), (None, '100755')])
+def test_refuses_a_rewrite_that_changed_shipped_files_or_modes(tmp_path, changed, content, mode):
     case = Case(tmp_path)
-    (case.repo / CHANGED).write_text('<?php /* altered by the rewrite */\n')
-    git(case.repo, 'add', CHANGED)
-    altered = case.rewrite(None, tree=git(case.repo, 'write-tree'))
+    if content is None:
+        source = case.new_commit if changed == 'commit' else case.new_previous
+        content = subprocess.check_output(['git', 'show', source + ':' + CHANGED], cwd=case.repo)
+    altered = case.altered_commit(case.repo, CHANGED, content, mode)
     mapping = {case.old_previous: case.new_previous, case.old_commit: case.new_commit}
     mapping[case.old_commit if changed == 'commit' else case.old_previous] = altered
     case.write_map(mapping)
-    case.refuses('Installed code differs' if changed == 'commit' else 'Shipped files differ')
+    # Installed bytes do not show a mode change; the comparison of both commits does.
+    case.refuses('Installed code differs' if (changed, mode) == ('commit', '100644') else 'Shipped files differ')
 
 
 def test_replace_refs_cannot_fake_the_old_tree(tmp_path):
     case = Case(tmp_path, prune=False)
-    (case.repo / CHANGED).write_text('<?php /* altered by the rewrite */\n')
-    git(case.repo, 'add', CHANGED)
-    altered = case.rewrite(None, tree=git(case.repo, 'write-tree'))
+    altered = case.altered_commit(case.repo, CHANGED, b'<?php /* altered by the rewrite */')
     git(case.repo, 'replace', case.old_previous, altered)
     case.write_map({case.old_previous: altered, case.old_commit: case.new_commit})
     case.refuses('Shipped files differ', old_repository=False)
+
+
+def purge(case, *, path=None, content=b'synthetic-0', listed=b'synthetic-0', mode='100644'):
+    """Give the old previous commit one document that the rewrite removed."""
+    module = case.repo / 'wordpress/scripts/wordpress_containment.py'
+    known, value = next(iter(PURGED_DOCUMENTS.items()))
+    module.write_text(module.read_text().replace(value, hashlib.sha256(listed).hexdigest()))
+    old = case.altered_commit(case.old_repository, path or known, content, mode)
+    case.write_map({old: case.new_previous, case.old_commit: case.new_commit})
+    case.marker |= {'previous': old, 'baseline_projection': {'source_commit': old}}
+    case.write_marker(case.marker)
+    return known, old
+
+
+def test_listed_document_removed_by_the_rewrite_is_accepted_and_logged(tmp_path):
+    case = Case(tmp_path)
+    path, old = purge(case)
+    result = case.run('--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count('exception=purged-document') == 1
+    assert f'exception=purged-document old={old} path={path}' in result.stdout
+    assert case.stored() == case.expected() | {'baseline_projection': {'source_commit': case.new_previous}}
+    receipt = json.loads(next((case.repo / 'output/releases').glob('*.json')).read_text())
+    assert receipt['exceptions'] == [
+        {'old': old, 'path': path, 'sha256': hashlib.sha256(b'synthetic-0').hexdigest()}]
+
+
+@pytest.mark.parametrize('change', [
+    {'content': b'other bytes'}, {'mode': '100755'},
+    {'path': 'wordpress/content-seed/documents/unlisted.pdf'}])
+def test_other_documents_removed_by_the_rewrite_are_refused(tmp_path, change):
+    case = Case(tmp_path)
+    purge(case, **change)
+    case.refuses('Shipped files differ')
+
+
+def test_removed_document_must_not_remain_installed(tmp_path):
+    case = Case(tmp_path)
+    path, _ = purge(case)
+    installed = case.content / 'mu-plugins/bioco-import/content-seed/documents' / Path(path).name
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b'synthetic-0')
+    case.refuses('Installed code differs')
+
+
+@pytest.mark.parametrize('recorded', ['with-documents', 'contained', 'unrelated'])
+def test_installed_commit_may_have_shipped_the_removed_document(tmp_path, recorded):
+    """The documents were removed from the server without a new release."""
+    case = Case(tmp_path)
+    path, old = purge(case)
+    data = subprocess.check_output(['git', 'show', case.new_previous + ':' + CHANGED], cwd=case.repo)
+    (case.content / 'mu-plugins/bioco-core/owned.php').write_bytes(data)
+    contained = case.installed_digest()
+    document = case.content / 'mu-plugins/bioco-import/content-seed/documents' / Path(path).name
+    document.parent.mkdir(parents=True)
+    document.write_bytes(b'synthetic-0')
+    shipped = case.installed_digest()
+    document.unlink()
+    case.marker = {'commit': old, 'manifest': {
+        'with-documents': shipped, 'contained': contained, 'unrelated': 'f' * 64}[recorded]}
+    case.write_marker(case.marker)
+    if recorded == 'unrelated':
+        case.refuses('Manifest recorded in the marker differs')
+        return
+    result = case.run('--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert case.stored() == case.marker | {'commit': case.new_previous}
 
 
 def test_refuses_installed_or_recorded_code_that_differs(tmp_path):
@@ -267,17 +348,30 @@ def test_refuses_installed_or_recorded_code_that_differs(tmp_path):
     case.refuses('Installed code differs')
 
 
-@pytest.mark.parametrize('scenario', ['before-lease', 'before-write'])
-def test_concurrent_marker_change_is_never_overwritten(tmp_path, scenario):
+@pytest.mark.parametrize('hook', [{'TEST_CHANGE_BASELINE': '1'},
+                                  {'TEST_CHANGE_MARKER_AFTER_READ': '1'},
+                                  {'TEST_CHANGE_MARKER_AFTER_READ': '2'},
+                                  {'TEST_CHANGE_MARKER_BEFORE_UPDATE': '1'}])
+def test_concurrent_marker_change_is_never_overwritten(tmp_path, hook):
     case = Case(tmp_path)
-    case.env.update({'TEST_CHANGE_BASELINE': '1'} if scenario == 'before-lease'
-                    else {'TEST_CHANGE_MARKER_AFTER_READ': '2'})
+    case.env.update(hook)
     result = case.run('--apply')
     assert result.returncode == 1, result.stdout
     assert 'changed' in result.stderr
     assert case.stored() == {'commit': 'b' * 40}
     assert not (case.host / 'events').exists()
-    assert (case.host / 'backups').exists() == (scenario == 'before-write')
+
+
+def test_lost_acknowledgement_is_resolved_from_the_stored_marker(tmp_path):
+    case = Case(tmp_path)
+    case.env['TEST_LOSE_ACKNOWLEDGEMENT'] = '1'
+    result = case.run('--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'write-acknowledgement=lost confirmed-by=stored-marker' in result.stdout
+    assert case.stored() == case.expected()
+    repeat = case.run('--apply')
+    assert repeat.returncode == 0 and 'rebaseline-already-done' in repeat.stdout
+    assert (case.host / 'events').read_text().splitlines() == ['marker-under-lease']
 
 
 def test_failed_write_keeps_the_prior_marker_and_reports_failure(tmp_path):
@@ -285,10 +379,66 @@ def test_failed_write_keeps_the_prior_marker_and_reports_failure(tmp_path):
     case.env['TEST_FAIL_MARKER'] = '1'
     result = case.run('--apply')
     assert result.returncode == 1
+    assert 'Marker was not written' in result.stderr
     assert case.stored() == case.marker
     receipt = json.loads(next((case.repo / 'output/releases').glob('*.json')).read_text())
     assert receipt['status'] == 'failed'
-    assert receipt['prior_marker'] == case.marker
+
+
+def test_logs_and_receipts_omit_the_marker_and_the_backup_path(tmp_path):
+    case = Case(tmp_path)
+    result = case.run('--apply')
+    assert result.returncode == 0
+    texts = [result.stdout, result.stderr,
+             *(path.read_text() for path in (case.repo / 'output/releases').iterdir())]
+    assert not any(secret in text for text in texts for secret in (
+        case.marker['backup'], str(case.host), case.marker['package_sha256'], case.marker['manifest']))
+    receipt = json.loads(next((case.repo / 'output/releases').glob('*.json')).read_text())
+    assert set(receipt) == {'attempt_id', 'site', 'status', 'mode', 'commit_map_sha256', 'fields', 'exceptions'}
+    assert receipt['fields'] == [
+        {'field': 'commit', 'old': case.old_commit, 'new': case.new_commit},
+        {'field': 'previous', 'old': case.old_previous, 'new': case.new_previous}]
+
+
+@pytest.mark.parametrize('scenario,message', [
+    ('inside', 'inside-wordpress'), ('symlink', 'inside-wordpress'), ('markers-symlink', 'inside-wordpress'),
+    ('other-site', 'inside-another-wordpress'), ('mode', 'not-owned-or-not-mode-700')])
+def test_refuses_an_unsafe_backup_directory(tmp_path, scenario, message):
+    case = Case(tmp_path)
+    public = case.content / 'uploads'
+    backup = tmp_path / 'private'
+    if scenario == 'inside':
+        backup = public
+    elif scenario == 'symlink':
+        backup.symlink_to(public)
+    else:
+        backup.mkdir(mode=0o700)
+    if scenario == 'markers-symlink':
+        (backup / 'markers').symlink_to(public)
+    if scenario == 'other-site':
+        (tmp_path / 'wp-load.php').touch()
+    if scenario == 'mode':
+        backup.chmod(0o755)
+    case.env['BIOCO_RELEASE_BACKUP_DIR'] = str(backup)
+    before = sorted(public.iterdir())
+    case.refuses(message)
+    assert sorted(public.iterdir()) == before
+
+
+def test_unrelated_hex_values_survive_and_unknown_commit_fields_abort(tmp_path):
+    case = Case(tmp_path)
+    case.marker |= {'asset_sha1': 'c' * 40, 'nested': {'commit': 'd' * 40, 'list': ['e' * 40]}}
+    case.write_marker(case.marker)
+    result = case.run('--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert case.stored() == case.expected()
+    for extra, field in [({'approved_commit': case.old_commit}, 'approved_commit'),
+                         ({'nested': {'list': [case.old_previous]}}, 'nested.list.0')]:
+        (case.host / 'marker.json').write_text(json.dumps(case.marker | extra))
+        refused = case.run('--apply')
+        assert refused.returncode == 1
+        assert 'Unknown marker field holds a mapped commit ID: ' + field in refused.stderr
+        assert case.stored() == case.marker | extra
 
 
 def test_commit_map_is_ignored_by_git():

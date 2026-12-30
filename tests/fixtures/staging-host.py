@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -14,6 +15,42 @@ import time
 
 host = Path(os.environ['BIOCO_TEST_HOST'])
 mode, *args = sys.argv[1:]
+
+
+# Run marker PHP unchanged against a $wpdb whose SQL is executed by SQLite.
+# Its default comparison is binary, like the BINARY operator it does not know.
+WPDB = r'''
+$argv = array_slice($argv, 1);
+class FixtureWpdb {
+    public $options = 'wp_options';
+    function prepare($sql, ...$values) {
+        return preg_replace_callback('/%s/', function () use (&$values) {
+            return "'" . str_replace("'", "''", array_shift($values)) . "'";
+        }, $sql);
+    }
+    private function run($sql) {
+        global $argv;
+        $process = proc_open([$argv[1], $argv[2], 'sql'], [['pipe', 'r'], ['pipe', 'w'], STDERR], $pipes);
+        fwrite($pipes[0], json_encode(['sql' => str_replace('BINARY ', '', $sql)]));
+        fclose($pipes[0]);
+        $result = json_decode(stream_get_contents($pipes[1]), true);
+        if (proc_close($process) !== 0) exit(1);
+        return $result;
+    }
+    function get_var($sql) { return $this->run($sql)['value']; }
+    function query($sql) { return $this->run($sql)['rows']; }
+}
+function wp_cache_delete($key, $group) {
+    file_put_contents(getenv('BIOCO_TEST_HOST') . '/cache-deletes', "$group:$key\n", FILE_APPEND);
+}
+$wpdb = new FixtureWpdb();
+eval($argv[0]);
+'''
+
+
+def php(code, value):
+    return subprocess.run(['php', '-r', '$v = stream_get_contents(STDIN); echo ' + code + ';'],
+                          input=value, text=True, capture_output=True, check=True).stdout
 
 
 def event(value):
@@ -58,6 +95,40 @@ if mode == 'ssh':
         raise SystemExit(0)
     raise SystemExit(subprocess.call(['bash', '-c', command]))
 
+if mode == 'sql':
+    sql = json.load(sys.stdin)['sql']
+    marker = host / 'marker.json'
+    update = sql.startswith('UPDATE')
+    if update:
+        # Publication must run inside the dedicated holder session.
+        assert os.environ.get('BIOCO_TEST_LEASE_OWNER') == (host / 'holder').read_text()
+        if os.environ.get('TEST_FAIL_MARKER'):
+            raise SystemExit(1)
+        if os.environ.get('TEST_CHANGE_MARKER_BEFORE_UPDATE'):
+            marker.write_text(json.dumps({'commit': 'b' * 40}))
+    with sqlite3.connect(':memory:') as db:
+        db.execute('CREATE TABLE wp_options (option_name TEXT, option_value TEXT)')
+        db.execute('INSERT INTO wp_options VALUES (?, ?)', (
+            'bioco_release_marker', php('serialize(json_decode($v, true))', marker.read_text())))
+        cursor = db.execute(sql)
+        value = None if update else cursor.fetchone()[0]
+        if update and cursor.rowcount:
+            stored = db.execute('SELECT option_value FROM wp_options').fetchone()[0]
+            marker.write_text(php('json_encode(unserialize($v))', stored))
+            event('marker-under-lease')
+    if update and os.environ.get('TEST_LOSE_ACKNOWLEDGEMENT'):
+        os.kill(int((host / 'holder').read_text()), signal.SIGKILL)
+        time.sleep(0.2)
+    if not update:
+        # Another writer that ignores the lease, right after the N-th read.
+        reads = host / 'marker-reads'
+        count = int(reads.read_text()) + 1 if reads.exists() else 1
+        reads.write_text(str(count))
+        if os.environ.get('TEST_CHANGE_MARKER_AFTER_READ') == str(count):
+            marker.write_text(json.dumps({'commit': 'b' * 40}))
+    print(json.dumps({'value': value, 'rows': cursor.rowcount}))
+    raise SystemExit(0)
+
 if mode == 'rsync':
     source, target = args[-2:]
     target = Path(target.split(':', 1)[1])
@@ -85,12 +156,6 @@ if mode == 'wp':
         print(os.environ.get('TEST_SITE_URL', 'https://staging.bioco.ch'))
     elif args[:3] == ['option', 'get', 'bioco_release_marker']:
         print((host / 'marker.json').read_text())
-        # Another writer that ignores the lease, right after the N-th read.
-        reads = host / 'marker-reads'
-        count = int(reads.read_text()) + 1 if reads.exists() else 1
-        reads.write_text(str(count))
-        if os.environ.get('TEST_CHANGE_MARKER_AFTER_READ') == str(count):
-            (host / 'marker.json').write_text(json.dumps({'commit': 'b' * 40}))
     elif args[:3] == ['option', 'update', 'bioco_release_marker']:
         # Publication must run inside the dedicated holder session.
         assert os.getppid() != 1
@@ -107,6 +172,8 @@ if mode == 'wp':
         print('5.0.0')
     elif args[:2] == ['plugin', 'list']:
         print(json.dumps([{'name': 'seo', 'status': 'active', 'version': '1.0'}]))
+    elif args[:1] == ['eval'] and 'bioco_release_marker' in args[1]:
+        raise SystemExit(subprocess.call(['php', '-r', WPDB, '--', args[1], sys.executable, __file__]))
     elif args[:1] == ['eval']:
         if os.environ.get('TEST_FINGERPRINT_STDERR'):
             print('Unsuccessful stat on filename containing newline at ea_php_cli.pm line 87.', file=sys.stderr)
