@@ -127,10 +127,10 @@ def _observe(wordpress: Path) -> tuple[list[dict], list[dict]]:
             for plugin in (root / "web/app/mu-plugins").iterdir():
                 if plugin.is_dir() and not (directory == incomplete and plugin.name == "bioco-import"):
                     (directory / plugin.name).symlink_to(plugin)
-        asked = json.dumps(_asked_functions(root))
+        foreign = json.dumps(_foreign_functions(root))
         results = _run({"Quelltext": [root / "call_sites.php", root]} | {
             name: [root / "recorder.php", root, incomplete if state.get("incomplete") else installed,
-                   json.dumps(state), asked]
+                   json.dumps(state), foreign]
             for name, state in STATES.items()
         }, root)
     call_sites = results.pop("Quelltext")
@@ -150,12 +150,16 @@ def _copy_owned_code(wordpress: Path, target: Path) -> None:
         shutil.copytree(source, target / directory)
 
 
-def _asked_functions(root: Path) -> list[str]:
-    """Foreign functions behind function_exists(). The real site has them."""
+def _foreign_functions(root: Path) -> list[str]:
+    """Names that owned code calls or asks for without declaring them. The real site has them.
+
+    Defining them beforehand spares recorder.php most repeated calls. Words from
+    comments and strings may slip in and do no harm.
+    """
     code = "\n".join(path.read_text(encoding="utf-8") for path in (root / "web").rglob("*.php"))
-    asked = re.findall(r"function_exists\(\s*['\"]\\*(\w+)", code)
+    named = re.findall(r"function_exists\(\s*['\"]\\*(\w+)", code) + re.findall(r"(?<![\w$>:])([A-Za-z_]\w*)\s*\(", code)
     owned = {name.lower() for name in re.findall(r"function\s+&?\s*(\w+)\s*\(", code)}
-    return sorted(name for name in set(asked) if name.lower() not in owned)
+    return sorted(name for name in set(named) if name.lower() not in owned)
 
 
 _observe_real = functools.lru_cache(maxsize=1)(lambda: _observe(WORDPRESS))

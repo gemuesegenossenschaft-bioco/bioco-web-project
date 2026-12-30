@@ -163,6 +163,7 @@ namespace {
             [$callback, $kind, $hook, , $accepted] = self::$callbacks[$key];
             unset(self::$callbacks[$key]);
             self::$running = self::$elements[$key]['id'];
+            if (is_string($callback) && str_contains($callback, '::')) $callback = explode('::', $callback, 2);
             if (is_string($callback) && !function_exists($callback)) stand_in($callback);
             $display = self::DISPLAY[str_starts_with((string) $hook, 'render_block_') && $hook !== 'render_block_data' ? 'render_block' : $hook] ?? null;
             $sets = $display ?? self::ARGUMENTS[$hook] ?? null;
@@ -187,6 +188,8 @@ namespace {
         private static function arguments($callback, string $kind): array {
             if ($kind === 'shortcode') return [[], '', ''];
             if ($kind === 'divi-module' || $kind === 'block') return [[], '', new WP_Block(), null];
+            // call() reports a missing method like any other failure.
+            if (is_array($callback) && !method_exists(...$callback)) return [];
             $function = is_array($callback) ? new ReflectionMethod(...$callback) : new ReflectionFunction($callback);
             return array_map(static function (ReflectionParameter $parameter) {
                 $type = $parameter->getType() instanceof ReflectionNamedType ? $parameter->getType()->getName() : '';
@@ -203,6 +206,7 @@ namespace {
          */
         private static function call($callback, array $arguments, bool $display): array {
             $before = json_encode($arguments[0] ?? null);
+            $visible = false;
             for (;;) {
                 $level = ob_get_level();
                 ob_start();
@@ -219,13 +223,14 @@ namespace {
                 }
                 $output = '';
                 while (ob_get_level() > $level) $output = ob_get_clean() . $output;
+                // Also counts when the call is repeated: it may print only once.
+                $visible = $visible || trim($output) !== '';
                 if ($missing !== null) {
                     // call_sites.php reports unknown registration functions by name.
                     stand_in($missing);
                     continue;
                 }
                 $input = $arguments[0] ?? null;
-                $visible = trim($output) !== '';
                 if ($completed && $display) $visible = $visible || json_encode(is_string($result) ? trim($result) : $result) !== $before;
                 else $visible = $visible || (is_string($result) && trim($result) !== '' && $result !== $input);
                 return [$completed, $visible];
@@ -373,7 +378,7 @@ namespace {
         eval('function ' . $name . '(...$args) { ' . $allowed . 'forbid("' . $name . '()"); }');
     }
 
-    [, $wordpress, $installed, $state, $asked] = $argv;
+    [, $wordpress, $installed, $state, $foreign] = $argv;
     Visible_Element_Recorder::$state = json_decode($state, false, 512, JSON_THROW_ON_ERROR);
     $app = Visible_Element_Recorder::$app = $wordpress . '/web/app';
     Visible_Element_Recorder::$loader = $installed . '/bioco-mu-loader.php';
@@ -383,8 +388,10 @@ namespace {
     if (state('rest')) define('REST_REQUEST', true);
     $_SERVER['REQUEST_URI'] = '/';
 
-    // function_exists('some_wordpress_or_divi_function') is true on the real site.
-    foreach (json_decode($asked, true, 512, JSON_THROW_ON_ERROR) as $name) if (!function_exists($name)) stand_in($name);
+    // WordPress and Divi define these on the real site. Keywords such as `if (` are no names.
+    foreach (json_decode($foreign, true, 512, JSON_THROW_ON_ERROR) as $name) {
+        if (!function_exists($name) && token_get_all('<?php ' . $name)[1][0] === T_STRING) stand_in($name);
+    }
 
     register_shutdown_function(static function () {
         if (Visible_Element_Recorder::$running === '') return;

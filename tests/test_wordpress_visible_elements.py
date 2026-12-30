@@ -489,6 +489,47 @@ def test_function_name_that_cannot_be_read_fails_with_location(tree, one_state):
     assert missed == [], found
 
 
+def test_registry_class_is_found_in_any_spelling(tree, one_state):
+    """PHP ignores case in class names, but not in variable names."""
+    calls = [
+        "wp_block_type_registry::get_instance()->register('bioco/promo');",
+        "\\WP_BLOCK_TYPE_REGISTRY::get_instance()->register('bioco/promo');",
+        "call_user_func(['wp_block_type_registry', 'get_instance'])->register('bioco/promo');",
+        "call_user_func(['\\\\Wp_Block_Type_Registry', 'get_instance'])->register('bioco/promo');",
+        "$x = new wp_hook();",
+    ]
+    lines = [_append(tree / THEME / "functions.php", f"if (isset($_GET['promo'])) {{ {code} }}") for code in calls]
+    allowed = _append(tree / THEME / "functions.php", "$WP_FILTER = $_GET['SHORTCODE_TAGS'] ?? '';")
+    found = "\n".join(violations(tree))
+    missed = [code for code, line in zip(calls, lines) if f"functions.php:{line} ist nicht nachvollziehbar" not in found]
+    assert missed == [], found
+    assert f"functions.php:{allowed} " not in found
+
+
+@pytest.mark.parametrize("declaration", [
+    "final class Promo_Tool { public function register_widget() {} }",
+    "if (!function_exists('register_widget')) { function register_widget() {} }",
+    "function bioco_declares() { function register_widget() {} }",
+], ids=["method", "conditional", "nested"])
+def test_other_declaration_does_not_excuse_an_unknown_registration(tree, one_state, declaration):
+    path = tree / THEME / "functions.php"
+    _append(path, declaration)
+    line = _append(path, "if (isset($_GET['promo'])) register_widget('Promo_Widget');")
+    found = violations(tree)
+    assert any(f"register_widget in themes/bioco-divi/functions.php:{line} wurde in keinem" in text for text in found), found
+
+
+def test_namespaced_function_does_not_excuse_an_unknown_registration(tree, one_state):
+    (tree / THEME / "tool.php").write_text("<?php\nnamespace Promo;\nfunction register_widget() {}\n")
+    line = _append(tree / THEME / "functions.php", "if (isset($_GET['promo'])) register_widget('Promo_Widget');")
+    assert any(f"register_widget in themes/bioco-divi/functions.php:{line} " in text for text in violations(tree))
+
+
+def test_owned_function_with_a_registration_like_name_is_accepted(tree):
+    _append(tree / THEME / "functions.php", "function add_bioco_note() {} if (isset($_GET['promo'])) add_bioco_note();")
+    assert violations(tree) == []
+
+
 def test_php_in_a_file_with_another_extension_fails(tree, one_state):
     (tree / THEME / "promo.inc").write_text("<?php add_shortcode('promo', fn() => 'Neu');")
     assert any("themes/bioco-divi/promo.inc" in text for text in violations(tree))
@@ -738,6 +779,41 @@ def test_callback_that_leaves_the_page_alone_can_be_not_visible(tree, record, ob
         _append(tree / THEME / "functions.php", code)
     assert _record_as_not_visible(record, violations(tree)) == len(harmless)
     assert violations(tree, record) == []
+
+
+def test_static_method_named_in_a_string_is_observed(tree, record, observed_once):
+    path = tree / THEME / "functions.php"
+    _append(path, """
+final class Bioco_Promo {
+    public static function title($title) { return $title . ' Neu'; }
+    public static function same($title) { return $title; }
+    public static function footer($unused = 1) { echo 'Neu'; }
+}""")
+    visible = [_append(path, "add_filter('the_title', 'Bioco_Promo::title');"),
+               _append(path, "add_action('wp_footer', 'Bioco_Promo::footer');")]
+    _append(path, "add_filter('the_title', '\\\\Bioco_Promo::same');")
+    missing = _append(path, "add_action('wp_login', 'Bioco_Missing::login');")
+    assert _record_as_not_visible(record, violations(tree)) == 4
+    found = violations(tree, record)
+    assert len(found) == 3, found
+    for line in visible:
+        assert any(f"functions.php:{line}) gibt Text aus" in text for text in found), found
+    assert any(f"functions.php:{missing}) bricht" in text for text in found), found
+
+
+def test_callback_that_shows_something_only_once_is_visible(tree, record, observed_once):
+    """The recorder learns about some WordPress functions while a callback runs, then repeats the call."""
+    callbacks = [
+        "add_action('wp_footer', function () { static $sent; if (!$sent) { $sent = true; echo 'Neu'; } get_bloginfo('name'); });",
+        "add_action('wp_footer', function () { static $sent; if (!$sent) { $sent = true; echo 'Neu'; } "
+        "$f = 'get_unknown_info'; $f('name'); });",
+        "add_filter('the_title', function ($title) { static $sent; if ($sent) return $title; $sent = true; "
+        "return $title . get_bloginfo('name') . ' Neu'; });",
+    ]
+    lines = [_append(tree / THEME / "functions.php", code) for code in callbacks]
+    assert _record_as_not_visible(record, violations(tree)) == len(callbacks)
+    found = "\n".join(violations(tree, record))
+    assert [code for code, line in zip(callbacks, lines) if f"functions.php:{line}) gibt Text aus" not in found] == [], found
 
 
 def test_callback_that_fails_for_one_kind_of_input_is_not_proven(tree, record, observed_once):
