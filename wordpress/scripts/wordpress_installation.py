@@ -1,0 +1,105 @@
+"""One WordPress installation behind SSH, shared by every release command."""
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+
+from wordpress_release import OWNED, ROOT, SHA
+from wordpress_staging_lease import run_guarded
+
+
+class Installation:
+    """One WordPress installation behind SSH, bound to a fixed public identity.
+
+    `credentials` names the environment variables of this target
+    (<credentials>HOST, USER, CONTENT and SSH_PORT). It has no default, so no
+    command can reach another site's server by forgetting it.
+    With `private`, remote output never reaches the log or an error message.
+    While `lease` is set, losing it cancels every guarded call.
+    """
+
+    def __init__(self, site, *, credentials, ssh_program='BIOCO_RELEASE_SSH_BIN', private=False):
+        self.site = site
+        self.private = private
+        self.host, self.user, self.content = (
+            os.environ.get(credentials + key, '') for key in ('HOST', 'USER', 'CONTENT'))
+        self.port = os.environ.get(credentials + 'SSH_PORT', '22')
+        if (not all(re.fullmatch(r'[A-Za-z0-9._-]+', value) and not value.startswith('-') for value in (self.host, self.user))
+                or not re.fullmatch(r'/[A-Za-z0-9._/-]+/wp-content', self.content)
+                or '..' in Path(self.content).parts
+                or not re.fullmatch(r'[0-9]{1,5}', self.port) or not 1 <= int(self.port) <= 65535):
+            raise ValueError('Unsafe release target or SSH port in ' + credentials + '*.')
+        self.root = self.content.removesuffix('/wp-content')
+        self.ssh = [os.environ.get(ssh_program, 'ssh'), '-p', self.port,
+                    '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', self.user + '@' + self.host]
+        self.env = dict(os.environ)
+        self.lease = None
+
+    def remote(self, command, *, input_text=None, label='remote command', diagnostic=False):
+        return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
+                           lease=self.lease, input_text=input_text,
+                           private_label=label if self.private else None,
+                           diagnostic=diagnostic).strip()
+
+    def wp(self, command, *, label='WP-CLI command', diagnostic=False):
+        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command, label=label,
+                           diagnostic=diagnostic)
+
+    def identity(self):
+        values = self.wp('option get siteurl; wp option get home', label='site identity').splitlines()
+        if len(values) != 2 or any(value.rstrip('/') != self.site for value in values):
+            raise ValueError('Remote WordPress does not match the fixed site identity ' + self.site + '.')
+
+    def marker(self, *, bootstrap=False):
+        """Read the accepted marker; bootstrap also accepts one without a commit, or none (None)."""
+        missing = " 2>/dev/null || printf 'null\\n'" if bootstrap else ''
+        value = json.loads(self.wp('option get bioco_release_marker --format=json' + missing,
+                                   label='read release marker'))
+        if bootstrap and (value is None or isinstance(value, dict) and value.get('commit') is None):
+            return value
+        if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
+                or not SHA.fullmatch(value['commit'])):
+            raise ValueError('A valid accepted release marker is required.')
+        return value
+
+    def publish_marker(self, marker):
+        """Write the marker inside the locked session and confirm that it was stored."""
+        self.lease.publish('set -eu; cd ' + shlex.quote(self.root) + '; wp option update bioco_release_marker '
+                           + shlex.quote(json.dumps(marker, separators=(',', ':'))) + ' --format=json >/dev/null')
+        if self.marker() != marker:
+            raise ValueError('Published ' + self.lease.name + ' marker was not retained.')
+
+    def manifest(self):
+        sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
+        prefix = 'cd ' + shlex.quote(self.content) + '; find ' + ' '.join(shlex.quote(path) for path in sources)
+        if self.remote(prefix + ' -type l -print', label='installed code'):
+            raise ValueError('Symlink in installed owned code.')
+        found = {}
+        for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
+            match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
+            if not match or match[2] in found:
+                raise ValueError('Invalid installed code manifest.')
+            found[match[2]] = match[1]
+        return dict(sorted(found.items()))
+
+    def fingerprint(self):
+        code = (ROOT / 'wordpress/scripts/editorial-fingerprint.php').read_text().removeprefix('<?php')
+        value = self.wp('eval ' + shlex.quote(code), label='editorial fingerprint')
+        if not re.fullmatch(r'[0-9a-f]{64}', value):
+            raise ValueError('Invalid editorial fingerprint.')
+        return value
+
+
+class Tee:
+    def __init__(self, stream, log):
+        self.stream, self.log = stream, log
+
+    def write(self, text):
+        self.stream.write(text)
+        self.log.write(text)
+        self.flush()
+
+    def flush(self):
+        self.stream.flush()
+        self.log.flush()

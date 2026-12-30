@@ -81,7 +81,7 @@ class ContainmentPolicy:
         value = json.loads(data)
         removed = protected_files(baseline)
         expected = {'schema': 1, 'commit': commit, 'accepted_baseline': baseline_sha,
-                    'host': target['HOST'], 'content': target['CONTENT'],
+                    'host': target.host, 'content': target.content,
                     'operation_manifest_sha256': OPERATION, 'quarantine': QUARANTINE,
                     'owned_removed': removed}
         if value != expected or len(removed) != 3 or set(removed.values()) != PROTECTED \
@@ -92,9 +92,10 @@ class ContainmentPolicy:
         self.removed = removed
         self.baseline_sha = baseline_sha
 
-    def verify_remote(self, ssh, target):
+    def verify_remote(self, target):
         request = json.dumps({'operation': OPERATION, 'quarantine': QUARANTINE}, separators=(',', ':'))
-        result = json.loads(ssh(target, 'python3 -c ' + shlex.quote(REMOTE_PROOF) + ' ' + shlex.quote(request)))
+        result = json.loads(target.remote('python3 -c ' + shlex.quote(REMOTE_PROOF) + ' ' + shlex.quote(request),
+                                          label='private containment proof'))
         if result != {'operation': OPERATION, 'source_paths_absent': 17, 'private_files_verified': 34}:
             raise RuntimeError('Private containment proof is incomplete.')
 

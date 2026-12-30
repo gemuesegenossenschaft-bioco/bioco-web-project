@@ -6,6 +6,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 
 import pytest
 
+from test_wordpress_production_promotion import stubborn_writer
 from test_wordpress_release_package import fixture as package_fixture, ci_fixture, git
 
 
@@ -25,7 +27,7 @@ def fixture(tmp_path):
     for plugin in ('bioco-core', 'bioco-content', 'bioco-forms', 'bioco-import'):
         (repo / 'wordpress/web/app/mu-plugins' / plugin / (plugin + '.php')).write_text('<?php /* plugin */\n')
     for name in ('release-wordpress-staging.sh', 'release-wordpress-staging.py',
-                 'stage-wordpress-code.sh', 'wordpress_staging_lease.py',
+                 'stage-wordpress-code.sh', 'wordpress_staging_lease.py', 'wordpress_installation.py',
                  'deploy-wp-code.sh', 'editorial-fingerprint.php'):
         source = ROOT / 'wordpress/scripts' / name
         if source.exists():
@@ -213,6 +215,94 @@ def test_failed_release_keeps_success_marker_and_records_installed_state(tmp_pat
         retry = command(repo, baseline, candidate, {k: v for k, v in env.items() if k != scenario}, '--apply')
         assert retry.returncode != 0
         assert 'accepted baseline' in retry.stderr
+
+
+def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    with stubborn_writer(tmp_path) as (writer, assert_stopped):
+        env.update(TEST_LOSE_LEASE='1', TEST_STUBBORN_WRITER=str(writer))
+        result = command(repo, baseline, candidate, env, '--apply')
+        assert result.returncode != 0, result.stdout
+        assert 'Staging server lease was lost.' in result.stderr
+        assert_stopped()
+
+
+@pytest.mark.parametrize('waitid', [True, False])
+@pytest.mark.parametrize('status', [0, 3])
+def test_only_a_failed_command_ends_its_group_and_never_after_reaping(tmp_path, waitid, status):
+    # A successful ssh may leave a shared connection (ControlPersist) behind for other sessions.
+    # A reaped leader frees its PID, so a later signal could reach an unrelated group.
+    # macOS offers os.waitid only since Python 3.13; its ps then reports the exit status.
+    script = """
+import os, sys
+sys.path.insert(0, 'wordpress/scripts')
+import wordpress_staging_lease as module
+if sys.argv[1] == 'False':
+    vars(os).pop('waitid', None)
+started, popen, killpg = [], module.subprocess.Popen, os.killpg
+def recorded(*args, **kwargs):
+    started.append(popen(*args, **kwargs))
+    return started[-1]
+module.subprocess.Popen = recorded
+def checked(pid, number):
+    # Popen sets returncode exactly when it reaps the process.
+    if next(process for process in started if process.pid == pid).returncode is not None:
+        print('signal-after-reaping')
+    print('signal')
+    killpg(pid, number)
+os.killpg = checked
+command = '(: > "$1/up"; exec cat) < "$1/stop" > "$1/alive" & while [ ! -e "$1/up" ]; do sleep 0.01; done; exit $2'
+try:
+    module.run_guarded(['sh', '-c', command, 'sh', *sys.argv[2:]], env=dict(os.environ), cwd='.')
+except RuntimeError as error:
+    print(error)
+"""
+    # Stand-in for the macOS ps: its xstat column is the wait status that Linux keeps in /proc.
+    if sys.platform == 'linux':
+        (tmp_path / 'ps').write_text(f"""#!{sys.executable}
+import sys
+assert sys.argv[1:-1] == ['-o', 'stat=', '-o', 'xstat=', '-p']
+fields = open('/proc/' + sys.argv[-1] + '/stat').read().rsplit(')', 1)[1].split()
+print(fields[0], format(int(fields[-1]), 'x'))
+""")
+        (tmp_path / 'ps').chmod(0o755)
+    # The child is observed and stopped through FIFOs, never through a PID.
+    for name in ('stop', 'alive'):
+        os.mkfifo(tmp_path / name)
+    stop = os.open(tmp_path / 'stop', os.O_RDWR)
+    alive = os.open(tmp_path / 'alive', os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = subprocess.run([sys.executable, '-c', script, str(waitid), str(tmp_path), str(status)], cwd=ROOT,
+                                env=os.environ | {'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']},
+                                text=True, capture_output=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / 'up').exists()
+        assert 'signal-after-reaping' not in result.stdout
+        if status:
+            assert 'Release command failed: sh' in result.stdout
+            assert select.select([alive], [], [], 5)[0] and os.read(alive, 1) == b'', 'a child outlived the failure'
+        else:
+            assert result.stdout == ''
+            assert not select.select([alive], [], [], 0.3)[0], 'a successful command lost its background child'
+    finally:
+        os.close(stop)
+        os.close(alive)
+
+
+def test_undecodable_sync_output_is_logged_without_failing_the_release(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    result = command(repo, baseline, candidate, env | {'TEST_INVALID_STDERR': '1'}, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'rsync: \\xff' in result.stdout
+    assert json.loads((Path(env['BIOCO_TEST_HOST']) / 'marker.json').read_text())['commit'] == candidate
+
+
+def test_empty_ssh_port_is_refused_before_any_transport(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    result = command(repo, baseline, candidate, env | {'BIOCO_WP_SSH_PORT': ''}, '--apply')
+    assert result.returncode != 0
+    assert 'Unsafe release target or SSH port' in result.stderr
+    assert not (Path(env['BIOCO_TEST_HOST']) / 'events').exists()
 
 
 def test_competing_callers_share_one_host_lease(tmp_path):

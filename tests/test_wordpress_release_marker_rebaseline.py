@@ -132,6 +132,12 @@ def test_dry_run_reports_mapping_without_remote_write(tmp_path):
     case.assert_no_remote_write()
 
 
+def test_empty_ssh_port_is_refused(tmp_path):
+    case = Case(tmp_path)
+    case.env['BIOCO_WP_SSH_PORT'] = ''
+    case.refuses('Unsafe release target or SSH port')
+
+
 def test_apply_maps_only_commit_ids_and_repeat_is_a_noop(tmp_path):
     case = Case(tmp_path)
     result = case.run('--apply')
