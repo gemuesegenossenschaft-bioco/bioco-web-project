@@ -305,9 +305,20 @@ function bioco_import_timeline_layout_section(array $section): array {
     throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $reason);
 }
 
+/** A timeline stays recognizable by its rows when its own class was replaced. */
+function bioco_import_timeline_layout_found(array $block): bool {
+    if (($block['blockName'] ?? '') === 'divi/section' && bioco_import_editorial_has_class($block, 'bioco-timeline-section')) return true;
+    if (($block['blockName'] ?? '') === 'divi/row' && (bioco_import_editorial_has_class($block, 'bioco-timeline-header')
+        || bioco_import_editorial_has_class($block, 'bioco-timeline-item-row'))) return true;
+    foreach ($block['innerBlocks'] ?? [] as $child) {
+        if (bioco_import_timeline_layout_found($child)) return true;
+    }
+    return false;
+}
+
 function bioco_import_timeline_layout_tree(array $blocks, int &$found, int &$count): array {
     foreach ($blocks as &$block) {
-        if (($block['blockName'] ?? '') === 'divi/section' && bioco_import_editorial_has_class($block, 'bioco-timeline-section')) {
+        if (in_array($block['blockName'] ?? '', ['divi/section', 'divi/row'], true) && bioco_import_timeline_layout_found($block)) {
             $found++;
             $converted = bioco_import_timeline_layout_section($block);
             if ($converted !== $block) $count++;

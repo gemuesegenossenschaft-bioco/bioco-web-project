@@ -241,6 +241,22 @@ def test_changed_columns_classes_and_unknown_settings_are_refused(state, current
     assert [n for n, r in zip(names, results, strict=True) if 'imeline' not in r.get('error', '')] == []
 
 
+@pytest.mark.parametrize('section_class', ['eigene-klasse', '', None])
+@pytest.mark.parametrize('first', [True, False])
+@pytest.mark.parametrize('nested', [True, False])
+def test_timeline_without_its_section_class_stops_the_whole_page(section_class, first, nested):
+    hidden = copy.deepcopy(SAVED)
+    value = hidden['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']
+    if section_class is None:
+        del value['class']
+    else:
+        value['class'] = section_class
+    if nested:
+        hidden = {'blockName': 'divi/placeholder', 'attrs': {}, 'innerBlocks': [hidden], 'innerHTML': '', 'innerContent': [None]}
+    result = command({'post': '34', 'apply': True}, (hidden, SAVED) if first else (SAVED, hidden))
+    assert 'section classes' in result['error'] and result['saved'] == []
+
+
 def test_header_column_design_and_editable_anchor_list_stay():
     saved = copy.deepcopy(SAVED)
     column = saved['innerBlocks'][0]['innerBlocks'][0]
