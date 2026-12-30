@@ -4,6 +4,7 @@
  * The text is fixed on purpose: a badge that can be edited on one site proves nothing.
  */
 if (!defined('ABSPATH')) exit;
+if (!function_exists('bioco_environment')) return; // Incomplete deploy: no badge.
 
 add_action('login_enqueue_scripts', 'bioco_environment_badge_style');
 add_action('login_header', 'bioco_environment_badge_login');

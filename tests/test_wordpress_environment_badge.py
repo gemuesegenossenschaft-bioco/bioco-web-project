@@ -119,13 +119,33 @@ def test_editor_routing_guard_runs_only_on_declared_staging(type_, module, allow
 @pytest.mark.parametrize("missing", [["bioco-core/includes/environment.php"], ["bioco-core"], ["bioco-core", "bioco-import"]],
                          ids=["module", "core", "core-and-import"])
 def test_missing_module_is_reported_in_wp_admin_and_production_features_stay_off(tmp_path, missing):
+    result = load_plugins(tmp_path, missing)
+    assert "bioco-core/includes/environment.php" in result["notices"]
+    assert result["turnstile"]["configured"] is False and result["turnstile"]["secret"] == ""
+    assert result["scripts"] == [] and result["badge"] == 0
+
+
+def test_missing_badge_file_is_reported_and_leaves_the_environment_module_working(tmp_path):
+    result = load_plugins(tmp_path, ["bioco-core/includes/environment-badge.php"])
+    assert "bioco-core/includes/environment-badge.php" in result["notices"]
+    assert "environment.php" not in result["notices"]
+    assert result["badge"] == 0 and result["turnstile"]["configured"] is True
+
+
+def test_complete_deploy_reports_nothing_and_registers_the_badge_once(tmp_path):
+    result = load_plugins(tmp_path, [])
+    assert (result["notices"], result["badge"]) == ("", 1)
+
+
+def load_plugins(tmp_path, missing):
+    """Load the deployed tree through the real loader, without the missing files."""
     installed = tmp_path / "mu-plugins"
     shutil.copytree(PLUGINS, installed)
     shutil.copy(ROOT / "wordpress/deploy/bioco-mu-loader.php", installed)
     for name in missing:
         path = installed / name
         shutil.rmtree(path) if path.is_dir() else path.unlink()
-    result = php(r'''
+    return php(r'''
     define('ABSPATH', '/'); $scenario = json_decode($argv[1], true); $hooks = $scripts = [];
     putenv('BIOCO_MATOMO_URL=https://matomo.example.test'); putenv('BIOCO_MATOMO_SITE_ID=1');
     putenv('NEXT_PUBLIC_TURNSTILE_SITE_KEY'); putenv('TURNSTILE_SECRET_KEY');
@@ -136,15 +156,13 @@ def test_missing_module_is_reported_in_wp_admin_and_production_features_stay_off
     function wp_get_environment_type() { return $GLOBALS['type']; }
     function home_url($path = '') { return 'https://bioco.ch' . $path; }
     function wp_enqueue_script($handle) { $GLOBALS['scripts'][] = $handle; }
+    $type = 'staging';
     require $scenario['loader'];
     ob_start(); foreach ($hooks['admin_notices'] as $callback) $callback(); $notices = ob_get_clean();
-    $type = 'staging'; $turnstile = bioco_forms_turnstile_config();
+    $turnstile = bioco_forms_turnstile_config();
     $type = 'production'; if (function_exists('bioco_core_enqueue_matomo')) bioco_core_enqueue_matomo();
-    echo json_encode(compact('notices', 'turnstile', 'scripts') + ['badge' => isset($hooks['admin_bar_menu'])]);
+    echo json_encode(compact('notices', 'turnstile', 'scripts') + ['badge' => count($hooks['admin_bar_menu'] ?? [])]);
     ''', dict(loader=str(installed / "bioco-mu-loader.php")))
-    assert "bioco-core/includes/environment.php" in result["notices"]
-    assert result["turnstile"]["configured"] is False and result["turnstile"]["secret"] == ""
-    assert result["scripts"] == [] and result["badge"] is False
 
 
 # --- Output through the registered WordPress hooks --------------------------
