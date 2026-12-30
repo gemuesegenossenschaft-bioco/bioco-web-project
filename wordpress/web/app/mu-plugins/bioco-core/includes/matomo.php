@@ -20,8 +20,7 @@ function bioco_core_enqueue_matomo(): void {
     $url = rtrim(trim((string) getenv('BIOCO_MATOMO_URL')), '/');
     $id = trim((string) getenv('BIOCO_MATOMO_SITE_ID'));
     if ($url === '' || $id === '') return;
-    if (wp_get_environment_type() !== 'production'
-        || strtolower((string) parse_url(home_url('/'), PHP_URL_HOST)) !== 'bioco.ch') return;
+    if (!function_exists('bioco_environment_is_declared_production') || !bioco_environment_is_declared_production()) return;
     $parts = parse_url($url);
     if (!filter_var($url, FILTER_VALIDATE_URL) || ($parts['scheme'] ?? '') !== 'https'
         || isset($parts['user']) || isset($parts['pass'])
