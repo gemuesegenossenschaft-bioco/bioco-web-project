@@ -59,3 +59,22 @@ describe('CTA navigation safety', () => {
     expect(push).toHaveBeenCalledWith('/kontakt')
   })
 })
+
+describe('CTA variant fallback', () => {
+  // Button, native link and disabled button are separate render paths.
+  const targets = ['/kontakt', 'https://www.demeter.ch/', 'javascript:alert(1)']
+
+  it.each([
+    ['legacy', 'btn btn-secondary btn-organic'],
+    ['', 'btn btn-secondary btn-organic'],
+    ['secondary', 'btn btn-secondary btn-organic'],
+    ['primary', 'btn btn-primary btn-organic'],
+    [undefined, 'btn btn-primary btn-organic'],
+  ])('renders stored variant %j as "%s"', (variant, className) => {
+    for (const href of targets) {
+      const { container, unmount } = render(<CTA text="Los" href={href} variant={variant as 'primary'} />)
+      expect(container.firstElementChild).toHaveAttribute('class', className)
+      unmount()
+    }
+  })
+})

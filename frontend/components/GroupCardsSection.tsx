@@ -2,6 +2,7 @@
 
 import Image from 'next/image'
 import { useGroupCards } from '@/hooks/useGroupCards'
+import { Card } from '@/components/ui/Card'
 
 /**
  * CMS-driven group cards grid (Mitmachen "Gruppen & Gemeinschaft").
@@ -19,7 +20,9 @@ export function GroupCardsSection() {
       marginBottom: '32px'
     }}>
       {groups.map((group) => (
-        <div
+        <Card
+          as="div"
+          variant="soft"
           key={group.id}
           style={{
             background: 'var(--bg-primary, #fff)',
@@ -32,7 +35,12 @@ export function GroupCardsSection() {
             position: 'relative',
             width: '100%',
             aspectRatio: '4/3',
-            background: 'linear-gradient(135deg, rgba(var(--bioco-green-rgb), 0.15), rgba(var(--bioco-green-rgb), 0.05))',
+            // Dead declaration removed: --bioco-green-rgb is never defined
+            // anywhere in the repo, so rgba(var(--bioco-green-rgb), …) was
+            // invalid at computed-value time and the background resolved to
+            // transparent. Removing it changes nothing visually; DEFINING the
+            // token would have introduced a gradient that has never been on
+            // the live site.
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center'
@@ -58,7 +66,7 @@ export function GroupCardsSection() {
               />
             ) : null}
           </div>
-        </div>
+        </Card>
       ))}
     </div>
   )
