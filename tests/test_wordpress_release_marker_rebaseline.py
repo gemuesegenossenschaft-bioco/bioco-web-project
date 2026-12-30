@@ -1,12 +1,14 @@
 """Drive the marker re-baseline command after a simulated history rewrite."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
 import pytest
+import yaml
 
 from test_wordpress_release_package import git
 from test_wordpress_staging_lease import command as release, fixture as staging_fixture
@@ -518,3 +520,145 @@ def test_unrelated_hex_values_survive_and_unknown_commit_fields_abort(tmp_path):
 def test_commit_map_is_ignored_by_git():
     for path in ('commit-map', 'wordpress/scripts/commit-map.txt'):
         assert subprocess.run(['git', 'check-ignore', '-q', path], cwd=ROOT).returncode == 0, path
+
+
+WORKFLOWS = ROOT / '.github/workflows'
+
+
+def workflow(name='rebaseline-wordpress-marker.yml'):
+    # BaseLoader preserves GitHub's `on` key instead of treating it as YAML 1.1 true.
+    return yaml.load((WORKFLOWS / name).read_text(), Loader=yaml.BaseLoader)
+
+
+def named_step(config, name):
+    job, = config['jobs'].values()
+    return next(step for step in job['steps'] if step.get('name') == name)
+
+
+def run_step(name, cwd, env, **values):
+    """Run the real step the way the runner does; `values` replace its GitHub expressions."""
+    step = named_step(workflow(), name)
+    assert set(values) <= set(step['env'])
+    return subprocess.run(['bash', '-e', '-c', step['run']], cwd=cwd, env=env | values,
+                          text=True, capture_output=True, timeout=60)
+
+
+def test_workflow_is_manual_staging_only_and_dry_run_by_default():
+    config = workflow()
+    assert set(config['on']) == {'workflow_dispatch'}
+    inputs = config['on']['workflow_dispatch']['inputs']
+    assert set(inputs) == {'site', 'commit_map', 'apply'}
+    assert inputs['site']['type'] == 'choice' and inputs['site']['options'] == ['staging']
+    assert inputs['apply']['type'] == 'boolean' and inputs['apply']['default'] == 'false'
+    assert 'PRODUCTION_' not in json.dumps(config) and '--site=production' not in json.dumps(config)
+
+
+def test_workflow_shares_the_staging_release_setup_with_fewer_permissions():
+    config, release_config = workflow(), workflow('deploy-wordpress-staging.yml')
+    assert config['concurrency'] == release_config['concurrency']
+    assert config['concurrency'] == {'group': 'wordpress-staging-release', 'cancel-in-progress': 'false'}
+    assert config['permissions'] == {'contents': 'read'}
+    job, = config['jobs'].values()
+    release_job, = release_config['jobs'].values()
+    assert 'permissions' not in job and 'continue-on-error' not in json.dumps(config)
+    for key, value in {'if': "github.ref == 'refs/heads/wordpress'", 'runs-on': 'ubuntu-24.04',
+                       'environment': 'staging'}.items():
+        assert job[key] == release_job[key] == value
+    name = 'Configure staging SSH key'
+    assert named_step(config, name) == named_step(release_config, name)
+    env = named_step(config, 'Re-baseline staging marker')['env']
+    release_env = named_step(release_config, 'Run verified staging release')['env']
+    assert set(env) == {'BIOCO_WP_HOST', 'BIOCO_WP_USER', 'BIOCO_WP_CONTENT', 'BIOCO_WP_SSH_PORT',
+                        'BIOCO_RELEASE_URL', 'APPLY'}
+    assert all(release_env[key] == value for key, value in env.items() if key != 'APPLY')
+    actions = {step['uses'] for step in job['steps'] if 'uses' in step}
+    assert actions <= {step['uses'] for step in release_job['steps'] if 'uses' in step}
+    checkout = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/checkout@'))
+    assert checkout['with'] == {'fetch-depth': '0', 'persist-credentials': 'false'}
+
+
+def test_workflow_passes_values_through_env_and_checks_them_before_ssh():
+    job, = workflow()['jobs'].values()
+    names = [step.get('name') for step in job['steps']]
+    assert all('${{' not in step.get('run', '') for step in job['steps'])
+    assert names[0] == 'Validate inputs'
+    assert (names.index('Fetch old commits into a separate repository')
+            < names.index('Configure staging SSH key') < names.index('Re-baseline staging marker'))
+    # The JSON receipt stays on the runner, as for the staging release.
+    upload = named_step(workflow(), 'Upload re-baseline log')
+    assert upload['with']['path'] == 'output/releases/*-rebaseline-staging-*.log'
+    assert int(upload['with']['retention-days']) <= 7
+
+
+@pytest.mark.parametrize('separator', [' ', '\n', ' \n\t '])
+def test_workflow_writes_validated_pairs_as_commit_map(tmp_path, separator):
+    ids = [character * 40 for character in 'abcd']
+    result = run_step('Validate inputs', tmp_path, os.environ | {'RUNNER_TEMP': str(tmp_path)},
+                      SITE='staging', APPLY='false', COMMIT_MAP=separator.join(ids))
+    assert result.returncode == 0, result.stdout + result.stderr
+    path = tmp_path / 'commit-map'
+    assert path.read_text() == f'old new\n{ids[0]} {ids[1]}\n{ids[2]} {ids[3]}\n'
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+OLD, NEW = 'a' * 40, 'b' * 40
+
+
+@pytest.mark.parametrize('values', [
+    {'COMMIT_MAP': ''}, {'COMMIT_MAP': OLD}, {'COMMIT_MAP': f'{OLD} {NEW} {OLD}'},
+    {'COMMIT_MAP': f'old new {OLD} {NEW}'}, {'COMMIT_MAP': f'{OLD} {NEW[:39]}'},
+    {'COMMIT_MAP': f'{OLD} {NEW}b'}, {'COMMIT_MAP': f'{OLD.upper()} {NEW}'},
+    {'COMMIT_MAP': f'{OLD},{NEW}'}, {'COMMIT_MAP': f'{OLD} $(touch${{IFS}}injected)'},
+    {'COMMIT_MAP': '* *'}, {'COMMIT_MAP': f'{OLD} {NEW} ' * 6},
+    {'SITE': 'production'}, {'APPLY': 'yes'}, {'APPLY': ''},
+], ids=['empty', 'single', 'odd', 'header', 'short', 'long', 'uppercase', 'comma', 'command', 'glob',
+        'too-many', 'production', 'apply-yes', 'apply-empty'])
+def test_workflow_rejects_malformed_inputs(tmp_path, values):
+    result = run_step('Validate inputs', tmp_path, os.environ | {'RUNNER_TEMP': str(tmp_path)},
+                      **{'SITE': 'staging', 'APPLY': 'false', 'COMMIT_MAP': f'{OLD} {NEW}'} | values)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.startswith('::error::')
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('apply', ['false', 'true'])
+@pytest.mark.parametrize('served', [True, False])
+def test_workflow_steps_fetch_unreferenced_commits_and_run_the_command(tmp_path, apply, served):
+    case = Case(tmp_path)
+    runner = tmp_path / 'runner'
+    runner.mkdir()
+    # Like GitHub after the rewrite: the old commits exist, but no ref names them.
+    git(case.old_repository, 'checkout', '-q', '--orphan', 'rewritten')
+    git(case.old_repository, 'commit', '-qm', 'rewritten')
+    for ref in git(case.old_repository, 'for-each-ref', '--format=%(refname)').splitlines():
+        if ref != 'refs/heads/rewritten':
+            git(case.old_repository, 'update-ref', '--no-deref', '-d', ref)
+    git(case.old_repository, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+    if not served:
+        git(case.old_repository, 'reflog', 'expire', '--expire=now', '--all')
+        git(case.old_repository, 'gc', '-q', '--prune=now')
+    env = case.env | {'RUNNER_TEMP': str(runner), 'GITHUB_SERVER_URL': 'file://' + str(tmp_path),
+                      'GITHUB_REPOSITORY': case.old_repository.name}
+    pairs = f'{case.old_commit} {case.new_commit} {case.old_previous} {case.new_previous}'
+    checked = run_step('Validate inputs', case.repo, env, SITE='staging', APPLY=apply, COMMIT_MAP=pairs)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    fetched = run_step('Fetch old commits into a separate repository', case.repo, env, GH_TOKEN='fake-token')
+    assert 'fake-token' not in fetched.stdout + fetched.stderr
+    if not served:
+        assert fetched.returncode == 1
+        assert 'GitHub did not deliver old commit ' + case.old_commit in fetched.stdout
+        case.assert_no_remote_write()
+        return
+    assert fetched.returncode == 0, fetched.stdout + fetched.stderr
+    assert 'fake-token' not in (runner / 'before-rewrite.git/config').read_text()
+    result = run_step('Re-baseline staging marker', case.repo, env, APPLY=apply)
+    assert result.returncode == 0, result.stdout + result.stderr
+    log, = (case.repo / 'output/releases').glob('*-rebaseline-staging-*.log')
+    for text in (result.stdout, result.stderr, log.read_text()):
+        assert '/private/' not in text and str(case.host) not in text and 'package_sha256' not in text
+    if apply == 'true':
+        assert case.stored() == case.expected()
+    else:
+        assert 'rebaseline-dry-run-complete remote-mutations=0' in result.stdout
+        assert case.stored() == case.marker
+        case.assert_no_remote_write()
