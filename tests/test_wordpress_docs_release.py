@@ -114,11 +114,12 @@ esac
 exec {bins}/ssh "$@"
 ''')
     (bins / 'gh').write_text(f'''#!{sys.executable}
-import json, sys
+import json, os, sys
 print(json.dumps({{'user': {{'login': 'coderabbitai[bot]'}}}} if sys.argv[1] == 'api' else {{
     'state': 'MERGED', 'baseRefName': 'wordpress', 'mergeCommit': {{'oid': '{candidate}'}},
     'statusCheckRollup': [{{'__typename': 'CheckRun', 'name': name, 'conclusion': 'SUCCESS'}} for name in (
-        'WordPress tests', 'WordPress PHP and shell lint', 'WordPress generation and conformance')]}}))
+        'WordPress tests', 'WordPress PHP and shell lint', 'WordPress generation and conformance',
+        *(['WordPress documentation'] * (not os.path.exists({str(tmp_path / 'no-docs-check')!r}))))]}}))
 ''')
     for name in ('prod-ssh', 'gh'):
         (bins / name).chmod(0o755)
@@ -157,6 +158,14 @@ def test_production_first_release_and_rollback_leave_exactly_the_baseline(produc
     assert result.returncode == 0, result.stdout + result.stderr
     assert installed(host) == before
     assert not (host / 'site/wp-content/mu-plugins/bioco-docs').exists()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+
+def test_production_requires_the_documentation_check(production, tmp_path):
+    promote, host, baseline, _ = production
+    (tmp_path / 'no-docs-check').touch()
+    result = promote('--apply')
+    assert result.returncode != 0 and 'Required reviewed PR checks did not all pass' in result.stderr
     assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
 
 

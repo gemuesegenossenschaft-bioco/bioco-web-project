@@ -1,4 +1,5 @@
 """Versions, restore, trash and permanent deletion of the documentation (#355)."""
+import json
 import re
 
 import pytest
@@ -151,6 +152,8 @@ def test_schedule_never_empties_the_documentation_trash(site):
     client.rest('DELETE', f'{ROUTE}/{page["id"]}')
     site.client('editor').rest('DELETE', f'/wp/v2/posts/{post["id"]}')
     count = len(versions(client, page))
+    # The stored page has no such time. Add one to reach the second line of defence.
+    site.sql(f"INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES ({page['id']}, '_wp_trash_meta_time', '1')")
     site.sql("UPDATE wp_postmeta SET meta_value = '1' WHERE meta_key = '_wp_trash_meta_time'")
     admin = user_id(site, 'administrator')
     for user in (0, admin):
@@ -191,3 +194,102 @@ def test_versions_are_kept_even_if_the_site_switches_them_off(site):
         assert len(versions(client, page)) == 2
     finally:
         site.configure()
+
+
+def stored(site, page):
+    """Page, versions and their metadata as stored, independent of any plugin."""
+    return site.sql(
+        f"SELECT p.ID, p.post_type, p.post_status, p.post_title, p.post_content, m.meta_key, m.meta_value FROM wp_posts p "
+        f"LEFT JOIN wp_postmeta m ON m.post_id = p.ID AND m.meta_key LIKE '_bioco_doc%' "
+        f"WHERE p.ID = {page['id']} OR p.post_parent = {page['id']} ORDER BY p.ID, m.meta_id")
+
+
+@pytest.mark.parametrize('status', ['publish', 'draft'])
+def test_trash_survives_the_cleanup_after_a_rollback_without_the_plugin(site, status):
+    client = site.client('subscriber')
+    page = create(client, f'Rollback {status}', status=status, section='Redaktion')
+    update(client, page, title=f'Rollback {status} 2')
+    before = client.rest('GET', f'{ROUTE}/{page["id"]}?context=edit').json()['status']
+    post = site.client('editor').rest('POST', '/wp/v2/posts', {'title': 'normaler Beitrag', 'status': 'publish'}).json()
+    client.rest('DELETE', f'{ROUTE}/{page["id"]}')
+    site.client('editor').rest('DELETE', f'/wp/v2/posts/{post["id"]}')
+    trashed = stored(site, page)
+    assert {row['post_status'] for row in trashed} == {'trash', 'inherit'}
+    with site.without_plugin():
+        site.sql("UPDATE wp_postmeta SET meta_value = '1' WHERE meta_key = '_wp_trash_meta_time'")
+        site.php("do_action('wp_scheduled_delete'); do_action('wp_scheduled_auto_draft_delete');")
+        assert site.sql(f'SELECT ID FROM wp_posts WHERE ID = {post["id"]}') == [], 'the schedule did run'
+        assert stored(site, page) == trashed
+    site.php(f"wp_set_current_user({user_id(site, 'subscriber')}); wp_untrash_post({page['id']});")
+    current = client.rest('GET', f'{ROUTE}/{page["id"]}?context=edit').json()
+    assert (current['status'], current['title']['raw']) == (before, f'Rollback {status} 2')
+    assert current['meta']['_bioco_doc_section'] == 'Redaktion'
+
+
+def test_text_is_never_stored_as_an_automatic_draft(site):
+    """WordPress deletes automatic drafts after seven days, with or without this plugin."""
+    code = ("wp_set_current_user(%d); $id = wp_insert_post(['post_type'=>'bioco_doc','post_status'=>'auto-draft','post_title'=>'Automatisch','post_content'=>%s]);"
+            "echo $id;")
+    user = user_id(site, 'subscriber')
+    empty, text = int(site.php(code % (user, "''"))), int(site.php(code % (user, "'Wichtig'")))
+    site.sql(f"UPDATE wp_posts SET post_date = '2020-01-01 00:00:00' WHERE ID IN ({empty}, {text})")
+    with site.without_plugin():
+        site.php("do_action('wp_scheduled_auto_draft_delete');")
+        assert site.sql(f'SELECT ID, post_status FROM wp_posts WHERE ID IN ({empty}, {text})') == [{'ID': str(text), 'post_status': 'draft'}]
+
+
+def test_versions_survive_the_deletion_of_an_account_after_a_rollback(site):
+    """WordPress deletes the versions of an account with it. Only the plugin could stop that."""
+    site.php("wp_insert_user(['user_login'=>'geht','user_pass'=>'docs-test-only','user_email'=>'geht@example.test',"
+             "'display_name'=>'Gerda Geht','role'=>'subscriber']);")
+    client, person = site.client('geht'), user_id(site, 'geht')
+    page = create(client, 'Überdauert')
+    update(client, page, title='Überdauert auch')
+    before = stored(site, page)
+    with site.without_plugin():
+        site.php(f"require ABSPATH.'wp-admin/includes/user.php'; wp_delete_user({person});")
+        assert stored(site, page) == before
+    reader = site.client('subscriber')
+    assert [entry['author'] for entry in versions(reader, page)] == [person, person]
+    assert 'Gerda Geht' in reader.get(f'/wp-admin/revision.php?revision={versions(reader, page)[0]["id"]}').text
+
+
+def test_restore_in_the_same_second_adds_a_version_and_changes_none(site):
+    """Only metadata differs, so WordPress itself saves no version on restore. The editor stores all fields."""
+    result = json.loads(site.php(f"""
+        wp_set_current_user({user_id(site, 'subscriber')});
+        // One fixed second for every save.
+        add_filter('wp_insert_post_data', function ($data) {{
+            return array_merge($data, array_fill_keys(['post_date', 'post_date_gmt', 'post_modified', 'post_modified_gmt'], '2026-12-30 12:00:00'));
+        }}, PHP_INT_MAX);
+        $id = wp_insert_post(['post_type' => 'bioco_doc', 'post_status' => 'publish', 'post_title' => 'Sekunde', 'post_content' => 'Text',
+            'meta_input' => ['_bioco_doc_section' => 'Eins', '_bioco_doc_order' => 1, '_bioco_doc_archived' => '']]);
+        wp_update_post(['ID' => $id, 'meta_input' => ['_bioco_doc_section' => 'Zwei', '_bioco_doc_order' => 2]]);
+        $all = function () use ($id) {{
+            wp_cache_flush();
+            return array_map(fn($v) => [$v->ID, $v->post_title, $v->post_content, get_metadata('post', $v->ID)],
+                array_values(wp_get_post_revisions($id, ['order' => 'ASC'])));
+        }};
+        $before = $all();
+        wp_restore_post_revision($before[0][0]);
+        echo json_encode([$before, $all(), get_post_meta($id, '_bioco_doc_section', true)]);"""))
+    before, after, section = result
+    assert [entry[3]['_bioco_doc_section'] for entry in before] == [['Eins'], ['Zwei']]
+    assert section == 'Eins'
+    assert after[:2] == before, 'existing versions stay as they are'
+    assert [entry[3]['_bioco_doc_section'] for entry in after[2:]] == [['Eins']], 'the restore is one new version'
+    assert after[2][3]['_bioco_doc_order'] == ['1']
+
+
+def test_restore_after_a_save_in_the_same_request_completes_only_its_own_version(site):
+    result = json.loads(site.php(f"""
+        wp_set_current_user({user_id(site, 'subscriber')});
+        $id = wp_insert_post(['post_type' => 'bioco_doc', 'post_status' => 'publish', 'post_title' => 'A', 'post_content' => 'A',
+            'meta_input' => ['_bioco_doc_section' => 'Eins']]);
+        $first = array_key_first(wp_get_post_revisions($id));
+        wp_update_post(['ID' => $id, 'post_content' => 'B', 'meta_input' => ['_bioco_doc_section' => 'Zwei']]);
+        wp_restore_post_revision($first);
+        wp_restore_post_revision($first);
+        echo json_encode(array_map(fn($v) => [$v->post_content, get_metadata('post', $v->ID, '_bioco_doc_section')],
+            array_values(wp_get_post_revisions($id, ['order' => 'ASC']))));"""))
+    assert result == [['A', ['Eins']], ['B', ['Zwei']], ['A', ['Eins']], ['A', ['Eins']]]

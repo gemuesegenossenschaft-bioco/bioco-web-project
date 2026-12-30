@@ -22,6 +22,8 @@ function bioco_docs_capabilities(): array {
 
 add_action('init', 'bioco_docs_register');
 function bioco_docs_register(): void {
+    // Extends classes of WordPress. If they are missing, the type simply has no REST route.
+    if (class_exists('WP_REST_Posts_Controller')) require_once __DIR__ . '/rest.php';
     register_post_type(BIOCO_DOCS_TYPE, [
         'labels' => [
             'name' => 'Dokumentation',
@@ -45,6 +47,8 @@ function bioco_docs_register(): void {
         'show_in_admin_bar' => true,
         'show_in_rest' => true,
         'rest_base' => 'bioco-docs',
+        'rest_controller_class' => 'Bioco_Docs_REST_Pages',
+        'revisions_rest_controller_class' => 'Bioco_Docs_REST_Versions',
         'menu_icon' => 'dashicons-book',
         'menu_position' => 3,
         // REST needs custom-fields for registered metadata. No author support:
@@ -94,7 +98,18 @@ add_filter('wp_insert_post_data', 'bioco_docs_store_private', PHP_INT_MAX);
 function bioco_docs_store_private($data) {
     if (($data['post_type'] ?? '') !== BIOCO_DOCS_TYPE) return $data;
     if (in_array($data['post_status'], ['publish', 'future'], true)) $data['post_status'] = 'private';
+    // WordPress deletes automatic drafts after seven days. Text must not be lost that way.
+    if ($data['post_status'] === 'auto-draft' && trim($data['post_content']) !== '') $data['post_status'] = 'draft';
     return array_merge($data, ['post_password' => '', 'comment_status' => 'closed', 'ping_status' => 'closed']);
+}
+
+/**
+ * The scheduled cleanup of WordPress selects trashed posts by this time. Without it the
+ * trash of the documentation is kept, even while this plugin is missing after a rollback.
+ */
+add_filter('add_post_metadata', 'bioco_docs_without_trash_time', PHP_INT_MAX, 3);
+function bioco_docs_without_trash_time($stop, $post_id = 0, $key = '') {
+    return $key === '_wp_trash_meta_time' && get_post_type($post_id) === BIOCO_DOCS_TYPE ? false : $stop;
 }
 
 add_filter('private_title_format', 'bioco_docs_plain_title', 10, 2);

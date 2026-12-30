@@ -1,6 +1,6 @@
 """Documentation access over real HTTP: who may read and write, and nobody else (#355)."""
 import json
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
@@ -104,6 +104,99 @@ def test_blocks_outside_the_list_render_nothing(site):
     path = next(part for part in page.split('"') if '/dokumentation/bl' in part)
     html = client.get(path).text
     assert '<h2 id="bleibt" class="wp-block-heading">Bleibt</h2>' in html and '<p>Innen</p>' in html.replace(' class="wp-block-paragraph"', '') and 'wp-block-latest-posts' not in html and '[gallery]' not in html
+
+
+PROBE = r"""<?php
+/* Writes down every execution of a block, a shortcode or an embed. */
+function docs_probe($kind) {
+    file_put_contents(WP_CONTENT_DIR . '/probe.log', $kind . "\n", FILE_APPEND);
+    return 'PROBE-' . $kind;
+}
+add_action('init', function () {
+    register_block_type('probe/run', ['render_callback' => fn() => docs_probe('block')]);
+    add_shortcode('probe', fn() => docs_probe('shortcode'));
+});
+add_filter('pre_oembed_result', fn($result) => $result ?? docs_probe('embed'), PHP_INT_MAX);
+"""
+ACTIVE = ('<!-- wp:probe/run /--><!-- wp:group --><div class="wp-block-group"><!-- wp:probe/run /--></div><!-- /wp:group -->'
+          '<!-- wp:paragraph --><p>Vorher [probe] nachher</p><!-- /wp:paragraph -->\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\n')
+
+
+@pytest.fixture
+def executed(site):
+    """Returns what ran since the last call."""
+    probe, log = site.content / 'mu-plugins/probe.php', site.content / 'probe.log'
+    probe.write_text(PROBE)
+
+    def take():
+        lines = set(log.read_text().split()) if log.exists() else set()
+        log.unlink(missing_ok=True)
+        return lines
+    take()
+    yield take
+    probe.unlink()
+
+
+def test_rest_answers_never_execute_blocks_shortcodes_or_embeds(site, executed):
+    control = site.client('administrator').rest('POST', '/wp/v2/posts', {'title': 'Kontrolle', 'content': ACTIVE, 'status': 'publish'})
+    assert 'PROBE-' in control.json()['content']['rendered'] and executed() == {'block', 'shortcode', 'embed'}
+    # Otherwise the public feed would run it in later tests.
+    site.sql(f"DELETE FROM wp_posts WHERE ID = {control.json()['id']}")
+
+    author = site.client('subscriber')
+    page = create(author, 'Aktiv', ACTIVE)
+    assert executed() == set() and page['content']['raw'] == ACTIVE
+    route = f'/wp/v2/bioco-docs/{page["id"]}'
+    for role in ('subscriber', 'administrator'):
+        client = site.client(role)
+        answers = [client.rest('POST', route, {'content': ACTIVE + role}), client.rest('POST', route + '/autosaves', {'content': ACTIVE + role + ' auto'})]
+        version, autosave = (client.rest('GET', f'{route}/{kind}').json()[0]['id'] for kind in ('revisions', 'autosaves'))
+        for path in (route, '/wp/v2/bioco-docs', route + '/revisions', f'{route}/revisions/{version}', route + '/autosaves', f'{route}/autosaves/{autosave}'):
+            for query in ('', '?context=edit', '?_fields=id,content.rendered', '?_fields=content,excerpt', '?_embed=1&excerpt_length=9'):
+                answers.append(client.rest('GET', path + query))
+                if query == '?context=edit' and path != '/wp/v2/bioco-docs':
+                    data = answers[-1].json()
+                    assert 'wp:probe/run' in (data[0] if isinstance(data, list) else data)['content']['raw'], path
+        assert executed() == set(), role
+        for answer in answers:
+            assert answer.status == 200 and 'PROBE-' not in answer.text and '"rendered":"<' not in answer.text, answer.text[:500]
+
+
+def test_no_other_path_executes_blocks_shortcodes_or_embeds(site, executed):
+    author = site.client('subscriber')
+    page, untitled = create(author, 'Aktive Pfade', ACTIVE), create(author, '', ACTIVE)
+    draft = create(author, 'Aktiver Entwurf', ACTIVE, status='draft')
+    author.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}/autosaves', {'content': ACTIVE + ' auto'})
+    version = author.rest('GET', f'/wp/v2/bioco-docs/{page["id"]}/revisions').json()[0]['id']
+    for role in ('subscriber', 'administrator'):
+        client = site.client(role)
+        paths = ['/dokumentation/', '/dokumentation/?suche=Vorher', urlsplit(page['link']).path,
+                 '/wp-admin/edit.php?post_type=bioco_doc', '/wp-admin/edit.php?post_type=bioco_doc&mode=excerpt',
+                 f'/wp-admin/post.php?post={page["id"]}&action=edit', f'/wp-admin/revision.php?revision={version}',
+                 '/?feed=rss2&post_type=any', '/?s=Vorher&post_type=any', f'/?p={version}&preview=true']
+        for number in (page['id'], untitled['id'], draft['id']):
+            url = quote(f'{site.base}/?p={number}', safe='')
+            paths += [f'/?p={number}', f'/?p={number}&preview=true', f'/?p={number}&feed=rss2', f'/?p={number}&embed=true',
+                      f'/dokumentation/?seite={number}', f'/dokumentation/?seite={number}&preview=true', f'/wp-json/oembed/1.0/embed?url={url}']
+        for path in paths:
+            response = client.get(path)
+            assert response.status < 500 and executed() == set(), (role, path)
+            assert 'PROBE-' not in response.text, (role, path)
+        for context in ('view', 'edit'):
+            client.rest('GET', f'/wp/v2/block-renderer/probe/run?context={context}&post_id={page["id"]}')
+            assert executed() == set(), role
+        for action in ('parse-embed', 'parse-media-shortcode'):
+            client.request('POST', '/wp-admin/admin-ajax.php', {'action': action, 'post_ID': page['id'], 'type': 'embed',
+                                                                 'shortcode': '[embed]https://www.youtube.com/watch?v=dQw4w9WgXcQ[/embed]'})
+            assert executed() == set(), (role, action)
+
+
+def test_code_of_other_plugins_cannot_execute_the_text(site, executed):
+    """SEO plugins and page builders render the current post with these functions."""
+    page = create(site.client('subscriber'), 'Fremder Aufruf', ACTIVE)
+    code = ("wp_set_current_user(1); $GLOBALS['post'] = get_post(%d); setup_postdata($GLOBALS['post']); $text = $GLOBALS['post']->post_content;"
+            "echo do_shortcode($text), do_blocks($text), apply_filters('the_content', $text), get_the_excerpt($GLOBALS['post']);")
+    assert 'PROBE-' not in site.php(code % page['id']) and executed() == set()
 
 
 def test_reading_view_has_sections_search_contents_and_edit_link(site):

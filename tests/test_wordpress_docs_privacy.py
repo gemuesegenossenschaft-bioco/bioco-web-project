@@ -172,11 +172,6 @@ def test_login_never_leads_to_a_foreign_address(site):
 
 
 def test_pages_stay_private_when_a_rollback_removes_the_plugin(site):
-    plugin = site.content / 'mu-plugins/bioco-docs'
-    away = site.root.parent / 'bioco-docs'
-    plugin.rename(away)
-    try:
+    with site.without_plugin():
         assert leaking_probes(site) == {}
-    finally:
-        away.rename(plugin)
     assert site.client('subscriber').get(f'/dokumentation/geheimpublish-{SECRET}/').status == 200

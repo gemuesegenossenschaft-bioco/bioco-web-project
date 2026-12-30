@@ -8,6 +8,7 @@ Optional: BIOCO_DOCS_PLUGINS, directories of further plugins separated by ':'.
 Each site gets its own copy of core, its own database and its own port.
 Only names starting with bioco_docs_test_ are ever created or dropped.
 """
+from contextlib import contextmanager
 import http.cookiejar
 import json
 import os
@@ -207,6 +208,16 @@ class Site:
                 'echo json_encode($r === true ? [] : $r->fetch_all(MYSQLI_ASSOC));')
         return json.loads(self.run_php('-r', code, '--', json.dumps(
             [self.db_host, self.db_user, self.db_password, name, int(self.db_port)]), statement))
+
+    @contextmanager
+    def without_plugin(self):
+        """The state after a rollback to a release without the documentation."""
+        plugin, away = self.content / 'mu-plugins/bioco-docs', self.root.parent / 'bioco-docs'
+        plugin.rename(away)
+        try:
+            yield
+        finally:
+            away.rename(plugin)
 
     def client(self, role=None):
         client = Client(self.base)

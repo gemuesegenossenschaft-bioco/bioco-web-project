@@ -73,6 +73,8 @@ def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=No
               if row.get('__typename') == 'CheckRun'}
     required = {'WordPress tests', 'WordPress PHP and shell lint',
                 'WordPress generation and conformance'}
+    if git('ls-tree', commit, '--', *ADDED_LATER):
+        required.add('WordPress documentation')
     if any(checks.get(name) != 'SUCCESS' for name in required):
         fail('Required reviewed PR checks did not all pass.')
     kind, identifier = match[2], match[3]

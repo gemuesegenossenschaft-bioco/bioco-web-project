@@ -120,6 +120,27 @@ function bioco_docs_only_allowed(array $blocks): array {
     return $blocks;
 }
 
+/**
+ * The same limit for code that renders the current page some other way: excerpts in the
+ * page list, previews, SEO plugins. Blocks outside the list, shortcodes and embeds give
+ * nothing. The three filters share their meaning: any other value than the default stops.
+ */
+add_filter('pre_render_block', 'bioco_docs_stop_block', PHP_INT_MAX, 2);
+function bioco_docs_stop_block($result, $block = []) {
+    $name = $block['blockName'] ?? null;
+    return $name !== null && !in_array($name, bioco_docs_blocks(), true) && bioco_docs_is_current() ? '' : $result;
+}
+
+add_filter('pre_do_shortcode_tag', 'bioco_docs_stop_code', PHP_INT_MAX);
+add_filter('pre_oembed_result', 'bioco_docs_stop_code', PHP_INT_MAX);
+function bioco_docs_stop_code($result) {
+    return bioco_docs_is_current() ? '' : $result;
+}
+
+function bioco_docs_is_current(): bool {
+    return ($GLOBALS['post'] ?? null) instanceof WP_Post && bioco_docs_page_id($GLOBALS['post']) > 0;
+}
+
 function bioco_docs_render(?WP_Post $page, string $search, bool $missing): void {
     $pages = bioco_docs_pages();
     $title = $page ? bioco_docs_title($page) : ($missing ? 'Seite nicht gefunden' : ($search !== '' ? 'Suche' : 'Dokumentation'));
