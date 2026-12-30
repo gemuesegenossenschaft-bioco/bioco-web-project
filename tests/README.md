@@ -135,32 +135,43 @@ replacements documented), `replaced` (rewritten as behavioural tests), `new` (ad
 
 | File | Status | Behaviour |
 | --- | --- | --- |
-| `test_wordpress_visible_elements.py` | new, required by name (#307) | Runs a temporary copy of the deployed mu-plugin loader, all owned plugins and the `bioco-divi` theme in 13 request states and executes every registered callback. Every module, block, shortcode, hook callback and theme template needs one owner in `visible_elements/owners.json`. Controlled violations are planted in temporary copies. |
+| `test_wordpress_visible_elements.py` | new, required by name and case (#307) | Runs a temporary copy of the deployed mu-plugin loader, all owned plugins and the `bioco-divi` theme in 14 request states and executes every registered callback. Every module, block, shortcode, hook callback and theme template needs one owner in `visible_elements/owners.json`. Controlled violations are planted in temporary copies. |
 
 `visible_elements/__init__.py` explains the owner classes and the frozen exception
-list. A failure names the element and its file and line. To resolve it:
+list. A failure names the element, its file and line, and the owner classes that fit. To resolve it:
 
-- New element: build it as a Divi module and record it with owner `divi`.
-- New hook callback: record it as `not_visible` if visitors never see its result, or as `record` with a `reason` if it supplies record values.
+- New shortcode, block or template: build it as a Divi module instead.
+- New Divi module: record it with owner `divi`. Its `module.json` must offer at least one content field.
+- New hook callback: record it as `not_visible` if the page stays the same, or as `record` with a `reason` if it supplies values from a WordPress record. Callbacks on administration hooks are `not_visible`.
 - Changed closure: check that its owner is still right, then update `fingerprint`.
 - Unobserved call: register without the condition, or add the missing state or stand-in to `visible_elements`.
-- Removed or converted exception: delete or change its entry and lower `EXCEPTION_LIMIT`.
-- Renamed exception, for example after moving a file: this needs a new frozen list and digest, so explain it in the PR.
+- Call that cannot be traced: write the element name and the function name into the call. A loop over files or a fixed list may stay if `dynamic_sites` names its data source and a `reason`; it must then register exactly that set. A helper that receives the element as a parameter is always refused.
+- Removed exception: delete its entry and lower `EXCEPTION_LIMIT`. If the element stays in the code with another owner, also add it to `reclassified` with `id`, `to`, `reason` and `issue`.
+- Renamed exception, for example after moving a file: this needs a new frozen list and digest, and the comparison with the base branch fails. Explain it in the PR.
 
-`check-required-tests.py` lists every test of this module by name. Removing the module,
-one of its tests or its entry in `wordpress-required-tests.json` fails the gate.
+`visible_elements/history.py` compares both exception lists with the base branch: the
+merge base with `origin/wordpress`, or the first parent of the merge commit in a pull request.
+Without a base the test is skipped, and the gate rejects a skipped required test. In a pull
+request it fails.
+
+`check-required-tests.py` lists every test and every parametrised case of this module. Dropping
+the module, a test, a case or the entry in `wordpress-required-tests.json` fails the gate.
 
 The PHP process has no network, mail, process or file-write functions and stops after
-30 seconds. This contains accidents in owned code; it is not a sandbox for hostile code.
+30 seconds. It runs on a copy, links out of the owned directories are refused, and
+`open_basedir` limits PHP's file functions to that copy. This contains accidents in owned
+code; it is not a sandbox for hostile code.
 
 What the guard does not cover:
 
+- Edits to the guard itself. Deleting a test together with its name in the gate, extending the frozen list together with its digest, or changing the workflow are coordinated edits. The comparison with the base branch catches some of them, but it is part of the same pull request. Only review and branch protection (#226) can stop them.
 - New output inside an already recorded named callback, block, shortcode, module or template. Visible text from editor fields belongs to #308.
 - Markup that JavaScript adds in the browser, such as the consent panel.
-- Whether Divi can really save, reopen and render an element. That belongs to #311.
+- Whether Divi can really save, reopen and render an element. A content field in `module.json` shows only that a field is declared; editor behaviour belongs to #311.
 - The inactive fallback theme `bioco`.
-- Whether a `record` entry is true. The check for `not_visible` entries runs each callback with stand-in values, so output behind an unusual value goes unnoticed. Callbacks on administration hooks are exempt from that check.
-- Registrations whose function name is computed at runtime, and a second element registered through a helper whose call was already observed.
+- Whether a `record` entry, a `reason` or a `dynamic_sites` entry is true.
+- Complete proof of `not_visible`. Callbacks run with example values, and any output or changed text fails. Not noticed: output that needs an unusual value, arrays returned to hooks that `recorder.php` does not list as display filters, objects or globals changed in place, and styles or scripts that a callback enqueues. Callbacks on administration hooks are exempt.
+- Function names assembled in ways other than those the self-tests plant, for example a computed string handed to `array_map`.
 
 ### Shell, navigation & chrome
 
