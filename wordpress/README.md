@@ -64,6 +64,8 @@ cp .env.example .env   # fill DB + salts (https://roots.io/salts.html)
 ```
 
 ## Deploy to staging
+How code moves from staging to production (German): [`docs/release-ablauf.md`](docs/release-ablauf.md).
+
 The single entry point is `scripts/release-wordpress-staging.sh`; follow
 `RUNBOOK-SOFTACULOUS.md`. Local runs and `.github/workflows/deploy-wordpress-staging.yml` invoke the
 same implementation. Dry-run is the default; `--apply` performs database backup, owned-code sync,
