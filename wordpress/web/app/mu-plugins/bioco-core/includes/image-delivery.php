@@ -72,16 +72,24 @@ function bioco_image_delivery_is_json_ld(string $attributes): bool {
 
 /**
  * Undo the plugin's replacement: own loader + longest run up to one of the
- * enabled source extensions + suffix. The filter webpc_passthru_url_nocache drops the suffix.
+ * enabled source extensions + suffix. The filter webpc_passthru_url_nocache
+ * drops the suffix.
  */
 function bioco_image_delivery_unwrap_urls(string $text, string $loader, array $extensions): string {
     $extensions = implode('|', array_map(static fn ($extension) => preg_quote($extension, '~'), $extensions));
+    $suffix = '&(?:amp;|#0*38;)nocache=1';
+    $has_suffix = (bool) apply_filters('webpc_passthru_url_nocache', true);
 
-    return preg_replace(
-        // The loader repeats when the text went through the plugin more than once.
-        '~(?:' . preg_quote($loader, '~') . '\?src=)+'
-        . '(https?://[^\s()"\']+/wp-content/[^\s()"\']+\.(?:' . $extensions . '))(?:&(?:amp;|#0*38;)nocache=1)*~',
-        '$1',
+    return preg_replace_callback(
+        '~((?:' . preg_quote($loader, '~') . '\?src=)+)'
+        . '(https?://[^\s()"\']+/wp-content/[^\s()"\']+\.(?:' . $extensions . '))((?:' . $suffix . ')*)~',
+        static function (array $match) use ($suffix, $has_suffix): string {
+            // Text that went through the plugin more than once has one loader
+            // and one suffix per pass. Any further nocache belongs to the URL.
+            $passes = $has_suffix ? substr_count($match[1], '?src=') : 0;
+
+            return $match[2] . preg_replace('~' . $suffix . '~', '', $match[3], $passes);
+        },
         $text
     ) ?? $text;
 }

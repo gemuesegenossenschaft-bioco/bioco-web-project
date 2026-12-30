@@ -78,7 +78,7 @@ function add_action($hook, $callback, $priority = 10) {
 }
 function is_admin() { return ADMIN_REQUEST; }
 function get_option($name) { return $name === 'webpc_settings' ? ['loader_type' => 'LOADING_MODE', 'extensions' => explode('|', 'EXTENSIONS')] : false; }
-function apply_filters($hook, $value) { return $hook === 'webpc_server_errors' ? json_decode('SERVER_ERRORS') : $value; }
+function apply_filters($hook, $value) { return $hook === 'webpc_server_errors' ? json_decode('SERVER_ERRORS') : ($hook === 'webpc_passthru_url_nocache' ? 'NOCACHE_SUFFIX' !== '' : $value); }
 require 'CALLBACK';
 if (PLUGIN_ACTIVE && 'LOADING_MODE' === 'passthru' && 'SERVER_ERRORS' === '[]') {
     add_action('init', [new \\WebpConverter\\Loader\\PassthruLoader(), 'start_buffering']);
@@ -109,6 +109,8 @@ def json_ld(url):
 @pytest.mark.parametrize('name', [
     'hof.jpg', 'hof.jpg?v=1', 'hof.jpg?fallback=mini.jpg', 'obst&amp;gemuese.jpg', 'a&#038;b.png', 'hof.jpg?a=1&amp;nocache=1&amp;fallback=mini.jpg',
     'hof.jpg.gif', 'hof.jpg?preview=small.gif', 'hof.gif', 'hof.gif?poster=hof.jpg',
+    'hof.jpg?fallback=mini.jpg&amp;nocache=12', 'hof.jpg?fallback=mini.jpg&amp;nocache=1',
+    'hof.jpg?fallback=mini.jpg&amp;nocache=1&amp;nocache=1', 'hof.jpg2',
     'hof.1600x0.jpeg',
 ])
 def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images(name, suffix, extensions):
@@ -137,9 +139,16 @@ def test_passthru_mode_keeps_canonical_urls_in_the_image_sitemap(prolog, entries
     assert unchanged
 
 
-def test_repeated_passthru_prefixes_are_removed_from_metadata():
-    nested = f'{DOCTYPE}<meta property="og:image" content="{WRAPPED}&#038;nocache=1">'
-    assert rendered_page(nested)[0] == f'{DOCTYPE}<meta property="og:image" content="{PHOTO}">'
+@pytest.mark.parametrize('name', ['hof.jpg', 'hof.jpg?fallback=mini.jpg&amp;nocache=12',
+                                  'hof.jpg?fallback=mini.jpg&#038;nocache=1'])
+@pytest.mark.parametrize('suffix', ['&amp;nocache=1', '&#038;nocache=1', ''])
+@pytest.mark.parametrize('earlier', [1, 5])
+def test_each_earlier_pass_of_the_plugin_is_undone_once(earlier, suffix, name):
+    """/mitmachen holds an image that went through the plugin six times."""
+    end = name.rindex('.jpg') + 4
+    wrapped = PASSTHRU * earlier + UPLOADS + name[:end] + suffix * earlier + name[end:]
+    page = f'{DOCTYPE}<meta property="og:image" content="{wrapped}">'
+    assert rendered_page(page, suffix=bool(suffix))[0] == f'{DOCTYPE}<meta property="og:image" content="{UPLOADS}{name}">'
 
 
 @pytest.mark.parametrize('url', [
