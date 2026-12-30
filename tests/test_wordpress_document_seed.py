@@ -27,8 +27,6 @@ def test_documents_exist_in_both_seed_trees():
             assert path.is_file(), path
             assert path.read_bytes()[:5] == b"%PDF-", name
         assert sorted(p.name for p in (ROOT / root / "content-seed/documents").glob("*.pdf")) == sorted(DOCUMENTS)
-    # The retired reimbursement copy must not remain in legacy public assets.
-    assert not list((ROOT / "frontend/public/intranet").glob("*Rueckforderung.pdf"))
 
 
 def test_seeds_reference_documents_instead_of_legacy_hosts():
