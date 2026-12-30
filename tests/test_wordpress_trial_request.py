@@ -43,7 +43,8 @@ function wp_date($format) {return '2026-12-30';}
 function wp_json_encode(...$args) {return json_encode(...$args);}
 function sanitize_text_field($value) {return trim(preg_replace('/\s+/',' ',strip_tags($value)));}
 function sanitize_textarea_field($value) {return trim(strip_tags($value));}
-function sanitize_email($value) {return $value;}
+// Like WordPress: silently drops characters that an address may not contain.
+function sanitize_email($value) {return preg_replace('/[^a-zA-Z0-9.@_+-]/','',$value);}
 function is_email($value) {return filter_var($value,FILTER_VALIDATE_EMAIL);}
 function wp_unslash($value) {return $value;}
 function wp_remote_post($url,$args) {$GLOBALS['network'][]=[$url,$args['body']['response']]; return ['code'=>200,'body'=>json_encode(['success'=>$args['body']['response']==='valid-token'])];}
@@ -155,10 +156,11 @@ def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported(
 
 @pytest.mark.parametrize('field,value', [
     *[(field, value) for field in ('name', 'email', 'phone', 'depot', 'start_date') for value in (None, '', '  ', [], ['Baden'], 5, True)],
-    ('name', '<b></b>'), ('email', 'keine-adresse'),
+    ('name', '<b></b>'), ('email', 'keine-adresse'), ('email', 'gabi müller@example.test'), ('email', 'gabi(x)@example.test'), ('email', 'gabi@exam ple.test'),
     ('depot', 'Erfundenes Depot'), ('depot', 'Intern'), ('depot', 'Entwurf'), ('depot', 'baden'), ('depot', 'Baden\n'),
     ('start_date', '2027-02-30'), ('start_date', '2027-03'), ('start_date', '01.03.2027'), ('start_date', '2026-12-29'),
     ('start_date', '2027-03-01\n'), ('start_date', '0000-00-00'),
+    ('start_date', '\0'), ('start_date', '\x002027-03-01'), ('start_date', '2027-\x0003-01'), ('start_date', '2027-03-01\0'),
     ('notes', ['x']), ('notes', 5),
     ('privacy_accept', False), ('privacy_accept', None), ('privacy_accept', 'false'), ('privacy_accept', 1),
     ('submissionId', None), ('submissionId', ''), ('submissionId', 'zu-kurz'), ('submissionId', ['a' * 32]), ('submissionId', 'a' * 32 + '\n'),
@@ -198,6 +200,14 @@ def test_depot_names_match_what_the_browser_submits():
     result = submit(valid(depot='Müller & Co'))
     assert result['responses'][0]['status'] == 200
     assert 'Gewünschtes Depot: Müller & Co' in result['mails'][0]['body']
+
+
+@pytest.mark.parametrize('title,name', [('A &amp; B', 'A & B'), ('A &amp;amp; B', 'A &amp; B'), ('&amp;#65;', '&#65;'),
+    ('Baden\r\nNord', 'Baden Nord'), ('  Baden \t Süd ', 'Baden Süd'), ('Baden\u00a0West', 'Baden West')])
+def test_depot_title_becomes_one_line_of_plain_text(title, name):
+    result = submit(valid(depot=name), depots=[{'name': title}])
+    assert result['responses'][0]['status'] == 200
+    assert next(iter(result['records'].values()))['data']['depot'] == name
 
 
 def test_without_depot_records_no_request_can_be_accepted():

@@ -13,7 +13,7 @@ function bioco_forms_trial_request_validate(array $body): array {
     $data = [
         'submissionId' => $text('submissionId'),
         'name' => sanitize_text_field($text('name')),
-        'email' => sanitize_email(trim($text('email'))),
+        'email' => trim($text('email')),
         'phone' => sanitize_text_field($text('phone')),
         'depot' => $text('depot'),
         'start_date' => $text('start_date'),
@@ -22,9 +22,10 @@ function bioco_forms_trial_request_validate(array $body): array {
     ];
     if (!preg_match('/^[a-f0-9-]{32,64}$/D', $data['submissionId'])) $errors['submissionId'] = bioco_forms_message('shared', 'generic');
     foreach (['name', 'phone'] as $field) if ($data[$field] === '') $errors[$field] = $required;
-    if (!is_email($data['email'])) $errors['email'] = bioco_forms_message('shared', 'email');
+    // sanitize_email() drops characters, so the reply could go to another address.
+    if (!is_email($data['email']) || sanitize_email($data['email']) !== $data['email']) $errors['email'] = bioco_forms_message('shared', 'email');
     if (!in_array($data['depot'], bioco_catalog_names('depots'), true)) $errors['depot'] = $required;
-    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $data['start_date']);
+    $date = preg_match('/^\d{4}-\d{2}-\d{2}$/D', $data['start_date']) ? DateTimeImmutable::createFromFormat('!Y-m-d', $data['start_date']) : false;
     if (!$date || $date->format('Y-m-d') !== $data['start_date'] || $data['start_date'] < wp_date('Y-m-d')) $errors['start_date'] = $required;
     if (isset($body['notes']) && !is_string($body['notes'])) $errors['notes'] = bioco_forms_message('shared', 'generic');
     if (($body['privacy_accept'] ?? null) !== true) $errors['privacy_accept'] = bioco_forms_message('shared', 'privacy');

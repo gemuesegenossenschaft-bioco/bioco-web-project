@@ -26,8 +26,9 @@ $posts=[]; $deleted=[]; $terms=[];
 function add_action(...$args) {}
 function wp_unique_id($prefix) {static $n=0; return $prefix.++$n;}
 function wp_json_encode($v,$flags=0) {return json_encode($v,$flags);}
-function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
-function esc_html($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
+// Like WordPress: existing entities are not encoded a second time.
+function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8',false);}
+function esc_html($v) {return esc_attr($v);}
 function wp_kses_post($v) {return $v;}
 function wp_slash($v) {return $v;}
 function wp_date($format) {return '2026-12-30';}
@@ -222,6 +223,17 @@ def test_visitor_sends_a_request_retries_safely_and_sees_no_promise(browser, ren
                          'notes': 'Gerne ab März', 'privacy_accept': True, 'captchaToken': 'fixture-token'}
         assert page.get_by_text('keine Zusage').is_visible() and button.is_hidden()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    finally:
+        context.close()
+
+
+def test_browser_submits_exactly_the_record_names(browser):
+    names = ['A & B', 'A &amp; B', '&#65;', '&#x41;', '&lt;b&gt;', '<b>', '"Süd" \'West\'', '&eacute;']
+    page, context = open_page(browser, run(depots=names)['public'])
+    try:
+        options = page.get_by_label('Gewünschtes Depot *').locator('option')
+        assert options.evaluate_all('(all)=>all.map(o=>o.value)') == ['', *names]
+        assert options.evaluate_all('(all)=>all.map(o=>o.textContent)') == ['Bitte wählen', *names]
     finally:
         context.close()
 

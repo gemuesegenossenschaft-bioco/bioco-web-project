@@ -14,8 +14,9 @@ wp bioco trial-request-layout --apply --user=ADMINISTRATOR_LOGIN
 ```
 
 Der Befehl legt nur den Library-Eintrag «BIOCO Probeabo-Anfrage» an. Er ändert
-keine Seite und überschreibt kein bestehendes Layout. Danach im Divi Builder die
-Sektion aus der Library einfügen. Titel, Texte, Beschriftungen, Reihenfolge,
+keine Seite und überschreibt kein bestehendes Layout. Danach im Divi Builder
+über «Add Layout» → «Saved Layouts» das Layout wählen und «Replace Existing
+Content» ausschalten, sonst ersetzt es den Seiteninhalt. Titel, Texte, Beschriftungen, Reihenfolge,
 Gestaltung und Meldungen sind gewöhnliche Divi-Inhalte.
 
 Das Depot-Feld zeigt die Namen der veröffentlichten, öffentlichen Depot-Einträge
@@ -25,7 +26,7 @@ keine Wirkung. Ohne Depot-Einträge bleibt das öffentliche Formular gesperrt.
 ## Verarbeitung
 
 `POST /wp-json/bioco/v1/trial-request` prüft zuerst Turnstile, dann alle Felder.
-Pflicht sind Name, E-Mail, Telefon, Depot, Startdatum (ab heute) und die
+Pflicht sind Name, E-Mail, Telefon, Depot, Startdatum (nicht in der Vergangenheit) und die
 Datenschutz-Zustimmung; Bemerkungen sind freiwillig.
 
 Die Anfrage wird vor dem Mailversand gespeichert, wie bei den
