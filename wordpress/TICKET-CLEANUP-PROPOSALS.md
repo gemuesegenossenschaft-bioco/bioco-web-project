@@ -1,6 +1,6 @@
 # Proposed ticket cleanup, 9 October 2026
 
-Ticket-body and label proposals only. PR #198 contains the independent implementation slices; issue bodies and labels remain unchanged. Based on the GLM 5.3 Flash first pass in `open-issues-audit-2026-10-09.md`, issue bodies and comments, implementation baseline `origin/wordpress` at b0c65f9, and saved public HTML.
+Ticket-body and label proposals only. PR #198 contains the independent implementation slices; issue bodies and labels remain unchanged. Based on the GLM 5.3 Flash first pass in `open-issues-audit-2026-10-09.md`, issue bodies and comments, implementation baseline `origin/wordpress` at d9ee7b8, and saved public HTML.
 
 The initial audit covered 27 open issues. A final refresh found #195 closed by its separate membership work, leaving 26 open issues. None of the remaining issues has enough evidence here for unconditional closure. Missing evidence is a verification task, not proof that implementation is absent.
 
@@ -78,7 +78,7 @@ Proposals are complete for review. Publishing revised bodies, labels, dependenci
 ## Worktree results, PR #198
 
 Implemented independent slices of #138, #142, #147, #165, #174 and #175 in
-`fix/open-issues-completion`, based on b0c65f9. GLM 5.3 Flash performed the initial
+`fix/open-issues-completion`, based on d9ee7b8. GLM 5.3 Flash performed the initial
 verification. Kimi returned HTTP 403 `access_terminated_error`; the user explicitly
 authorized Codex instead. No quota exhaustion was claimed.
 
@@ -109,7 +109,7 @@ The missing content/service inputs remain excluded under the user's instruction.
 
 The current instruction authorizes execution of open issues, excludes #199-#215,
 and asks for status checks on #216 and #217. All changes from this pass belong to
-one PR based on `wordpress` at `29fc0ed`. The original dirty checkout is preserved.
+one PR based on `wordpress` at `1c967a3`. The original dirty checkout is preserved.
 The client agreed to defer missing inputs but supplied no destination, PDFs,
 contacts, pickup-time decision or approved content/SEO decisions.
 
@@ -142,7 +142,7 @@ contacts, pickup-time decision or approved content/SEO decisions.
 | #176 | Approved PDFs and the 15:00/16:00 decision remain missing. No substitute documents or pickup-time changes invented. |
 | #177 | Approved BG, ELKI and Kräutergruppe contact methods remain missing. No personal contacts invented. |
 
-PR #216 is open and unmerged at `06fb6b6` at the final check. CodeRabbit is
+PR #216 is open and unmerged at `4dc376b` at the final check. CodeRabbit is
 successful and the PR is mergeable. Production React returned HTTP 200 on the
 final check, improving on the earlier 404. The PR still requires its final
 acceptance and merge disposition. This pass does not merge or extend it because

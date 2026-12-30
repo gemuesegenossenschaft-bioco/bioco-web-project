@@ -39,7 +39,7 @@ Compare two ways to preserve the accepted saved-value boundary:
 | Keep a frozen versioned compatibility snapshot | Existing `build()` callers stay unchanged | The historical snapshot must remain immutable and explicitly versioned. |
 
 Use `scripts/contracts/event-fields-v1.json`, copied from the accepted native
-schema at `4988ecc`. Only ACF defines current controls, defaults and generated
+schema at `4262156`. Only ACF defines current controls, defaults and generated
 runtime fields. This snapshot constrains compatibility; it never generates
 current output and normal generation never rewrites it. Both build and `--check`
 compare current definitions against the snapshot as well as existing generated

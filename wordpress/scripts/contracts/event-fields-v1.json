@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceCommit": "4988ecc02b5959f258d25aef9ed332e7e46d5208",
+  "sourceCommit": "4262156094ae28e2c49300661b840cf603412788",
   "purpose": "Frozen saved-value compatibility only. Never generated; ACF defines current fields. Preserve this version when evolving the contract.",
   "components": {
     "events_feed": {
