@@ -160,9 +160,12 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
         } else {
             $html .= '<select' . $attributes . '>';
             if (!$exact) $html .= '<option value="">' . esc_html($values['placeholder'] ?? '') . '</option>';
-            // Record names are plain text: esc_attr() would keep an entity in a name and the browser would submit another name.
-            $escape = $catalog === null ? 'esc_attr' : static fn(string $text): string => htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
-            foreach ($options as $option) $html .= '<option value="' . $escape($option['value']) . '"' . ($default === $option['value'] ? ' selected' : '') . '>' . $escape($option['label']) . '</option>';
+            foreach ($options as $option) {
+                // Record names are plain text: esc_attr() would keep an entity in a name and the browser would submit another name.
+                $value = $catalog === null ? esc_attr($option['value']) : htmlspecialchars($option['value'], ENT_QUOTES, 'UTF-8');
+                $text = $catalog === null ? esc_html($option['label']) : htmlspecialchars($option['label'], ENT_QUOTES, 'UTF-8');
+                $html .= '<option value="' . $value . '"' . ($default === $option['value'] ? ' selected' : '') . '>' . $text . '</option>';
+            }
             $html .= '</select>';
         }
     } else {
