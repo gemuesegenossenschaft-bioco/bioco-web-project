@@ -24,6 +24,8 @@ Die Website läuft mit WordPress und Divi 5. Dieses Repository enthält den eige
 | `tests/` | Automatisierte Tests |
 | `skills/` | Arbeitsanleitungen für Coding-Agents |
 
+Die README-Dateien in beiden `content-seed`-Ordnern enthalten historische Hinweise zum früheren System: `cms/migrations/`, die Tests unter `frontend/tests/`, `site/templates/component-registry.json` und das ProcessWire-Bildfeld gibt es nicht mehr. Schema und Inhaltsregeln gelten weiterhin.
+
 ## Inhalte bearbeiten
 
 Texte, Bilder und Layouts werden in WordPress und Divi bearbeitet. Ein normales Code-Release überschreibt keine redaktionellen Inhalte. Der Import der Startinhalte ist ein eigener Vorgang.
