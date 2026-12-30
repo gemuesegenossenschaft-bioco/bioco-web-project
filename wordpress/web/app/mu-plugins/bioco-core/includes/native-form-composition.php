@@ -133,7 +133,8 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
     if ($spec['type'] === 'select') {
         $catalog = isset($spec['catalog']) ? bioco_form_catalog_options($spec['catalog']) : null;
         $options = $catalog ?? $values['options'] ?? [];
-        $radio = ($values['choice_layout'] ?? '') === 'radio';
+        // Catalog fields are always a list, as in the editor.
+        $radio = $catalog === null && ($values['choice_layout'] ?? '') === 'radio';
         if (!array_is_list($options) || ($radio && !in_array('radio', $spec['presentations'] ?? [], true))) return '';
         $exact = $catalog === null && ($values['exact_options'] ?? '') === 'on';
         foreach ($options as $option) {

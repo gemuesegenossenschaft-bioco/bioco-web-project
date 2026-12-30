@@ -60,11 +60,13 @@ function bioco_forms_handle_trial_request(WP_REST_Request $request) {
     }
 
     ['data' => $data, 'errors' => $errors] = bioco_forms_trial_request_validate($body);
-    if ($errors) {
+    $id = hash('sha256', $data['submissionId']);
+    // The depot list and the date may change between a stored request and its retry.
+    $retry = !array_diff(array_keys($errors), ['depot', 'start_date']) && bioco_forms_submission_stored(BIOCO_TRIAL_REQUEST_KEY . $id, $data);
+    if ($errors && !$retry) {
         return new WP_REST_Response(['success' => false, 'error' => $GLOBALS['bioco_forms_missing_fields_error'], 'fieldErrors' => $errors], 400);
     }
 
-    $id = hash('sha256', $data['submissionId']);
     $record = bioco_forms_submission_accept(BIOCO_TRIAL_REQUEST_KEY . $id, $data, 'probeabo-' . $id);
     if ($record['status'] !== 'accepted') {
         return new WP_REST_Response([

@@ -25,6 +25,10 @@ function bioco_forms_submission_accept(string $key, array $data, string $receipt
     return $existing + ['replayed' => true];
 }
 
+function bioco_forms_submission_stored(string $key, array $data): bool {
+    return (get_option($key, [])['fingerprint'] ?? '') === hash('sha256', wp_json_encode($data));
+}
+
 function bioco_forms_submission_notification(string $key, bool $sent): void {
     $record = get_option($key, []);
     if (($record['adapter'] ?? '') !== 'local') return;

@@ -39,7 +39,7 @@ function metadata_exists($type,$id,$key) {return $key==='depot_public' && isset(
 function get_post_meta($id,$key,$single) {return $key==='depot_public' ? $GLOBALS['scenario']['depots'][$id]['public'] : '';}
 function home_url($path='') {return 'https://bioco.ch'.$path;}
 function wp_get_environment_type() {return 'production';}
-function wp_date($format) {return '2026-12-30';}
+function wp_date($format) {return $GLOBALS['today'] ?? '2026-12-30';}
 function wp_json_encode(...$args) {return json_encode(...$args);}
 function sanitize_text_field($value) {return trim(preg_replace('/\s+/',' ',strip_tags($value)));}
 function sanitize_textarea_field($value) {return trim(strip_tags($value));}
@@ -84,7 +84,7 @@ require 'wordpress/web/app/mu-plugins/bioco-forms/bioco-forms.php';
 foreach ($hooks['rest_api_init'] as $callback) $callback();
 $route=$routes['bioco/v1/trial-request'];
 $responses=[];
-foreach ($scenario['items'] as $item) {$r=$route['callback'](new WP_REST_Request($item)); $responses[]=['status'=>$r->status,'data'=>$r->data];}
+foreach ($scenario['items'] as $index=>$item) {if ($index && isset($scenario['later'])) {$today=$scenario['later']['today'] ?? null; $scenario['depots']=$scenario['later']['depots'] ?? $scenario['depots'];} $r=$route['callback'](new WP_REST_Request($item)); $responses[]=['status'=>$r->status,'data'=>$r->data];}
 foreach ($scenario['foreign'] ?? [] as $key=>$value) $options[$key]=$value;
 foreach ($hooks['admin_menu'] as $callback) if ((new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/trial-request.php')
     || (new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/membership.php')) $callback();
@@ -142,6 +142,16 @@ def test_retry_returns_the_same_receipt_without_second_record_or_mail():
     result = submit(valid(), valid())
     assert result['responses'][0] == result['responses'][1]
     assert len(result['records']) == len(result['mails']) == 1
+
+
+@pytest.mark.parametrize('later', [{'depots': [{'name': 'Umbenannt'}]}, {'depots': []}, {'today': '2027-03-02'}])
+def test_retry_succeeds_after_the_depot_list_or_the_day_changed(later):
+    result = submit(valid(), valid(), later=later)
+    assert result['responses'][0] == result['responses'][1] and result['responses'][1]['status'] == 200
+    assert len(result['records']) == len(result['mails']) == 1
+    for other in ({'submissionId': 'c' * 32}, {'notes': 'Geändert'}, {'privacy_accept': False}, {'email': 'falsch'}):
+        changed = submit(valid(), valid(**other), later=later)
+        assert [r['status'] for r in changed['responses']] == [200, 400] and len(changed['records']) == 1
 
 
 def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported():

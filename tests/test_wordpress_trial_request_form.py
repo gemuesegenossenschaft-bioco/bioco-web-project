@@ -75,7 +75,7 @@ foreach ($scenario['import'] ?? [] as $apply) {
 $blocks=parse_blocks(bioco_trial_request_layout_definition()['content']);
 echo json_encode(['blocks'=>$blocks,'public'=>render($blocks,'public'),'inert'=>render($blocks,'inert'),
     'renamed'=>bioco_form_render_part('form-field',['field'=>'trial-request.depot','label'=>'Depot','placeholder'=>'Bitte wählen','default_value'=>'Umbenannt','exact_options'=>'on','options'=>[['value'=>'Veraltet','label'=>'Veraltet']]],'public'),
-    'preselected'=>bioco_form_render_part('form-field',['field'=>'trial-request.depot','label'=>'Depot','default_value'=>'Baden'],'public'),
+    'preselected'=>bioco_form_render_part('form-field',['field'=>'trial-request.depot','label'=>'Depot','default_value'=>'Baden','choice_layout'=>'radio'],'public'),
     'steps'=>$steps,'posts'=>array_values($posts),'terms'=>$terms,'deleted'=>$deleted]);
 '''
 
