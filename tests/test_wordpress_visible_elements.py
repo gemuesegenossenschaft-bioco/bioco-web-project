@@ -8,13 +8,15 @@ copy of the record, and require the matching complaint.
 import copy
 import functools
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 import visible_elements
-from visible_elements import load_record, violations
+from visible_elements import history, load_record, violations
 
 
 THIS_TEST = f"tests/{Path(__file__).name}"
@@ -618,6 +620,123 @@ def test_an_element_cannot_have_two_owners(record):
 def test_record_stays_sorted_for_review(record):
     record["elements"].reverse()
     assert any("sortiert" in text for text in violations(record=record))
+
+
+# --- Comparison with the base branch ---------------------------------------
+
+def test_exceptions_only_shrink_against_the_base_branch():
+    base_ref = os.environ.get("GITHUB_BASE_REF")
+    try:
+        found = history.regressions(visible_elements.ROOT, base_ref)
+    except history.NoBase as error:
+        if base_ref:
+            pytest.fail(f"Kein Vergleich mit dem Basis-Branch möglich: {error}")
+        # check-required-tests.py rejects this skip.
+        pytest.skip(f"Kein Vergleich mit dem Basis-Branch möglich: {error}")
+    assert found == []
+
+
+class Repository:
+    """A clone whose origin/wordpress holds one exception and one retired exception."""
+
+    def __init__(self, root):
+        self.root = root
+        self.lists = {history.FROZEN: {"ids": ["a", "b"]},
+                      history.OWNERS: {"reclassified": [], "elements": [{"id": "a", "owner": "exception"}]}}
+        self.git("init", "-q", "-b", "work")
+        self.commit("start")
+        self.commit("base")
+        self.git("update-ref", "refs/remotes/origin/wordpress", "HEAD")
+
+    def git(self, *arguments):
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "-C", str(self.root), *identity, *arguments], check=True, capture_output=True)
+
+    def write(self):
+        for path, content in self.lists.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(json.dumps(content))
+
+    def commit(self, message):
+        self.write()
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+
+
+@pytest.fixture
+def repository(tmp_path):
+    root = tmp_path / "repository"
+    root.mkdir()
+    return Repository(root)
+
+
+def _gain(lists):
+    lists[history.FROZEN]["ids"].append("c")
+
+
+def _return(lists):
+    lists[history.OWNERS]["elements"].append({"id": "b", "owner": "exception"})
+
+
+def _relabel(lists):
+    lists[history.OWNERS]["elements"][0]["owner"] = "record"
+
+
+@pytest.mark.parametrize("change,expected", [
+    (_gain, "c: neu in der eingefrorenen Liste"), (_return, "b: Ausnahme, die im Basis-Branch keine ist"),
+    (_relabel, "a: im Basis-Branch Ausnahme, jetzt record"),
+], ids=["frozen-list-grows", "retired-exception-returns", "exception-relabelled"])
+def test_growth_against_the_base_branch_fails(repository, change, expected):
+    change(repository.lists)
+    repository.write()
+    uncommitted = history.regressions(repository.root)
+    repository.commit("change")
+    assert len(uncommitted) == 1 and expected in uncommitted[0], uncommitted
+    assert history.regressions(repository.root) == uncommitted
+    # After the merge the previous commit is the base.
+    repository.git("update-ref", "refs/remotes/origin/wordpress", "HEAD")
+    assert history.regressions(repository.root) == uncommitted
+
+
+def test_removed_or_explained_exception_passes_against_the_base_branch(repository):
+    _relabel(repository.lists)
+    repository.lists[history.OWNERS]["reclassified"] = [_move("a", "record")]
+    repository.commit("explained")
+    assert history.regressions(repository.root) == []
+    repository.lists[history.OWNERS] = {"reclassified": [], "elements": []}
+    repository.commit("removed")
+    assert history.regressions(repository.root) == []
+
+
+def test_pull_request_is_compared_with_the_base_it_merges_into(repository):
+    """Actions checks out only the merge commit and its parents, without origin/wordpress."""
+    repository.git("checkout", "-q", "-b", "pull")
+    _return(repository.lists)
+    repository.commit("change")
+    repository.git("checkout", "-q", "work")
+    repository.git("commit", "-q", "--allow-empty", "-m", "base moved")
+    repository.git("merge", "-q", "--no-ff", "-m", "merge", "pull")
+    shallow = repository.root.parent / "shallow"
+    for depth in (2, 1):
+        subprocess.run(["git", "clone", "-q", "--depth", str(depth), f"file://{repository.root}", str(shallow)],
+                       check=True, capture_output=True)
+        if depth == 2:
+            found = history.regressions(shallow, "wordpress")
+            assert len(found) == 1 and "b: Ausnahme" in found[0], found
+            shutil.rmtree(shallow)
+    with pytest.raises(history.NoBase, match="origin/wordpress fehlt"):
+        history.regressions(shallow, "wordpress")
+
+
+def test_missing_base_is_reported_and_a_base_without_the_guard_is_not(repository):
+    repository.git("update-ref", "-d", "refs/remotes/origin/wordpress")
+    with pytest.raises(history.NoBase, match="git fetch"):
+        history.regressions(repository.root)
+    repository.git("rm", "-rq", "tests")
+    repository.git("commit", "-q", "-m", "before the guard")
+    repository.git("update-ref", "refs/remotes/origin/wordpress", "HEAD")
+    repository.commit("introduction")
+    assert history.regressions(repository.root) == []
 
 
 # --- Required tests --------------------------------------------------------
