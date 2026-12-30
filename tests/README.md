@@ -142,7 +142,7 @@ list. A failure names the element, its file and line, and the owner classes that
 
 - New shortcode, block or template: build it as a Divi module instead.
 - New Divi module: record it with owner `divi`. Its `module.json` must offer at least one content field.
-- New hook callback: record it as `not_visible` if the page stays the same, or as `record` with a `reason` if it supplies values from a WordPress record. Callbacks on administration hooks are `not_visible`.
+- New hook callback: record it as `not_visible` if the page stays the same, or as `record` with a `reason` if it supplies values from a WordPress record. Callbacks on administration hooks are `not_visible`. The two login page hooks `login_enqueue_scripts` and `login_header` count as administration.
 - Changed closure: check that its owner is still right, then update `fingerprint`.
 - Unobserved call: register without the condition, or add the missing state or stand-in to `visible_elements`.
 - Theme helper file: it is no template if its top level only declares functions, classes and constants (plus the usual `ABSPATH` check). Move calls and output into functions.
@@ -354,6 +354,7 @@ suite is not refactor-proof everywhere; source-coupled checks are the documented
 | `test_wordpress_editor_isolation.py` | new (#199) | Tagged drafts hide active Theme Builder layouts only for users allowed to edit the copy. Published pages and unauthorized requests keep their assigned layouts. |
 | `test_wordpress_editor_routing_http.py` | new (#199) | Runs the generated routing under real Apache with a symlinked private WordPress fixture. Proves all 32 editor libraries are served, stale root assets lose, private/vendor files remain denied, and the original routing fails. Exercises the shared HTTP probe against real HTTP responses. Release preflight requires Apache; CI installs it. |
 | `test_wordpress_cms_archive.py` | Keep, new | Real CLI helper archives complete JSON, preserves current content/SEO, fills empty fields, validates before writing, previews without writes, and repeats safely. WP metadata is controlled. |
+| `test_wordpress_environment_badge.py` | new, required (#340) | Type and host decide between production, staging, other and unclear; contradictions never count as production. Runs the registered hooks for login, wp-admin, frontend and builder: text, link target, nothing for anonymous visitors. Chromium runs the real script and stylesheet: one badge across builder window and page preview, phone width, computed AA contrast. The builder pages are stand-ins; real Divi must be checked on staging after the release. |
 | `test_wordpress_matomo.py` | Keep, new | Real PHP enqueue/config gating and real native JS command order, cookie disabling, async loading, and inline escaping. No tracker network requests. |
 | `test_wordpress_matomo_requests.py` | Keep, new | Real Chromium executes consent and Matomo scripts against local transport doubles: sanitized URL fields and HTTP Referer, same-origin and cross-origin trackers, one pageview after withdrawal/regrant. No live tracker requests. |
 | `test_wordpress_timeline.py` | Keep, new | Real PHP timeline composition and Chromium layout: seed content, native responsive controls, presets, editor changes, legacy compatibility, overflow and keyboard focus. Divi editor persistence requires separate QA. |

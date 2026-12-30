@@ -1,0 +1,342 @@
+"""Which environment is this, and who sees the badge (#340).
+
+Seams: `bioco_environment()` for the decision, the registered WordPress hooks for
+the output and the badge script in Chromium. See tests/README.md.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).parents[1]
+PLUGINS = ROOT / "wordpress/web/app/mu-plugins"
+CORE = PLUGINS / "bioco-core"
+
+
+def php(code, scenario):
+    result = subprocess.run(["php", "-r", code, json.dumps(scenario)], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+def environment(type_, home):
+    return php(r'''
+    define('ABSPATH', __DIR__); $scenario = json_decode($argv[1], true);
+    function wp_get_environment_type() { return $GLOBALS['scenario']['type']; }
+    function home_url($path) { return $GLOBALS['scenario']['home'] . $path; }
+    require 'wordpress/web/app/mu-plugins/bioco-core/includes/environment.php';
+    echo json_encode([bioco_environment(), bioco_environment_is_declared_staging()]);
+    ''', dict(type=type_, home=home))
+
+
+@pytest.mark.parametrize("type_,home,expected", [
+    ("production", "https://bioco.ch", "production"),
+    ("production", "https://BIOCO.ch", "production"),
+    ("staging", "https://staging.bioco.ch", "staging"),
+    ("local", "http://localhost:8080", "other"),
+    ("development", "https://bioco.test", "other"),
+    # Type and host contradict each other.
+    ("production", "https://staging.bioco.ch", "unclear"),
+    ("staging", "https://bioco.ch", "unclear"),
+    ("local", "https://bioco.ch", "unclear"),
+    ("development", "https://staging.bioco.ch", "unclear"),
+    # WordPress says "production" when nothing is configured.
+    ("production", "http://localhost:8080", "unclear"),
+    ("production", "https://www.bioco.ch", "unclear"),
+    ("production", "https://bioco.ch.example.test", "unclear"),
+    ("staging", "https://example.test", "unclear"),
+    ("production", "", "unclear"),
+])
+def test_type_and_host_together_decide_the_environment(type_, home, expected):
+    assert environment(type_, home)[0] == expected
+
+
+@pytest.mark.parametrize("type_,home,expected", [
+    ("staging", "https://staging.bioco.ch", True),
+    ("staging", "https://bioco.ch", True),
+    ("staging", "http://localhost", True),
+    ("production", "https://staging.bioco.ch", False),
+    ("local", "https://staging.bioco.ch", False),
+])
+def test_staging_release_steps_follow_the_declared_type_alone(type_, home, expected):
+    assert environment(type_, home)[1] is expected
+
+
+@pytest.mark.parametrize("type_,allowed", [("staging", True), ("production", False), ("local", False), ("development", False)])
+def test_editor_routing_guard_runs_only_on_declared_staging(type_, allowed):
+    outcome = php(r'''
+    define('ABSPATH', __DIR__); $scenario = json_decode($argv[1], true); $installed = false; $messages = [];
+    function wp_get_environment_type() { return $GLOBALS['scenario']['type']; }
+    function wp_json_encode($value) { return json_encode($value); }
+    function bioco_import_install_editor_guard(...$args) { $GLOBALS['installed'] = true; return []; }
+    class WP_CLI {
+        static function success($text) { $GLOBALS['messages'][] = 'ok'; }
+        static function error($text) { $GLOBALS['messages'][] = $text; }
+    }
+    require 'wordpress/web/app/mu-plugins/bioco-import/includes/cli.php';
+    (new Bioco_Import_CLI_Command())->editor_routing_guard([], ['backup' => '/private/backup']);
+    echo json_encode(compact('installed', 'messages'));
+    ''', dict(type=type_))
+    assert outcome == dict(installed=allowed, messages=[
+        "ok" if allowed else "Editor routing guard is a staging release step."])
+
+
+# --- Output through the registered WordPress hooks --------------------------
+
+HOOKS = r'''
+define('ABSPATH', __DIR__); $scenario = json_decode($argv[1], true); $hooks = $styles = $scripts = $inline = [];
+$_GET = $scenario['query']; $_SERVER['REQUEST_URI'] = $scenario['request'];
+function add_action($hook, $callback, $priority = 10, $args = 1) { $GLOBALS['hooks'][$hook][] = $callback; }
+function run_hook($hook, ...$args) { ob_start(); foreach ($GLOBALS['hooks'][$hook] ?? [] as $callback) $callback(...$args); return ob_get_clean(); }
+function wp_get_environment_type() { return $GLOBALS['scenario']['type']; }
+function home_url($path = '') { return $GLOBALS['scenario']['home'] . $path; }
+function is_user_logged_in() { return $GLOBALS['scenario']['logged_in']; }
+function current_user_can($capability) { return $GLOBALS['scenario']['editor']; }
+function is_admin() { return $GLOBALS['scenario']['screen'] !== null; }
+function is_admin_bar_showing() { return $GLOBALS['scenario']['bar']; }
+function get_current_screen() { return (object) ['base' => $GLOBALS['scenario']['screen']]; }
+function is_singular() { return $GLOBALS['scenario']['view'] === 'singular'; }
+function is_404() { return $GLOBALS['scenario']['view'] === '404'; }
+function is_search() { return $GLOBALS['scenario']['view'] === 'search'; }
+function get_post() { return (object) ['ID' => 7]; }
+function get_queried_object_id() { return 7; }
+function is_post_publicly_viewable($post) { return $GLOBALS['scenario']['public']; }
+function get_permalink($post) { return $GLOBALS['scenario']['permalink']; }
+function esc_html($text) { return htmlspecialchars($text, ENT_QUOTES); }
+function esc_attr($text) { return htmlspecialchars($text, ENT_QUOTES); }
+function esc_url($url) { return htmlspecialchars($url, ENT_QUOTES); }
+function esc_url_raw($url) { return $url; }
+function wp_json_encode(...$args) { return json_encode(...$args); }
+function plugin_dir_url($file) { return 'https://example.test/bioco-core/'; }
+function wp_enqueue_style($handle) { $GLOBALS['styles'][] = $handle; }
+function wp_enqueue_script($handle) { $GLOBALS['scripts'][] = $handle; }
+function wp_add_inline_script($handle, $code, $position) { $GLOBALS['inline'][] = $code; }
+final class WP_Admin_Bar { public array $nodes = []; public function add_node($node) { $this->nodes[] = $node; } }
+define('BIOCO_CORE_DIR', 'wordpress/web/app/mu-plugins/bioco-core');
+require 'wordpress/web/app/mu-plugins/bioco-core/includes/environment-badge.php';
+$login = $front = '';
+if ($scenario['login']) $login = run_hook('login_enqueue_scripts') . run_hook('login_header');
+else {
+    $front = run_hook(is_admin() ? 'admin_enqueue_scripts' : 'wp_enqueue_scripts');
+    foreach (['wp_head', 'wp_body_open', 'wp_footer'] as $hook) $front .= run_hook($hook);
+}
+$bar = new WP_Admin_Bar();
+if (!$scenario['login']) run_hook('admin_bar_menu', $bar);
+echo json_encode(['login' => $login, 'front' => $front, 'nodes' => $bar->nodes] + compact('styles', 'scripts', 'inline'));
+'''
+STAGING = dict(type="staging", home="https://staging.bioco.ch")
+LIVE = dict(type="production", home="https://bioco.ch")
+CONTRADICTION = dict(type="production", home="https://staging.bioco.ch")
+LOCAL = dict(type="local", home="http://localhost:8080")
+
+
+def request(site, **changes):
+    scenario = dict(logged_in=True, editor=True, bar=True, screen=None, view="singular", public=True, query={},
+                    request="/abos/", permalink=site["home"] + "/abos/", login=False)
+    return php(HOOKS, scenario | site | changes)
+
+
+def shown(result):
+    """All text and links that this request hands to the browser."""
+    return result["login"] + result["front"] + json.dumps([result["nodes"], result["inline"]], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("site,label,hint", [
+    (STAGING, "STAGING", "Inhalte werden nicht auf bioco.ch übernommen."),
+    (LIVE, "LIVE", "Änderungen sind sofort öffentlich."),
+    (CONTRADICTION, "UMGEBUNG UNKLAR", "Umgebungstyp und Adresse passen nicht zusammen."),
+    (LOCAL, "ENTWICKLUNG", "Weder staging.bioco.ch noch bioco.ch."),
+], ids=["staging", "live", "unclear", "local"])
+@pytest.mark.parametrize("place", ["login", "wp-admin", "frontend"])
+def test_every_place_names_the_environment_and_its_consequence(site, label, hint, place):
+    result = request(site, **dict(login=dict(login=True, logged_in=False), frontend={}).get(place, dict(screen="dashboard")))
+    output = result["login"] if place == "login" else json.dumps(result["nodes"], ensure_ascii=False)
+    assert label in output and (hint in output or place == "login" and site is STAGING)
+    for other in {"STAGING", "LIVE", "UMGEBUNG UNKLAR", "ENTWICKLUNG"} - {label}:
+        assert other not in output
+    assert result["styles"] == ["bioco-environment"]
+
+
+NOTICE = ("Inhalte auf Staging sind Testinhalte. Sie gelangen nie auf bioco.ch und können durch eine Kopie von "
+          "bioco.ch überschrieben werden. Neue Seiten und grössere Änderungen als Entwurf auf bioco.ch vorbereiten.")
+
+
+def test_staging_explains_itself_on_the_login_page_and_in_the_opened_menu_but_not_in_the_badge():
+    assert NOTICE in request(STAGING, login=True, logged_in=False)["login"]
+    result = request(STAGING)
+    top, *menu = result["nodes"]
+    assert NOTICE in [node["title"] for node in menu]
+    assert "Testinhalte" not in top["title"] and "Testinhalte" not in result["inline"][0]
+    assert "Testinhalte" not in shown(request(LIVE)) + shown(request(LIVE, login=True, logged_in=False))
+
+
+@pytest.mark.parametrize("site", [STAGING, LIVE, CONTRADICTION, LOCAL])
+@pytest.mark.parametrize("query", [{}, {"et_fb": "1"}])
+def test_anonymous_visitors_get_nothing_outside_the_login_page(site, query):
+    # bar=True: a plugin may force the admin bar on for everyone.
+    result = request(site, logged_in=False, editor=False, bar=True, query=query)
+    assert result == dict(login="", front="", nodes=[], styles=[], scripts=[], inline=[])
+
+
+def test_members_without_admin_bar_get_nothing():
+    assert request(STAGING, editor=False, bar=False, query={"et_fb": "1"})["scripts"] == []
+
+
+def test_builder_gets_the_badge_even_if_the_admin_bar_is_off():
+    result = request(STAGING, bar=False, query={"et_fb": "1"})
+    assert result["scripts"] == ["bioco-environment"] and "STAGING" in result["inline"][0]
+    # Only the script may add it: printed markup could end up beside the edited page twice.
+    assert result["front"] == ""
+
+
+@pytest.mark.parametrize("changes,url", [
+    (dict(), "https://bioco.ch/abos/"),
+    (dict(permalink="https://staging.bioco.ch/"), "https://bioco.ch/"),
+    (dict(screen="post"), "https://bioco.ch/abos/"),
+    (dict(query={"et_fb": "1"}, request="/abos/?et_fb=1"), "https://bioco.ch/abos/"),
+    (dict(view="archive", request="/events/?token=geheim"), "https://bioco.ch/events/"),
+    (dict(view="archive", request="//example.test/x"), "https://bioco.ch/"),
+    # No such page on bioco.ch: home page.
+    (dict(public=False), "https://bioco.ch/"),
+    (dict(screen="post", public=False), "https://bioco.ch/"),
+    (dict(screen="dashboard"), "https://bioco.ch/"),
+    (dict(view="404", request="/fehlt/"), "https://bioco.ch/"),
+    (dict(view="search", request="/suche/"), "https://bioco.ch/"),
+    (dict(login=True, logged_in=False, request="/wp-login.php"), "https://bioco.ch/"),
+])
+def test_staging_links_to_the_same_page_or_the_home_page(changes, url):
+    result = request(STAGING, **changes)
+    if changes.get("login"):
+        assert f'href="{url}"' in result["login"]
+        return
+    assert [node["href"] for node in result["nodes"] if node.get("href")] == [url]
+    assert json.loads(result["inline"][0].split("=", 1)[1].rstrip(";"))["url"] == url
+    assert "geheim" not in shown(result)
+
+
+@pytest.mark.parametrize("site", [LIVE, CONTRADICTION, LOCAL])
+def test_only_staging_links_to_bioco_ch(site):
+    assert not any(node.get("href") for node in request(site)["nodes"])
+    assert "href" not in request(site, login=True, logged_in=False)["login"]
+
+
+def test_output_reveals_no_configuration_and_cannot_break_out_of_the_script():
+    result = request(dict(type="production", home="https://intern.example.test"), request="/</script>")
+    assert "intern.example.test" not in shown(result) and "</script>" not in shown(result)
+
+
+# --- Script and stylesheet in Chromium -------------------------------------
+
+BAR = '<div id="wpadminbar"><ul><li id="wp-admin-bar-bioco-environment" class="bioco-environment--staging"><div class="ab-item"><strong>STAGING</strong></div></li></ul></div>'
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as playwright:
+        chromium = playwright.chromium.launch()
+        yield chromium
+        chromium.close()
+
+
+def open_page(browser, address, documents, width=1440):
+    """Serve documents by URL. Each one gets the real stylesheet, inline data and script."""
+    data = request(STAGING, query={"et_fb": "1"})["inline"][0]
+    tail = f"<script>{data}</script><script>{(CORE / 'assets/bioco-environment.js').read_text()}</script>"
+    head = f"<!doctype html><meta name=viewport content='width=device-width'><style>{(CORE / 'assets/bioco-environment.css').read_text()}</style>"
+
+    def answer(route):
+        body = documents.get(route.request.url.removeprefix("https://staging.bioco.ch"))
+        route.fulfill(content_type="text/html; charset=utf-8", body=head + (body or "") + tail)
+
+    page = browser.new_page(viewport=dict(width=width, height=800))
+    page.route("**/*", answer)
+    page.goto("https://staging.bioco.ch" + address)
+    return page
+
+
+def badges(page):
+    """Visible badges in all windows together."""
+    return [text for frame in page.frames for text in frame.locator(
+        ".bioco-environment--floating, #wp-admin-bar-bioco-environment").evaluate_all(
+            "all => all.filter(e => e.getClientRects().length).map(e => e.id || 'floating')")]
+
+
+BUILDER, PREVIEW = "/abos/?et_fb=1", "/abos/?et_fb=1&app_window=1"
+FRAME = f'<iframe src="{PREVIEW}"></iframe>'
+
+
+@pytest.mark.parametrize("outer,preview,expected", [
+    (BAR + FRAME, BAR, "wp-admin-bar-bioco-environment"),
+    (BAR + FRAME, "", "wp-admin-bar-bioco-environment"),
+    (FRAME, BAR, "floating"),
+    ("<style>#wpadminbar{display:none}</style>" + BAR + FRAME, BAR, "floating"),
+], ids=["bar-in-both", "bar-outside", "bar-only-in-preview", "bar-hidden-by-builder"])
+@pytest.mark.parametrize("width", [1440, 390])
+def test_builder_shows_exactly_one_badge(browser, outer, preview, expected, width):
+    page = open_page(browser, BUILDER, {BUILDER: outer, PREVIEW: preview + "<main>Seite</main>"}, width)
+    assert badges(page) == [expected]
+    assert page.frames[1].locator("body").inner_text().strip() == "Seite"
+    page.close()
+
+
+def test_badge_follows_the_admin_bar_when_an_editor_hides_and_shows_it(browser):
+    page = open_page(browser, "/wp-admin/post.php", {"/wp-admin/post.php": BAR})
+    assert badges(page) == ["wp-admin-bar-bioco-environment"]
+    page.evaluate("document.getElementById('wpadminbar').style.display = 'none'")
+    page.locator(".bioco-environment--floating").wait_for(state="visible")
+    page.evaluate("document.getElementById('wpadminbar').style.display = ''")
+    page.locator(".bioco-environment--floating").wait_for(state="hidden")
+    assert badges(page) == ["wp-admin-bar-bioco-environment"]
+    page.close()
+
+
+def test_other_frames_in_the_administration_stay_unchanged(browser):
+    page = open_page(browser, "/wp-admin/", {"/wp-admin/": BAR + '<iframe src="/wp-admin/media-upload.php"></iframe>'})
+    assert badges(page) == ["wp-admin-bar-bioco-environment"]
+    page.close()
+
+
+def test_floating_badge_is_text_and_fits_a_phone(browser):
+    page = open_page(browser, BUILDER, {BUILDER: ""}, 320)
+    badge = page.locator(".bioco-environment--floating")
+    assert badge.inner_text().split() == (
+        "STAGING Inhalte werden nicht auf bioco.ch übernommen. Diese Seite auf bioco.ch öffnen".split())
+    link = badge.locator("a")
+    assert (link.get_attribute("href"), link.get_attribute("rel")) == ("https://bioco.ch/abos/", "noopener")
+    box = badge.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 320 and box["y"] + box["height"] <= 800
+    page.evaluate("document.querySelector('.bioco-environment--floating').remove();"
+                  "window.biocoEnvironment.label = '<img src=x>'")
+    page.add_script_tag(path=str(CORE / "assets/bioco-environment.js"))
+    assert badge.locator("img").count() == 0 and "<img src=x>" in badge.inner_text()
+    page.close()
+
+
+def test_every_environment_has_its_own_colour_with_aa_contrast(browser):
+    def luminance(rgb):
+        channels = [value / 255 for value in rgb]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return sum(weight * c for weight, c in zip((0.2126, 0.7152, 0.0722), linear))
+
+    page = browser.new_page()
+    seen = set()
+    for site in (STAGING, LIVE, CONTRADICTION, LOCAL):
+        node = request(site)["nodes"][0]
+        bar = (f'<div id="wpadminbar"><li id="wp-admin-bar-bioco-environment" class="{node["meta"]["class"]}">'
+               f'<div class="ab-item" tabindex="0">{node["title"]}</div></li></div>')
+        page.set_content(request(site, login=True, logged_in=False)["login"] + bar)
+        # The admin bar recolours its items on hover and focus.
+        page.add_style_tag(content="#wpadminbar .ab-item:hover, #wpadminbar .ab-item * { color: #72aee6; background: #2c3338 }")
+        page.add_style_tag(path=str(CORE / "assets/bioco-environment.css"))
+        page.locator(".ab-item").hover()
+        for selector, box in [(".bioco-environment strong", ".bioco-environment"), (".ab-item strong", ".ab-item")]:
+            text, background = (page.locator(target).evaluate(
+                f"e => getComputedStyle(e).{name}.match(/\\d+/g).slice(0, 3).map(Number)")
+                for target, name in ((selector, "color"), (box, "backgroundColor")))
+            light, dark = sorted((luminance(text), luminance(background)), reverse=True)
+            assert (light + 0.05) / (dark + 0.05) >= 4.5, (site, selector, text, background)
+            seen.add((selector, tuple(background)))
+    assert len(seen) == 8
+    page.close()

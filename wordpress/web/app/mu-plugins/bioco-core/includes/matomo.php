@@ -2,6 +2,8 @@
 /** Cookieless page tracking. Private environment config; no form events. */
 if (!defined('ABSPATH')) exit;
 
+require_once __DIR__ . '/environment.php';
+
 add_action('wp_enqueue_scripts', 'bioco_core_enqueue_matomo', 30);
 /** Capabilities exclude editors, not ordinary logged-in members. */
 function bioco_core_matomo_excluded_request(): bool {
@@ -20,8 +22,7 @@ function bioco_core_enqueue_matomo(): void {
     $url = rtrim(trim((string) getenv('BIOCO_MATOMO_URL')), '/');
     $id = trim((string) getenv('BIOCO_MATOMO_SITE_ID'));
     if ($url === '' || $id === '') return;
-    if (wp_get_environment_type() !== 'production'
-        || strtolower((string) parse_url(home_url('/'), PHP_URL_HOST)) !== 'bioco.ch') return;
+    if (bioco_environment() !== 'production') return;
     $parts = parse_url($url);
     if (!filter_var($url, FILTER_VALIDATE_URL) || ($parts['scheme'] ?? '') !== 'https'
         || isset($parts['user']) || isset($parts['pass'])

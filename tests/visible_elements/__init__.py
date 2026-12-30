@@ -57,8 +57,8 @@ DIVI_WITHOUT_CONTENT = {
     "divi-module:bioco-divi/doi-controller":
         "Renders only a hidden form. The visible states around it are ordinary Divi rows.",
 }
-# Callbacks on these hooks print for the administration only or return a path.
-ADMIN_HOOK = re.compile(r"hook:(admin_|manage_|enqueue_block_editor_assets:|divi_visual_builder_|acf/settings/)")
+# Callbacks on these hooks print for the administration or its login page only or return a path.
+ADMIN_HOOK = re.compile(r"hook:(admin_|login_enqueue_scripts:|login_header:|manage_|enqueue_block_editor_assets:|divi_visual_builder_|acf/settings/)")
 
 _PAGE = {"singular": True, "type": "page"}
 STATES = {

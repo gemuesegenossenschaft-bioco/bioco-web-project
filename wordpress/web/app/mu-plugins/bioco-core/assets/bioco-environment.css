@@ -1,0 +1,112 @@
+/* Environment badge (#340): login page, admin bar and Divi builder. */
+:root {
+  --bioco-env-bg: #4b5563;
+  --bioco-env-text: #fff;
+}
+
+.bioco-environment--staging { --bioco-env-bg: #ffd54a; --bioco-env-text: #1d1d1d; }
+.bioco-environment--production { --bioco-env-bg: #b3261e; --bioco-env-text: #fff; }
+.bioco-environment--unclear { --bioco-env-bg: #6b21a8; --bioco-env-text: #fff; }
+.bioco-environment--other { --bioco-env-bg: #4b5563; --bioco-env-text: #fff; }
+
+.bioco-environment {
+  box-sizing: border-box;
+  padding: 10px 16px;
+  background: var(--bioco-env-bg);
+  color: var(--bioco-env-text);
+  font: 400 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  text-align: center;
+}
+
+.bioco-environment[hidden] { display: none; }
+.bioco-environment strong { margin-right: 6px; font-weight: 700; letter-spacing: .04em; }
+
+.bioco-environment a,
+.bioco-environment a:hover,
+.bioco-environment a:focus {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.bioco-environment a:focus-visible,
+#wpadminbar #wp-admin-bar-bioco-environment > .ab-item:focus-visible {
+  outline: 2px solid var(--bioco-env-text);
+  outline-offset: -2px;
+}
+
+/* Only where the admin bar is hidden. Above the builder, away from its top toolbar. */
+.bioco-environment--floating {
+  position: fixed;
+  bottom: 12px;
+  left: 12px;
+  z-index: 2147483000;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border-radius: 4px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .4);
+  font-size: 12px;
+  text-align: left;
+}
+
+/* Two IDs: the hover and focus colours of the admin bar must not win. */
+#wpadminbar #wp-admin-bar-bioco-environment,
+#wpadminbar #wp-admin-bar-bioco-environment > .ab-item {
+  background: var(--bioco-env-bg);
+  color: var(--bioco-env-text);
+}
+
+#wpadminbar #wp-admin-bar-bioco-environment > .ab-item * { color: inherit; }
+#wpadminbar #wp-admin-bar-bioco-environment > .ab-item strong { font-weight: 700; letter-spacing: .04em; }
+#wpadminbar #wp-admin-bar-bioco-environment .bioco-environment-hint { display: none; margin-left: 8px; }
+
+#wpadminbar #wp-admin-bar-bioco-environment-notice .ab-item {
+  box-sizing: border-box;
+  width: 340px;
+  max-width: 100vw;
+  height: auto;
+  color: #f0f0f1;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+/* Room for the hint beside the label. Without a longer notice the menu would only repeat it. */
+@media screen and (min-width: 1400px) {
+  #wpadminbar #wp-admin-bar-bioco-environment .bioco-environment-hint { display: inline; }
+  #wpadminbar #wp-admin-bar-bioco-environment:not(.bioco-environment--staging) > .ab-sub-wrapper { display: none; }
+}
+
+/* WordPress hides unknown items on small screens. */
+@media screen and (max-width: 782px) {
+  #wpadminbar li#wp-admin-bar-bioco-environment { display: block; position: static; }
+
+  #wpadminbar #wp-admin-bar-bioco-environment > .ab-item {
+    padding: 0 8px;
+  }
+
+  #wpadminbar #wp-admin-bar-bioco-environment > .ab-item strong { font-size: 12px; }
+  #wpadminbar #wp-admin-bar-bioco-environment > .ab-sub-wrapper { left: 0; max-width: 100vw; }
+}
+
+/* One row on phones: the label may take two lines, items also found in the menu make room. */
+@media screen and (max-width: 480px) {
+  #wpadminbar #wp-toolbar li#wp-admin-bar-wp-logo { display: none; }
+
+  #wpadminbar #wp-admin-bar-bioco-environment > .ab-item {
+    display: flex;
+    align-items: center;
+    max-width: 92px;
+  }
+
+  #wpadminbar #wp-admin-bar-bioco-environment > .ab-item strong { margin: 0; line-height: 1.2; white-space: normal; }
+}
+
+@media screen and (max-width: 360px) {
+  #wpadminbar #wp-toolbar li#wp-admin-bar-comments,
+  #wpadminbar #wp-toolbar li#wp-admin-bar-command-palette,
+  #wpadminbar #wp-toolbar li#wp-admin-bar-site-editor,
+  #wpadminbar #wp-toolbar li#wp-admin-bar-customize { display: none; }
+}
+
+@media print {
+  .bioco-environment--floating { display: none; }
+}
