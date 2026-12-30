@@ -301,6 +301,10 @@ def test_a_single_remaining_trace_stops_the_whole_page():
                 layout = copy.deepcopy(module['decoration']['layout'])
                 layout['desktop']['value']['alignItems'] = align
                 traces.append({'decoration': {'layout': layout}})
+        if 'timeline' in css:
+            for device, mode in [('desktop', 'value'), ('desktop', 'hover'), ('tablet', 'value'), ('phone', 'value')]:
+                traces.append({'advanced': {'htmlAttributes': {device: {mode: {'class': css}}}}})
+                traces.append({'decoration': {'attributes': {device: {mode: {'attributes': [{'name': 'class', 'value': css}]}}}}})
         for trace in traces:
             tree = copy.deepcopy(bare)
             merge(list(walk([tree]))[index]['attrs']['module'], copy.deepcopy(trace))
@@ -340,6 +344,19 @@ def test_ordinary_rows_with_a_similar_grid_or_label_are_left_alone():
         assert result['count'] == 1 and result['second'] == 0
         assert result['blocks'][blocks.index(page)]['attrs'] == page['attrs']
         assert result['blocks'][blocks.index(page)]['innerBlocks'][0]['attrs'] == row['attrs']
+
+
+def test_conflicting_classes_elsewhere_on_the_page_do_not_matter():
+    page = _compose({'block': 'rich-text', 'values': {'text': '<p>Termine</p>'}})
+    page['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['class'] = 'eins'
+    merge(controls(page) if 'decoration' in page['attrs']['module'] else page['attrs']['module'].setdefault('decoration', {}),
+          {'attributes': {'desktop': {'value': {'attributes': [{'name': 'class', 'value': 'zwei'}]}}}})
+    result = convert([page, SAVED])
+    assert result['count'] == 1 and result['blocks'][0]['attrs'] == page['attrs']
+    # The same conflict on a timeline is an edit.
+    saved = copy.deepcopy(SAVED)
+    merge(controls(saved), {'attributes': {'desktop': {'value': {'attributes': [{'name': 'class', 'value': 'zwei'}]}}}})
+    assert 'error' in convert([saved])
 
 
 EDITED = copy.deepcopy(SAVED)
@@ -550,10 +567,19 @@ def missing_preset(which):
     default_preset('module', 'divi/column', decoration(spacing={'padding': {'left': '30px'}})),
     default_preset('module', 'divi/row', decoration(border={'styles': {'left': {'width': '9px'}}})),
     default_preset('group', 'divi/spacing', decoration(spacing={'padding': {'left': '30px'}})),
+    *[default_preset('module', name, decoration(attributes={'attributes': [{'name': attribute, 'value': value}]}))
+      for name in ('divi/section', 'divi/row', 'divi/column')
+      for attribute, value in (('style', 'margin-bottom:40px'), ('class', 'bioco-divi-timeline-item-row'))],
+    default_preset('module', 'divi/column', {'module': {'advanced': {'htmlAttributes': {'phone': {'value': {'style': 'margin:9px'}}}}}}),
 ])
 def test_edited_inherited_presets_stop_the_conversion(storage):
     result = command({'post': '34', 'apply': True}, storage=storage)
     assert 'preset was edited' in result['error'] and result['saved'] == []
+
+
+def test_an_already_current_timeline_with_an_edited_preset_is_not_a_success(current):
+    result = command({'post': '34', 'apply': True}, (current,), storage=edit_preset(SECTION, decoration(sizing={'width': '50%'})))
+    assert 'BIOCO Standard Section' in result['error'] and result['log'] == [] and result['saved'] == []
 
 
 def test_preview_already_names_an_edited_preset():
@@ -576,6 +602,7 @@ def test_preset_changes_without_effect_on_the_timeline_do_not_stop_it(storage):
     "UPDATE posts SET post_status = 'trash', post_modified = '2026-12-02 10:00:00'",
     "UPDATE posts SET post_status = 'trash'",
     "UPDATE posts SET post_status = 'publish'",
+    "UPDATE posts SET post_type = 'post'",
     "UPDATE posts SET post_modified = '2026-12-02 10:00:00'",
     "UPDATE posts SET post_content = REPLACE(post_content, 'Zeitleiste', 'zeitleiste')",
 ])

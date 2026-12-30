@@ -249,8 +249,9 @@ class Bioco_Import_CLI_Command {
             [$content, $count, $found] = bioco_import_timeline_layout_content($post->post_content);
             if (!$found) throw new RuntimeException('No native timeline found.');
             // Read the stored presets first: the save then proves they are still the checked ones.
-            $presets = $count ? Bioco_Divi_Foundation::timeline_preset_options() : [];
-            $preset = $count ? Bioco_Divi_Foundation::timeline_preset_difference() : null;
+            // This also applies when nothing is left to convert: the result inherits from them.
+            $presets = Bioco_Divi_Foundation::timeline_preset_options();
+            $preset = Bioco_Divi_Foundation::timeline_preset_difference();
             if ($preset !== null) throw new RuntimeException('Timeline preset was edited, adjust the timeline in Divi: ' . $preset);
             if ($count && !empty($assoc_args['apply'])) bioco_import_native_save($post, $content, $presets);
         } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }

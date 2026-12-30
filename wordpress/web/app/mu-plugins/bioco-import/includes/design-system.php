@@ -290,7 +290,7 @@ final class Bioco_Divi_Foundation {
                 $layout = $refs($saved);
                 foreach (['attrs', 'styleAttrs', 'renderAttrs'] as $store) {
                     $attrs = bioco_import_timeline_normalized($saved[$store] ?? []);
-                    $layout += array_diff_key($attrs['module']['decoration'] ?? [], ['background' => true, 'attributes' => true]) + ($attrs['module']['advanced'] ?? []) + ($attrs['css'] ?? []);
+                    $layout += array_diff_key($attrs['module']['decoration'] ?? [], ['background' => true]) + ($attrs['module']['advanced'] ?? []) + ($attrs['css'] ?? []);
                 }
                 if ($layout) return $key . ' default (' . ($saved['name'] ?? $id) . ')';
             }

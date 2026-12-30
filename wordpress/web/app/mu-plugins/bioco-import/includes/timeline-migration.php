@@ -318,6 +318,22 @@ function bioco_import_timeline_layout_section(array $section): array {
     throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $reason);
 }
 
+/** Classes from both saved formats on every device and state, without judging conflicts between them. */
+function bioco_import_timeline_saved_classes(array $module): array {
+    $classes = [];
+    foreach ($module['advanced']['htmlAttributes'] ?? [] as $states) {
+        foreach (is_array($states) ? $states : [] as $value) $classes[] = $value['class'] ?? '';
+    }
+    foreach ($module['decoration']['attributes'] ?? [] as $states) {
+        foreach (is_array($states) ? $states : [] as $value) {
+            foreach ($value['attributes'] ?? [] as $attribute) {
+                if (($attribute['name'] ?? '') === 'class') $classes[] = $attribute['value'] ?? '';
+            }
+        }
+    }
+    return array_filter($classes, 'is_string');
+}
+
 /**
  * Any trace of an imported timeline on this block itself: a class of any part, old or
  * current, the import's label for the header, or its complete column grid on all devices.
@@ -325,8 +341,8 @@ function bioco_import_timeline_layout_section(array $section): array {
  * is not enough: editors may use both elsewhere.
  */
 function bioco_import_timeline_layout_trace(array $block): bool {
-    if (preg_match('/(?:^|\s)bioco-(?:divi-)?timeline(?:[-\s]|$)/', bioco_import_editorial_class($block))) return true;
     $module = $block['attrs']['module'] ?? [];
+    if (preg_grep('/(?:^|\s)bioco-(?:divi-)?timeline(?:[-\s]|$)/', bioco_import_timeline_saved_classes($module))) return true;
     if (($module['meta']['adminLabel']['desktop']['value'] ?? '') === 'Zeitleiste Kopf') return true;
     if (($block['blockName'] ?? '') !== 'divi/row' || !is_array($module['decoration']['layout'] ?? null)) return false;
     $grid = bioco_import_timeline_normalized($module['decoration']['layout']);

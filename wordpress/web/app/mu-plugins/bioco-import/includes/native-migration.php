@@ -66,9 +66,9 @@ function bioco_import_native_save($page, string $content, array $options = []): 
     }
     // BINARY prevents a case/accent-insensitive database collation accepting an edit.
     $updated = $wpdb->query($wpdb->prepare(
-        // Status and date also catch saves that leave the content alone, such as the trash.
-        "UPDATE {$wpdb->posts} SET post_content = %s, post_modified = %s, post_modified_gmt = %s WHERE ID = %d AND BINARY post_content = BINARY %s AND post_status = %s AND post_modified = %s",
-        $content, current_time('mysql'), current_time('mysql', true), $page->ID, $page->post_content, $page->post_status, $page->post_modified
+        // Type, status and date also catch changes that leave the content alone, such as the trash.
+        "UPDATE {$wpdb->posts} SET post_content = %s, post_modified = %s, post_modified_gmt = %s WHERE ID = %d AND BINARY post_content = BINARY %s AND post_type = %s AND post_status = %s AND post_modified = %s",
+        $content, current_time('mysql'), current_time('mysql', true), $page->ID, $page->post_content, $page->post_type, $page->post_status, $page->post_modified
     ) . $unchanged);
     if ($updated === false) throw new RuntimeException('Cannot save migrated page: ' . $page->post_name);
     if ($updated !== 1) throw new RuntimeException('Concurrent edit: ' . $page->post_name);
