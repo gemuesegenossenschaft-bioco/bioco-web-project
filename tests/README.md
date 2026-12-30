@@ -135,20 +135,32 @@ replacements documented), `replaced` (rewritten as behavioural tests), `new` (ad
 
 | File | Status | Behaviour |
 | --- | --- | --- |
-| `test_wordpress_visible_elements.py` | new, required (#307) | Runs the deployed mu-plugin loader, all owned plugins and the `bioco-divi` theme against recording stand-ins for WordPress, ACF and Divi. Every module, block, shortcode, hook callback and theme template needs one owner in `visible_elements/owners.json`. Controlled violations run in temporary copies. |
+| `test_wordpress_visible_elements.py` | new, required by name (#307) | Runs a temporary copy of the deployed mu-plugin loader, all owned plugins and the `bioco-divi` theme in 13 request states and executes every registered callback. Every module, block, shortcode, hook callback and theme template needs one owner in `visible_elements/owners.json`. Controlled violations are planted in temporary copies. |
 
-`visible_elements/__init__.py` explains the owner classes. A failure names the
-element and its file and line. To resolve it:
+`visible_elements/__init__.py` explains the owner classes and the frozen exception
+list. A failure names the element and its file and line. To resolve it:
 
 - New element: build it as a Divi module and record it with owner `divi`.
-- New hook callback: record it as `not_visible` if visitors never see its result, or as `record` if it only supplies record values.
+- New hook callback: record it as `not_visible` if visitors never see its result, or as `record` with a `reason` if it supplies record values.
+- Changed closure: check that its owner is still right, then update `fingerprint`.
+- Unobserved call: register without the condition, or add the missing state or stand-in to `visible_elements`.
 - Removed or converted exception: delete or change its entry and lower `EXCEPTION_LIMIT`.
+- Renamed exception, for example after moving a file: this needs a new frozen list and digest, so explain it in the PR.
 
-New exceptions fail even with an issue and a date. The recorder models an anonymous
-request for an ordinary page. It does not see a registration that depends on another
-request state, such as a REST call or `is_singular('event')`. It also does not judge
-whether a `record` or `not_visible` entry is true, or what an existing callback prints.
-The inactive fallback theme `bioco` is not covered.
+`check-required-tests.py` lists every test of this module by name. Removing the module,
+one of its tests or its entry in `wordpress-required-tests.json` fails the gate.
+
+The PHP process has no network, mail, process or file-write functions and stops after
+30 seconds. This contains accidents in owned code; it is not a sandbox for hostile code.
+
+What the guard does not cover:
+
+- New output inside an already recorded named callback, block, shortcode, module or template. Visible text from editor fields belongs to #308.
+- Markup that JavaScript adds in the browser, such as the consent panel.
+- Whether Divi can really save, reopen and render an element. That belongs to #311.
+- The inactive fallback theme `bioco`.
+- Whether a `record` entry is true. The check for `not_visible` entries runs each callback with stand-in values, so output behind an unusual value goes unnoticed. Callbacks on administration hooks are exempt from that check.
+- Registrations whose function name is computed at runtime, and a second element registered through a helper whose call was already observed.
 
 ### Shell, navigation & chrome
 
