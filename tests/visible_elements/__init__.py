@@ -220,6 +220,8 @@ def _how_to_record(element: dict) -> str:
     elif element["kind"] != "hook":
         advice = ('Als Divi-Modul bauen. "owner": "record" mit "reason" gilt nur für die Auswahl '
                   "oder Werte eines WordPress-Datensatzes.")
+        if element["kind"] == "template":
+            advice += " Eine Hilfsdatei darf auf oberster Ebene nur Funktionen, Klassen und Konstanten deklarieren."
     elif ADMIN_HOOK.match(element["id"]):
         advice = 'Verwaltungs-Hook: "owner": "not_visible" eintragen.'
     elif element["visible"]:
@@ -311,7 +313,7 @@ def _dynamic_site(wordpress: Path, site: dict, observed: list[dict], entry: dict
     if site["helper"]:
         return ["Name oder Callback hängt von Parametern ab, weitere Aufrufer blieben unbemerkt. Direkt registrieren."]
     if entry is None or not _reason(entry):
-        return ["Name oder Callback hängt von einer Variablen ab. Direkt registrieren oder mit Datenquelle und "
+        return ["Name oder Callback kann mehr als einen Wert haben. Direkt registrieren oder mit Datenquelle und "
                 f"reason unter dynamic_sites in {RECORD_PATH} eintragen (fingerprint {site['fingerprint']})."]
     if entry["fingerprint"] != site["fingerprint"]:
         return [f"Der umgebende Code wurde geändert. Datenquelle prüfen, dann fingerprint auf {site['fingerprint']} setzen."]

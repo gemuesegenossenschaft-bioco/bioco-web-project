@@ -150,6 +150,49 @@ def test_new_divi_module_and_template_file_fail(tree, one_state):
     assert "template:bioco-divi/page.php" in found
 
 
+# Files that WordPress could load as a template without showing anything.
+HELPER = """<?php
+declare(strict_types=1);
+/** Hilfsfunktionen. */
+namespace Bioco\\Theme;
+use WP_Post;
+if (!defined('ABSPATH')) { exit; }
+const LIMIT = 3;
+define('BIOCO_THEME_LIMIT', 3);
+function title(WP_Post $post): string { return '<h2>' . $post->post_title . '</h2>'; }
+#[\\AllowDynamicProperties]
+final class Helper { public function show(): void { echo '<b>x</b>'; } }
+interface Shows {}
+?>
+"""
+
+
+def test_theme_file_that_only_declares_is_not_a_template(tree):
+    (tree / THEME / "inc").mkdir()
+    (tree / THEME / "inc/helpers.php").write_text(HELPER)
+    (tree / THEME / "guard.php").write_text("<?php\ndefined('ABSPATH') || exit;\nfunction bioco_helper() {}\n")
+    assert violations(tree) == []
+
+
+def test_theme_file_with_output_or_top_level_calls_is_a_template(tree, one_state):
+    cases = {
+        "html": "?><p>Neu</p>", "text": "?>\nNeu", "echo": "echo 'Neu';", "short_echo": "?><?= title() ?>",
+        "call": "bioco_helper();", "method": "Helper::show();", "assignment": "$x = bioco_helper();",
+        "include": "require 'other.php';", "condition": "if (BIOCO_X) { bioco_helper(); }",
+        "guard": "if (!defined('ABSPATH')) { echo 'Neu'; }", "define": "define('X', bioco_helper());",
+        "constant": "const X = new Helper();", "return": "return bioco_helper();",
+        "closure": "(function () { echo 'Neu'; })();", "exit": "exit('Neu');",
+    }
+    for name, code in cases.items():
+        (tree / THEME / f"case-{name}.php").write_text(f"<?php\nfunction bioco_{name}() {{}}\n{code}\n")
+    (tree / THEME / "case-page.html").write_text("<p>Neu</p>")
+    found = "\n".join(violations(tree))
+    missed = [name for name in [*(f"{name}.php" for name in cases), "page.html"]
+              if f"template:bioco-divi/case-{name} (" not in found]
+    assert missed == [], found
+    assert "nur Funktionen, Klassen und Konstanten" in found
+
+
 def test_plugin_added_to_the_deployed_loader_is_observed(tree, one_state):
     plugin = tree / "web/app/mu-plugins/bioco-promo"
     plugin.mkdir()
@@ -273,6 +316,109 @@ def test_registration_that_depends_on_a_variable_fails_with_location(tree, one_s
     assert missed == [], found
 
 
+def test_call_with_more_than_one_possible_callback_or_name_fails(tree, one_state):
+    """Only one of the values runs here, so the call would look accounted for."""
+    calls = [
+        "$cb = 'bioco_known'; if (isset($_GET['promo'])) $cb = 'bioco_new'; add_filter('the_title', $cb);",
+        "if (isset($_GET['promo'])) $cb = 'bioco_new'; else $cb = 'bioco_known'; add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; $cb = $_GET['promo'] ?? $cb; add_filter('the_title', $cb);",
+        "$cb = isset($_GET['promo']) ? 'bioco_new' : 'bioco_known'; add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; [$cb] = [$_GET['promo'] ?? $cb]; add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; foreach ($_GET as $cb); add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; bioco_swap($cb); add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; $other =& $cb; add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; extract($_GET); add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; $$x = 'bioco_new'; add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; global $cb; add_filter('the_title', $cb);",
+        "$cb = 'bioco_known'; (function () use ($cb) { add_filter('the_title', $cb); })();",
+        "add_filter('the_title', isset($_GET['promo']) ? 'bioco_new' : 'bioco_known');",
+        "add_filter('the_title', PROMO ? 'bioco_new' : 'bioco_known');",
+        "add_filter('the_title', $_GET['promo'] ?? 'bioco_known');",
+        "add_filter('the_title', match (true) { isset($_GET['promo']) => 'bioco_new', default => 'bioco_known' });",
+        "$class = 'Known'; add_filter('the_title', [$class, 'title']);",
+        "$method = 'known'; add_filter('the_title', ['Known', $method]);",
+        "add_filter('the_title', ['Known', PROMO ? 'new' : 'known']);",
+        "add_filter('the_title', [PROMO ? 'Fresh' : 'Known', 'known']);",
+        "add_filter('the_title', PROMO);",
+        "$hook = 'bioco_hook'; if (isset($_GET['promo'])) $hook = 'the_title'; add_filter($hook, 'bioco_known');",
+        "add_filter(PROMO ? 'the_title' : 'bioco_hook', 'bioco_known');",
+        "add_shortcode($_GET['promo'] ?? 'bioco_known', '__return_true');",
+        "add_shortcode(match (true) { default => 'bioco_known' }, '__return_true');",
+        "add_shortcode('bioco_known', PROMO ? 'bioco_new' : 'bioco_known');",
+        "register_block_type(PROMO ? 'bioco/new' : 'bioco/known');",
+        "acf_register_block_type(PROMO ? ['name' => 'new'] : ['name' => 'known']);",
+        "acf_register_block_type(['name' => 'known', ...$_GET]);",
+        "acf_register_block_type(['name' => 'known', PROMO => 'new']);",
+        "add_filter(callback: PROMO ? 'bioco_new' : 'bioco_known', hook_name: 'the_title');",
+        "add_filter(...['the_title', 'bioco_known']);",
+    ]
+    header = "function bioco_known($x = '') { return $x; } function bioco_swap(&$x) {} const PROMO = false;"
+    _append(tree / THEME / "functions.php", header)
+    lines = [_append(tree / THEME / "functions.php", f"function bioco_case_{number}() {{ {code} }}")
+             for number, code in enumerate(calls)]
+    # Parameters are chosen by the caller, defaults and types notwithstanding.
+    lines += [_append(tree / THEME / "functions.php", code) for code in (
+        "function bioco_parameter($cb = 'bioco_known') { add_filter('the_title', $cb); }",
+        "function bioco_typed(callable $cb) { add_filter('the_title', $cb); }",
+        "class Bioco_Late { static function go() { add_filter('the_title', [static::class, 'known']); } }",
+        "$cb = 'bioco_known'; add_filter('the_title', $cb); // Any included file can change a global.",
+    )]
+    found = "\n".join(violations(tree))
+    assert [line for line in lines if f"functions.php:{line} ist nicht nachvollziehbar" not in found] == [], found
+
+
+def test_callback_reassigned_behind_a_condition_fails(tree, record, observed_once):
+    line = _append(tree / THEME / "functions.php", """
+function bioco_same($title) { return $title; }
+function bioco_other($title) { return $title . ' Neu'; }
+add_action('init', function () {
+    $cb = 'bioco_same';
+    if (isset($_GET['promo'])) $cb = 'bioco_other';
+    add_filter('the_title', $cb);
+});""") + 6
+    assert _record_as_not_visible(record, violations(tree)) == 2
+    found = violations(tree, record)
+    assert len(found) == 1 and f"functions.php:{line} ist nicht nachvollziehbar" in found[0], found
+
+
+def test_callback_with_one_possible_value_is_accepted(tree, record, observed_once):
+    _append(tree / THEME / "functions.php", """
+final class Bioco_Same { public static function title($title) { return $title; } }
+add_action('init', function () {
+    $cb = static fn($title) => $title;
+    add_filter('the_title', $cb, 5);
+    remove_filter('the_title', $cb, 5);
+    add_filter('the_title', [Bioco_Same::class, 'title']);
+    add_filter('the_title', ['Bioco_Same', 'title'], 12);
+});""")
+    # The same method in two calls is two registrations.
+    assert _record_as_not_visible(record, violations(tree)) == 4
+    assert violations(tree, record) == []
+
+
+def test_named_arguments_are_recorded_and_checked(tree, record, observed_once):
+    path = tree / THEME / "functions.php"
+    for code in (
+        "add_filter(hook_name: 'the_title', callback: '__return_empty_string');",
+        "add_action(callback: 'bioco_quiet', accepted_args: 0, priority: 5, hook_name: 'wp_footer');",
+        "add_shortcode(callback: fn() => 'Neu', tag: 'promo');",
+        "register_block_type(args: [], block_type: 'bioco/promo');",
+        "register_block_type_from_metadata(args: [], file_or_folder: 'bioco/promo_two');",
+        "acf_register_block_type(block: ['title' => 'Neu', 'name' => 'promo']);",
+        "add_action('wp', fn() => is_singular(post_types: 'event') && get_option(option: 'x', default_value: 1)"
+        " && home_url(path: '/', scheme: 'https') && esc_html(text: 'x') && wp_json_encode(value: 1, depth: 2));",
+    ):
+        _append(path, code)
+    observed = {element["id"]: element for element in visible_elements._observe(tree)[0]}
+    new = {"hook:the_title:__return_empty_string", "hook:wp_footer:bioco_quiet", "shortcode:promo",
+           "block:bioco/promo", "block:bioco/promo_two", "block:acf/promo"}
+    assert new <= observed.keys()
+    assert all(observed["hook:wp:closure(themes/bioco-divi/functions.php)"]["completed"])
+    found = violations(tree)
+    # Nothing but missing owners: the scanner matches every call to its element.
+    assert len(found) == len(new) + 1 and all("hat keinen Eigentümer" in text for text in found), found
+
+
 def test_function_name_that_cannot_be_read_fails_with_location(tree, one_state):
     calls = [
         "function promo_1($f) { $f('promo', fn() => 'Neu'); }",
@@ -294,6 +440,11 @@ def test_function_name_that_cannot_be_read_fails_with_location(tree, one_state):
         "function promo_17() { WP_Block_Type_Registry::get_instance()->register('bioco/promo'); }",
         "function promo_18($x) { $f = fn() => 1; if ($x) $f = $x; $f('promo'); }",
         "use function add_shortcode as promo_19;",
+        "function promo_20($f = 'trim') { $f('promo'); }",
+        "function promo_21($f) { $f ??= 'trim'; $f('promo'); }",
+        "function promo_22() { $f = 'trim'; global $f; $f('promo'); }",
+        "function promo_23($x) { $f = 'trim'; [$f] = $x; $f('promo'); }",
+        "function promo_24($x) { $f = 'trim'; ['f' => $f] = $x; $f('promo'); }",
     ]
     lines = [_append(tree / THEME / "functions.php", code) for code in calls]
     found = "\n".join(violations(tree))
