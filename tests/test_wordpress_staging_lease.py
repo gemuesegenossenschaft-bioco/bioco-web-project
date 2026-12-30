@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from test_wordpress_production_promotion import stubborn_writer
 from test_wordpress_release_package import fixture as package_fixture, ci_fixture, git
 
 
@@ -213,6 +214,32 @@ def test_failed_release_keeps_success_marker_and_records_installed_state(tmp_pat
         retry = command(repo, baseline, candidate, {k: v for k, v in env.items() if k != scenario}, '--apply')
         assert retry.returncode != 0
         assert 'accepted baseline' in retry.stderr
+
+
+def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    with stubborn_writer(tmp_path) as (writer, assert_stopped):
+        env.update(TEST_LOSE_LEASE='1', TEST_STUBBORN_WRITER=str(writer))
+        result = command(repo, baseline, candidate, env, '--apply')
+        assert result.returncode != 0, result.stdout
+        assert 'Staging server lease was lost.' in result.stderr
+        assert_stopped()
+
+
+def test_undecodable_sync_output_is_logged_without_failing_the_release(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    result = command(repo, baseline, candidate, env | {'TEST_INVALID_STDERR': '1'}, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'rsync: \\xff' in result.stdout
+    assert json.loads((Path(env['BIOCO_TEST_HOST']) / 'marker.json').read_text())['commit'] == candidate
+
+
+def test_empty_ssh_port_is_refused_before_any_transport(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    result = command(repo, baseline, candidate, env | {'BIOCO_WP_SSH_PORT': ''}, '--apply')
+    assert result.returncode != 0
+    assert 'Unsafe release target or SSH port' in result.stderr
+    assert not (Path(env['BIOCO_TEST_HOST']) / 'events').exists()
 
 
 def test_competing_callers_share_one_host_lease(tmp_path):

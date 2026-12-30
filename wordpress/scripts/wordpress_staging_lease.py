@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
 class ServerLease:
@@ -71,16 +72,33 @@ def staging_lease(ssh, name='staging'):
         lease.close()
 
 
-def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=None):
+def stop_group(process, grace=3):
+    """Stop every member of the process group, also when its leader has already exited."""
+    for number, seconds in ((signal.SIGTERM, grace), (signal.SIGKILL, 1)):
+        deadline = time.monotonic() + seconds
+        try:
+            os.killpg(process.pid, number)
+            while time.monotonic() < deadline:
+                process.poll()
+                os.killpg(process.pid, 0)
+                time.sleep(0.05)
+        except (ProcessLookupError, PermissionError):  # macOS reports a dead group as EPERM.
+            break
+    process.wait()
+
+
+def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=None, diagnostic=False):
     """Cancel the whole local transport tree on lost lease; never accept it.
 
     With private_label, remote output is never printed; a failure names only
-    that label and the exit status.
+    that label and the exit status. The result is decoded strictly, because
+    callers compare it; with diagnostic it is only log text, and an undecodable
+    byte is escaped instead of failing a step that already changed the server.
     """
     if lease:
         lease.require()
-    with (tempfile.TemporaryFile(mode='w+') as output,
-          tempfile.TemporaryFile(mode='w+') as errors,
+    with (tempfile.TemporaryFile(mode='w+', errors='backslashreplace' if diagnostic else 'strict') as output,
+          tempfile.TemporaryFile(mode='w+', errors='backslashreplace') as errors,
           tempfile.TemporaryFile(mode='w+') as source):
         # A file supplies EOF without blocking the lease monitor on a full pipe.
         if input_text is not None:
@@ -104,23 +122,21 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=No
                     continue
             if lease:
                 lease.require()
-            output.seek(0)
-            result = output.read()
             if status and private_label:
                 raise RuntimeError(f'Remote step failed: {private_label} (exit status {status}); '
                                    'its output is withheld because it can contain private data.')
             if status:
+                output.reconfigure(errors='backslashreplace')
+            output.seek(0)
+            result = output.read()
+            if status:
                 print(result, end='', flush=True)
                 raise RuntimeError('Release command failed: ' + str(argv[0]))
             return result
+        except BaseException:
+            stop_group(process)
+            raise
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
             # Diagnostics belong in the release log, never in structured stdout
             # such as JSON inventories or the editorial fingerprint digest.
             errors.seek(0)

@@ -1,10 +1,14 @@
 """Isolated production promotion transport and code-only guards."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
+import sys
+import time
 
 import pytest
 
@@ -20,6 +24,30 @@ SOURCES = {
     'wordpress/deploy/bioco-mu-loader.php': 'mu-plugins/bioco-mu-loader.php',
     'wordpress/content-seed': 'mu-plugins/bioco-import/content-seed',
 }
+
+
+@contextmanager
+def stubborn_writer(tmp_path):
+    """Yield a script that ignores SIGTERM and keeps writing, and a check that it stopped."""
+    script, beats, pid = (tmp_path / name for name in ('stubborn.sh', 'stubborn-beats', 'stubborn-pid'))
+    # Bounded, so that a failed cleanup cannot leave it running.
+    script.write_text(f'trap "" TERM\necho $$ > {pid}\n'
+                      f'for i in $(seq 200); do echo beat >> {beats}; sleep 0.05; done\n')
+
+    def assert_stopped():
+        assert beats.stat().st_size > 0
+        time.sleep(0.2)
+        before = beats.stat().st_size
+        time.sleep(0.4)
+        assert beats.stat().st_size == before, 'a cancelled worker still writes'
+
+    try:
+        yield script, assert_stopped
+    finally:
+        try:
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+        except (FileNotFoundError, ProcessLookupError):
+            pass
 
 
 def command(args, cwd):
@@ -60,7 +88,8 @@ def fixture(tmp_path):
         path = script.parent / name
         path.write_text('#!/bin/sh\n'
             'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
-            + ('if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
+            + ('if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & sleep 0.3; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
+               'if [ "${BIOCO_TEST_INVALID_STDERR:-0}" = 1 ]; then printf "rsync: \\377\\n"; printf "rsync: \\377\\n" >&2; fi\n'
                'echo "rollback=${BIOCO_RELEASE_ROLLBACK:-0}" >> "$BIOCO_TEST_EVENTS"\n'
                'if [ "${BIOCO_RELEASE_ROLLBACK:-0}" = 1 ]; then cp "$BIOCO_TEST_BASELINE" "$BIOCO_TEST_PROD_MANIFEST"; else cp "$BIOCO_TEST_CANDIDATE" "$BIOCO_TEST_PROD_MANIFEST"; fi\n' if name == 'deploy-wp-code.sh' else ''))
         path.chmod(0o755)
@@ -263,6 +292,139 @@ def test_lost_lease_cancels_running_step_and_keeps_marker(tmp_path, rollback):
     assert 'deploy-wp-code.sh' in text and 'sync-finished' not in text
     assert 'wp cache flush' not in text and 'wp option update' not in text
     assert marker.read_text() == before
+
+
+def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    with stubborn_writer(tmp_path) as (writer, assert_stopped):
+        env.update(BIOCO_TEST_LOSE_LEASE='1', BIOCO_TEST_STUBBORN_WRITER=str(writer))
+        result = promote(script, env, candidate, baseline, review, apply=True)
+        assert result.returncode == 1, result.stdout
+        assert 'Production server lease was lost.' in result.stderr
+        assert_stopped()
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_undecodable_sync_output_is_logged_without_failing_the_release(tmp_path, rollback):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)
+    env['BIOCO_TEST_INVALID_STDERR'] = '1'
+    result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert 'rsync: \\xff' in result.stdout and 'rsync: \\xff' in result.stderr
+    assert json.loads(marker.read_text())['commit'] == (baseline if rollback else candidate)
+
+
+def test_empty_production_ssh_port_means_the_default(tmp_path):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    env.update(BIOCO_PROD_SSH_PORT='', BIOCO_STAGE_SSH_PORT='')
+    result = promote(script, env, candidate, baseline, review)
+    assert result.returncode == 0, result.stderr
+
+
+CORE = 'wordpress/web/app/mu-plugins/bioco-core/'
+# Files in an accepted baseline that deploy-wp-code.sh never copies.
+UNSYNCED = ('debug.log', '.DS_Store', '.env', '.env.example', 'old.log/kept.txt',
+            '.env.d/kept.txt', 'node_modules/kept.js')
+
+
+def real_sync_fixture(tmp_path):
+    """Production and staging as real directories, installed by the real deploy script and rsync."""
+    script, env, *_, review, _, _ = fixture(tmp_path)
+    repo = script.parents[2]
+    shutil.copy2(ROOT / 'wordpress/scripts/deploy-wp-code.sh', script.parent / 'deploy-wp-code.sh')
+    for plugin in ('core', 'content', 'forms', 'import'):
+        (repo / f'wordpress/web/app/mu-plugins/bioco-{plugin}/bioco-{plugin}.php').write_text('<?php\n')
+    # Copied by the sync, although new releases may not contain it.
+    (repo / CORE / 'accepted.sql').write_text('accepted\n')
+    for name in UNSYNCED:
+        path = repo / CORE / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('not deployed\n')
+    command(['git', 'add', '-f', '.'], repo)
+    command(['git', 'commit', '-qm', 'accepted baseline'], repo)
+    baseline = command(['git', 'rev-parse', 'HEAD'], repo)
+    bins = tmp_path / 'bin'
+    bins.mkdir()
+    shutil.copy2(ROOT / 'tests/fixtures/staging-host.py', bins / 'host.py')
+    (bins / 'wp').write_text(f'#!/bin/sh\nexec {sys.executable} {bins}/host.py wp "$@"\n')
+    # Select the installation by target host; rsync runs its real server side.
+    (bins / 'ssh').write_text(f'''#!/bin/sh
+case "$*" in
+ *prod.test*) export BIOCO_TEST_HOST={tmp_path}/prod TEST_SITE_URL=https://bioco.ch;;
+ *stage.test*) export BIOCO_TEST_HOST={tmp_path}/stage TEST_SITE_URL=https://staging.bioco.ch;;
+ *) exit 9;;
+esac
+for last; do :; done
+while [ "${{1%.test}}" = "$1" ]; do shift; done; shift
+if [ "$1" = rsync ]; then exec "$@"; fi
+exec {sys.executable} {bins}/host.py ssh "$last"
+''')
+    for name in ('wp', 'ssh'):
+        (bins / name).chmod(0o755)
+    env.update(PATH=str(bins) + os.pathsep + env['PATH'], BIOCO_PRODUCTION_SSH_BIN=str(bins / 'ssh'),
+               BIOCO_PROD_BACKUP_DIR=str(tmp_path / 'backups'))
+    for site in ('prod', 'stage'):
+        content = tmp_path / site / 'site/wp-content'
+        for name in ('uploads', 'plugins', '../wp-includes'):
+            (content / name).mkdir(parents=True, exist_ok=True)
+        (content / '../wp-includes/version.php').touch()
+        (tmp_path / site / 'editorial').write_text('content\n')
+        env[f'BIOCO_{site.upper()}_CONTENT'] = str(content)
+
+    def install(site, commit):
+        command(['git', 'checkout', '-q', commit], repo)
+        subprocess.run(['bash', str(script.parent / 'deploy-wp-code.sh'), f'--host={site}.test', '--user=deploy',
+                        '--wp-content=' + env[f'BIOCO_{site.upper()}_CONTENT'], '--apply'],
+                       env=env, check=True, capture_output=True, text=True)
+
+    install('prod', baseline)
+    (tmp_path / 'prod/marker.json').write_text(json.dumps({'commit': baseline}))
+    command(['git', 'rm', '-q', *(CORE + name for name in (*UNSYNCED, 'accepted.sql'))], repo)
+    (repo / CORE / 'owned.txt').write_text('next candidate\n')
+    command(['git', 'commit', '-qam', 'candidate'], repo)
+    candidate = command(['git', 'rev-parse', 'HEAD'], repo)
+    command(['git', 'update-ref', 'refs/remotes/origin/wordpress', candidate], repo)
+    install('stage', candidate)
+    (tmp_path / 'stage/marker.json').write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
+    env['BIOCO_TEST_CANDIDATE_SHA'] = candidate
+    review.write_text(json.dumps(json.loads(review.read_text()) | {'commit': candidate, 'accepted_baseline': baseline}))
+    return script, env, candidate, baseline, review
+
+
+def installed_files(tmp_path):
+    root = tmp_path / 'prod/site/wp-content'
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+
+
+def test_rollback_restores_an_accepted_baseline_with_files_the_sync_skips(tmp_path):
+    values = real_sync_fixture(tmp_path)
+    accepted = installed_files(tmp_path)
+    assert 'mu-plugins/bioco-core/accepted.sql' in accepted
+    assert not any('mu-plugins/bioco-core/' + name in accepted for name in UNSYNCED)
+    result = promote(*values, apply=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert 'mu-plugins/bioco-core/accepted.sql' not in installed_files(tmp_path)
+    result = promote(*values, apply=True, rollback=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert installed_files(tmp_path) == accepted
+    marker = json.loads((tmp_path / 'prod/marker.json').read_text())
+    assert marker['commit'] == values[3]
+
+
+def test_ignore_rules_that_change_the_sync_stop_before_production_lease(tmp_path):
+    script, env, _, baseline, review = real_sync_fixture(tmp_path)
+    repo = script.parents[2]
+    accepted = installed_files(tmp_path)
+    (repo / CORE / '.gitignore').write_text('owned.txt\n')
+    command(['git', 'add', '-f', '.'], repo)
+    command(['git', 'commit', '-qm', 'ignore rules'], repo)
+    candidate = command(['git', 'rev-parse', 'HEAD'], repo)
+    command(['git', 'update-ref', 'refs/remotes/origin/wordpress', candidate], repo)
+    result = promote(script, env, candidate, baseline, review, apply=True)
+    assert result.returncode == 1, result.stdout
+    assert '.gitignore in owned source would change what the sync copies' in result.stderr
+    assert not (tmp_path / 'prod/lock').exists()
+    assert installed_files(tmp_path) == accepted
 
 
 @pytest.mark.parametrize('rollback', [False, True])

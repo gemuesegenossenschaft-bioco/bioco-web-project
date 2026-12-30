@@ -60,7 +60,8 @@ class Staging(Installation):
     def step(self, name, argv):
         self.evidence['step'] = name
         print('step=' + name + ' status=running', flush=True)
-        print(run_guarded(argv, env=self.env, cwd=ROOT, lease=self.lease), end='', flush=True)
+        print(run_guarded(argv, env=self.env, cwd=ROOT, lease=self.lease,
+                          diagnostic=True), end='', flush=True)
         self.evidence.setdefault('gates', {})[name] = 'passed'
 
     def persist_receipt(self):
@@ -151,7 +152,7 @@ class Staging(Installation):
             self.persist_receipt()
             before = self.fingerprint()
             if repeat:
-                self.wp('bioco verify --runtime')
+                self.wp('bioco verify --runtime', diagnostic=True)
                 self.step('smoke', [os.environ.get('BIOCO_RELEASE_RENDER_GATE', str(ROOT / 'tests/wordpress-staging-render-gate.sh'))])
             else:
                 self.step('code-and-runtime', ['bash', str(ROOT / 'wordpress/scripts/stage-wordpress-code.sh'),

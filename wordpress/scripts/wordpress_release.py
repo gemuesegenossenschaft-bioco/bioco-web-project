@@ -33,8 +33,12 @@ def digest(data):
     return sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode())
 
 
-def owned_files(commit, repository=ROOT):
-    """Read Git objects, never an ignored or locally substituted release input."""
+def owned_files(commit, repository=ROOT, *, accepted=False):
+    """Read Git objects, never an ignored or locally substituted release input.
+
+    With accepted, an already released commit may contain file names that a new
+    release must not add.
+    """
     if not SHA.fullmatch(commit):
         raise ValueError('Commit must be a full lowercase Git SHA.')
     files = {}
@@ -47,8 +51,8 @@ def owned_files(commit, repository=ROOT):
         leaf = PurePosixPath(path).name
         if (path.startswith('/') or '..' in PurePosixPath(path).parts or '\\' in path
                 or any(ord(char) < 32 for char in path)
-                or leaf.startswith('.env') or leaf == 'wp-config.php'
-                or leaf.endswith(('.key', '.pem', '.sql', '.log'))):
+                or not accepted and (leaf.startswith('.env') or leaf == 'wp-config.php'
+                                     or leaf.endswith(('.key', '.pem', '.sql', '.log')))):
             raise ValueError('Unsafe owned source path: ' + path)
         if mode not in ('100644', '100755') or kind != 'blob':
             raise ValueError('Unsupported owned source: ' + path)
@@ -77,6 +81,19 @@ def directory_files(root):
                 files[item.relative_to(root).as_posix()] = {
                     'mode': item.stat().st_mode & 0o777, 'data': item.read_bytes()}
     return dict(sorted(files.items()))
+
+
+def synced_files(files):
+    """Keep the files that deploy-wp-code.sh copies; its rsync rules match every path component."""
+    result = {}
+    for path, item in files.items():
+        parts = PurePosixPath(path).parts
+        if parts[-1] == '.gitignore':
+            raise ValueError('.gitignore in owned source would change what the sync copies: ' + path)
+        if not any(part in ('.git', '.DS_Store', 'node_modules', '.env')
+                   or part.startswith('.env.') or part.endswith('.log') for part in parts):
+            result[path] = item
+    return result
 
 
 def installed_paths(files):

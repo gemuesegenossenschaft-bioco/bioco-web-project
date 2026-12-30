@@ -16,7 +16,7 @@ import tempfile
 from wordpress_containment import ContainmentPolicy, protected_files
 from wordpress_installation import Installation
 from wordpress_release import (OWNED, ROOT, SHA, digest, directory_files, file_manifest, git,
-                               installed_paths, owned_files)
+                               installed_paths, owned_files, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
 
 SITE = 'https://bioco.ch'
@@ -94,12 +94,13 @@ def local_guard(commit, baseline):
 
 
 def source_manifest(files):
-    return installed_paths(file_manifest(files))
+    return installed_paths(file_manifest(synced_files(files)))
 
 
 def step(prod, name, argv, **env):
     print('step=' + name, flush=True)
-    print(run_guarded(argv, env=prod.env | env, cwd=ROOT, lease=prod.lease), end='', flush=True)
+    print(run_guarded(argv, env=prod.env | env, cwd=ROOT, lease=prod.lease,
+                      diagnostic=True), end='', flush=True)
 
 
 def deploy(prod, name, script, **env):
@@ -144,9 +145,9 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
             if not restore.is_file(): fail('Baseline has no owned-code deploy tool.')
             deploy(prod, 'rollback-code-sync', restore, BIOCO_RELEASE_ROLLBACK='1')
         if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
-        prod.wp('cache flush', label='cache flush')
+        prod.wp('cache flush', label='cache flush', diagnostic=True)
         step(prod, 'rollback-web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
-        prod.wp('bioco verify --runtime', label='runtime verification')
+        prod.wp('bioco verify --runtime', label='runtime verification', diagnostic=True)
         step(prod, 'rollback-smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')])
         if prod.fingerprint() != before: fail('Editorial data changed during rollback.')
         if prod.manifest() != baseline_manifest: fail('Rollback code changed during verification.')
@@ -174,6 +175,9 @@ def main():
     if not SHA.fullmatch(args.commit) or not SHA.fullmatch(args.expected_baseline):
         fail('Both commit values must be full lowercase SHAs.')
     local_guard(args.commit, args.expected_baseline)
+    for name in ('BIOCO_PROD_SSH_PORT', 'BIOCO_STAGE_SSH_PORT'):
+        if os.environ.get(name) == '':
+            del os.environ[name]  # Only this command reads an empty port as the default.
     prod, stage = (Installation(site, credentials=credentials, private=True,
                                 ssh_program='BIOCO_PRODUCTION_SSH_BIN')
                    for site, credentials in ((SITE, 'BIOCO_PROD_'), (STAGE, 'BIOCO_STAGE_')))
@@ -184,7 +188,7 @@ def main():
     # Git status misses files flagged skip-worktree or assume-unchanged.
     if source_manifest(directory_files(ROOT)) != candidate:
         fail('Checkout differs from the requested commit.')
-    baseline = source_manifest(owned_files(args.expected_baseline))
+    baseline = source_manifest(owned_files(args.expected_baseline, accepted=True))
     if protected_files(candidate): fail('Candidate would republish protected member documents.')
     policy = (ContainmentPolicy(args.containment_evidence, args.commit, args.expected_baseline,
                                baseline, candidate, prod) if args.containment_evidence else None)
@@ -243,12 +247,12 @@ def main():
         before = prod.fingerprint()
         prod.remote(f'umask 077; mkdir -p {shlex.quote(backup_dir)}; cd {shlex.quote(prod.root)}; '
                     f'wp db export {shlex.quote(backup)} --quiet; test -s {shlex.quote(backup)}',
-                    label='database backup')
+                    label='database backup', diagnostic=True)
         deploy(prod, 'code-sync', ROOT / 'wordpress/scripts/deploy-wp-code.sh')
         if prod.manifest() != candidate: fail('Deployed code manifest differs from candidate.')
-        prod.wp('cache flush', label='cache flush')
+        prod.wp('cache flush', label='cache flush', diagnostic=True)
         step(prod, 'web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
-        prod.wp('bioco verify --runtime', label='runtime verification')
+        prod.wp('bioco verify --runtime', label='runtime verification', diagnostic=True)
         step(prod, 'smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')])
         if prod.fingerprint() != before: fail('Editorial data changed during code promotion.')
         if prod.manifest() != candidate: fail('Deployed code changed during verification.')

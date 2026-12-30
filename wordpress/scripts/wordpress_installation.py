@@ -24,7 +24,7 @@ class Installation:
         self.private = private
         self.host, self.user, self.content = (
             os.environ.get(credentials + key, '') for key in ('HOST', 'USER', 'CONTENT'))
-        self.port = os.environ.get(credentials + 'SSH_PORT') or '22'
+        self.port = os.environ.get(credentials + 'SSH_PORT', '22')
         if (not all(re.fullmatch(r'[A-Za-z0-9._-]+', value) and not value.startswith('-') for value in (self.host, self.user))
                 or not re.fullmatch(r'/[A-Za-z0-9._/-]+/wp-content', self.content)
                 or '..' in Path(self.content).parts
@@ -36,13 +36,15 @@ class Installation:
         self.env = dict(os.environ)
         self.lease = None
 
-    def remote(self, command, *, input_text=None, label='remote command'):
+    def remote(self, command, *, input_text=None, label='remote command', diagnostic=False):
         return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
                            lease=self.lease, input_text=input_text,
-                           private_label=label if self.private else None).strip()
+                           private_label=label if self.private else None,
+                           diagnostic=diagnostic).strip()
 
-    def wp(self, command, *, label='WP-CLI command'):
-        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command, label=label)
+    def wp(self, command, *, label='WP-CLI command', diagnostic=False):
+        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command, label=label,
+                           diagnostic=diagnostic)
 
     def identity(self):
         values = self.wp('option get siteurl; wp option get home', label='site identity').splitlines()

@@ -14,7 +14,7 @@ Both entry points use one implementation for the SSH connection, identity, marke
 
 Production therefore follows two staging rules. A symlink in installed owned code stops the command, also for rollback. While the lease is held, every remote call and local step is cancelled as soon as the lease is lost, and the marker is written through the locked session itself (see ADR 0009).
 
-Manifests come from Git objects. Production still syncs the checkout, so the command first requires the checkout bytes to equal the candidate's Git objects.
+Manifests come from Git objects. Production still syncs the checkout, so the command first requires the checkout bytes to equal the candidate's Git objects. The production manifest leaves out the names that `deploy-wp-code.sh` never copies (such as `*.log` and `.env`), so an accepted baseline that contains them stays available for rollback. An owned `.gitignore` is refused, because rsync would apply its rules during the sync. New candidates must still pass the stricter staging package rules.
 
 ## Operator contract
 
