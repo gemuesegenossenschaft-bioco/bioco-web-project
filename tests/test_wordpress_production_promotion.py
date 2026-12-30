@@ -40,6 +40,8 @@ def stubborn_writer(tmp_path):
         before = beats.stat().st_size
         time.sleep(0.4)
         assert beats.stat().st_size == before, 'a cancelled worker still writes'
+        # Both fixtures lose the lease within 0.5 s of its start; a grace period would add 3 s.
+        assert beats.stat().st_mtime - pid.stat().st_mtime < 2, 'the worker kept writing after the lost lease'
 
     try:
         yield script, assert_stopped

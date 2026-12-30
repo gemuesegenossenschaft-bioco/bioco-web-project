@@ -72,19 +72,30 @@ def staging_lease(ssh, name='staging'):
         lease.close()
 
 
-def stop_group(process, grace=3):
-    """Stop every member of the process group, also when its leader has already exited."""
-    for number, seconds in ((signal.SIGTERM, grace), (signal.SIGKILL, 1)):
-        deadline = time.monotonic() + seconds
-        try:
-            os.killpg(process.pid, number)
-            while time.monotonic() < deadline:
-                process.poll()
-                os.killpg(process.pid, 0)
-                time.sleep(0.05)
-        except (ProcessLookupError, PermissionError):  # macOS reports a dead group as EPERM.
-            break
-    process.wait()
+def has_exited(process):
+    """Observe the leader without reaping it: until then its PID and group number stay reserved."""
+    if hasattr(os, 'waitid'):
+        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    # macOS offers os.waitid only since Python 3.13.
+    return subprocess.run(['ps', '-o', 'stat=', '-p', str(process.pid)],
+                          capture_output=True, text=True).stdout.strip().startswith('Z')
+
+
+def wait_for_exit(process, *, lease=None, timeout=float('inf')):
+    deadline, delay = time.monotonic() + timeout, 0.001
+    while not has_exited(process) and time.monotonic() < deadline:
+        if lease:
+            lease.require()
+        time.sleep(delay)
+        delay = min(delay * 2, 0.05)
+
+
+def signal_group(process, number):
+    """Only for a leader that was not reaped; afterwards the number may name a foreign group."""
+    try:
+        os.killpg(process.pid, number)
+    except (ProcessLookupError, PermissionError):  # macOS reports a group of zombies as EPERM.
+        pass
 
 
 def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=None, diagnostic=False):
@@ -112,16 +123,20 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=No
                                     # coordinator is killed without cleanup.
                                     pass_fds=(lease.process.stdin.fileno(),) if lease else ())
         try:
-            while True:
+            try:
+                wait_for_exit(process, lease=lease)
                 if lease:
                     lease.require()
-                try:
-                    status = process.wait(timeout=0.1)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            if lease:
-                lease.require()
+            except BaseException:
+                # Without the lease another release may start: no grace period.
+                if not lease or lease.process.poll() is None:
+                    signal_group(process, signal.SIGTERM)
+                    wait_for_exit(process, timeout=3)
+                raise
+            finally:
+                # No member outlives the command, also after a success.
+                signal_group(process, signal.SIGKILL)
+                status = process.wait()
             if status and private_label:
                 raise RuntimeError(f'Remote step failed: {private_label} (exit status {status}); '
                                    'its output is withheld because it can contain private data.')
@@ -133,9 +148,6 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=No
                 print(result, end='', flush=True)
                 raise RuntimeError('Release command failed: ' + str(argv[0]))
             return result
-        except BaseException:
-            stop_group(process)
-            raise
         finally:
             # Diagnostics belong in the release log, never in structured stdout
             # such as JSON inventories or the editorial fingerprint digest.

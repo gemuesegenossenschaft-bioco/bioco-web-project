@@ -226,6 +226,48 @@ def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
         assert_stopped()
 
 
+@pytest.mark.parametrize('waitid', [True, False])
+@pytest.mark.parametrize('status', [0, 3])
+def test_worker_group_is_never_signalled_after_its_leader_was_reaped(tmp_path, waitid, status):
+    # A reaped leader frees its PID, so a later signal could reach an unrelated group.
+    # macOS offers os.waitid only since Python 3.13; the second case runs without it.
+    script = """
+import os, sys
+sys.path.insert(0, 'wordpress/scripts')
+import wordpress_staging_lease as module
+waitid, killpg = os.waitid, os.killpg
+if sys.argv[1] == 'False':
+    del os.waitid
+def checked(pid, number):
+    try:
+        waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        print('signal-after-reaping')
+    print('signal')
+    killpg(pid, number)
+os.killpg = checked
+try:
+    print(module.run_guarded(['sh', '-c', 'sleep 30 & echo child=$!; exit ' + sys.argv[2]],
+                             env=dict(os.environ), cwd='.'))
+except RuntimeError as error:
+    print(error)
+"""
+    result = subprocess.run([sys.executable, '-c', script, str(waitid), str(status)], cwd=ROOT,
+                            text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    child = int(result.stdout.split('child=')[1].split()[0])
+    try:
+        assert 'signal-after-reaping' not in result.stdout
+        assert 'signal\n' in result.stdout
+        assert ('Release command failed: sh' in result.stdout) == bool(status)
+        deadline = time.monotonic() + 2
+        while Path(f'/proc/{child}').exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not Path(f'/proc/{child}').exists(), 'a background child outlived the command'
+    finally:
+        subprocess.run(['kill', '-9', str(child)], capture_output=True)
+
+
 def test_undecodable_sync_output_is_logged_without_failing_the_release(tmp_path):
     repo, baseline, candidate, env = fixture(tmp_path)
     result = command(repo, baseline, candidate, env | {'TEST_INVALID_STDERR': '1'}, '--apply')
