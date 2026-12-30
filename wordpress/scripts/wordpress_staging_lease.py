@@ -1,4 +1,4 @@
-"""Keep the staging server lease alive and publish through its locked session."""
+"""Keep a server lease (staging by default) alive and publish through its locked session."""
 from contextlib import contextmanager
 import os
 import selectors
@@ -10,14 +10,15 @@ import tempfile
 
 
 class ServerLease:
-    def __init__(self, ssh):
+    def __init__(self, ssh, name='staging'):
+        self.name = name
         # The shell and its children inherit flock's descriptor. A marker
         # command therefore cannot outlive the lock protecting that command.
         protocol = ("printf 'READY\\n'; "
                     'while IFS= read -r command; do '
                     'sh -c "$command" </dev/null >&2; result=$?; '
                     "printf 'DONE %s\\n' \"$result\"; done")
-        command = 'flock -n /tmp/bioco-wordpress-staging.lock sh -c ' + shlex.quote(protocol)
+        command = 'flock -n /tmp/bioco-wordpress-' + name + '.lock sh -c ' + shlex.quote(protocol)
         self.errors = tempfile.TemporaryFile(mode='w+')
         self.process = subprocess.Popen(ssh + [command], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=self.errors,
@@ -27,12 +28,12 @@ class ServerLease:
 
     def read(self):
         if not self.selector.select(timeout=15):
-            raise RuntimeError('Staging server lease did not respond.')
+            raise RuntimeError(self.name.capitalize() + ' server lease did not respond.')
         return self.process.stdout.readline().strip()
 
     def require(self):
         if self.process.poll() is not None:
-            raise RuntimeError('Staging server lease was lost.')
+            raise RuntimeError(self.name.capitalize() + ' server lease was lost.')
 
     def publish(self, command):
         self.require()
@@ -41,7 +42,7 @@ class ServerLease:
         self.process.stdin.write(command + '\n')
         self.process.stdin.flush()
         if self.read() != 'DONE 0':
-            raise RuntimeError('Marker publication under staging lease failed.')
+            raise RuntimeError('Marker publication under ' + self.name + ' lease failed.')
 
     def close(self):
         try:
@@ -59,11 +60,11 @@ class ServerLease:
 
 
 @contextmanager
-def staging_lease(ssh):
-    lease = ServerLease(ssh)
+def staging_lease(ssh, name='staging'):
+    lease = ServerLease(ssh, name)
     try:
         if lease.read() != 'READY':
-            raise RuntimeError('Could not acquire staging server lease; another release may own it.')
+            raise RuntimeError('Could not acquire ' + name + ' server lease; another release may own it.')
         lease.require()
         yield lease
     finally:

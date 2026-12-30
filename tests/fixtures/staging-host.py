@@ -27,8 +27,10 @@ if mode == 'ssh':
     # host's per-argument bound even when tests run on another operating system.
     if len(command.encode()) >= 128 * 1024:
         raise SystemExit('SSH command exceeds Linux argument limit')
-    if command.startswith('flock -n /tmp/bioco-wordpress-staging.lock '):
+    if command.startswith(('flock -n /tmp/bioco-wordpress-staging.lock ',
+                           'flock -n /tmp/bioco-wordpress-production.lock ')):
         lock = (host / 'lock').open('a')
+        (host / 'lock-name').write_text(shlex.split(command)[2])
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -83,6 +85,12 @@ if mode == 'wp':
         print(os.environ.get('TEST_SITE_URL', 'https://staging.bioco.ch'))
     elif args[:3] == ['option', 'get', 'bioco_release_marker']:
         print((host / 'marker.json').read_text())
+        # Another writer that ignores the lease, right after the N-th read.
+        reads = host / 'marker-reads'
+        count = int(reads.read_text()) + 1 if reads.exists() else 1
+        reads.write_text(str(count))
+        if os.environ.get('TEST_CHANGE_MARKER_AFTER_READ') == str(count):
+            (host / 'marker.json').write_text(json.dumps({'commit': 'b' * 40}))
     elif args[:3] == ['option', 'update', 'bioco_release_marker']:
         # Publication must run inside the dedicated holder session.
         assert os.getppid() != 1
