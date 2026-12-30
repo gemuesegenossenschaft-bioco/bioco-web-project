@@ -127,7 +127,8 @@ echo json_encode(['map'=>array_column(bioco_catalog_rows('depots'),'name'),
     assert php(code, {'records': data}) == {'map': ['Früher'], 'loop': [2]}
 
 
-@pytest.mark.parametrize('title,shown', [('0', True), ('00', True), ('', False), ('  ', False)])
+@pytest.mark.parametrize('title,shown', [('00', True), ('Dépôt Zürich', True), ('0', False), ('', False),
+                                         ('  ', False), ('\t', False), ('\u00a0', False), ('\u2003\u202f', False), ('\u200b', False)])
 def test_map_list_and_loop_agree_on_unusual_depot_names(title, shown):
     data = {'1': records()['1'] | {'title': title}}
     code = BASE + r"""
@@ -135,7 +136,7 @@ ob_start();bioco_render_map_block(bioco_catalog_rows('depots'),47.4,8.3,12,'',''
 echo json_encode(['html'=>$html,'loop'=>bioco_record_native_query(['query_args'=>[]],['class'=>'bioco-depot-loop'])['query_args']['post__in']]);
 """
     out = php(code, {'records': data})
-    assert (f'<strong>{title}</strong>' in out['html']) is shown
+    assert ('<strong>' in out['html']) is shown
     assert out['loop'] == ([1] if shown else [0])
 
 

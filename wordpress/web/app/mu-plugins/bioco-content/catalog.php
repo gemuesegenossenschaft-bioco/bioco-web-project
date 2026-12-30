@@ -43,7 +43,10 @@ add_filter('get_post_metadata', 'bioco_depot_private_meta', 20, 4);
 /** One visibility rule for map, list and Divi loop: named, visible, no password, valid coordinates. */
 function bioco_depot_is_public(int $id): bool {
     // Not post_password_required(): a visitor's cookie must not change the public list.
-    if ((string) get_post_field('post_password', $id, 'raw') !== '' || trim((string) get_post_field('post_title', $id)) === '') return false;
+    if ((string) get_post_field('post_password', $id, 'raw') !== '') return false;
+    // The map skips unnamed rows, including "0". Unicode spaces do not count as a name either.
+    $name = (string) get_post_field('post_title', $id);
+    if ($name === '0' || !preg_match('/[^\p{Z}\p{C}]/u', $name)) return false;
     if (metadata_exists('post', $id, 'depot_public') && !get_post_meta($id, 'depot_public', true)) return false;
     $lat = get_post_meta($id, 'depot_lat', true);
     $lng = get_post_meta($id, 'depot_lng', true);

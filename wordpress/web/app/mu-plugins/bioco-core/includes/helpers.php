@@ -303,7 +303,7 @@ function bioco_map_description_html($description) {
  */
 function bioco_render_map_block($locations, $center_lat, $center_lng, $zoom, $locations_heading, $route_label, $empty_message, array $options = []) {
     $locations = is_array($locations) ? array_values(array_filter($locations, function ($l) {
-        return trim((string) ($l['name'] ?? '')) !== '' && isset($l['lat']) && isset($l['lng']) && $l['lat'] !== '' && $l['lng'] !== '';
+        return !empty($l['name']) && isset($l['lat']) && isset($l['lng']) && $l['lat'] !== '' && $l['lng'] !== '';
     })) : [];
 
     $map_points = array_map(function ($l) {
