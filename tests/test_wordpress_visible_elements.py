@@ -6,6 +6,7 @@ copy of the record, and require the matching complaint.
 `check-required-tests.py` requires every test in this file by name.
 """
 import copy
+import functools
 import json
 import shutil
 from pathlib import Path
@@ -33,8 +34,14 @@ def tree(tmp_path):
 
 @pytest.fixture
 def one_state(monkeypatch):
-    """For planted code that behaves the same in every state. Saves 12 PHP processes."""
+    """For planted code that behaves the same in every state. Saves 13 PHP processes."""
     monkeypatch.setattr(visible_elements, "STATES", {"Seite, anonym": visible_elements.STATES["Seite, anonym"]})
+
+
+@pytest.fixture
+def observed_once(monkeypatch):
+    """For cases that judge one unchanged tree against two records."""
+    monkeypatch.setattr(visible_elements, "_observe", functools.lru_cache(visible_elements._observe))
 
 
 @pytest.fixture
@@ -61,6 +68,10 @@ def _replace(path: Path, old: str, new: str) -> int:
     return text[:text.index(old)].count("\n") + 1
 
 
+def _move(element_id, owner):
+    return {"id": element_id, "to": owner, "reason": "Für die Prüfung begründet.", "issue": "#307"}
+
+
 def _entry(record, element_id):
     return next(entry for entry in record["elements"] if entry["id"] == element_id)
 
@@ -85,7 +96,7 @@ def test_new_shortcode_fails_with_name_and_location(tree, one_state):
 @pytest.mark.parametrize("callback,name", [
     ("'bioco_append_section'", "bioco_append_section"),
     ("static fn($html) => $html . '<section>Neu</section>'", "closure("),
-])
+], ids=["named", "closure"])
 def test_new_content_filter_fails_with_name_and_location(tree, callback, name):
     sources = [f"{CORE}/includes/record-layout-runtime.php", f"{THEME}/functions.php"]
     lines = [_append(tree / source, f"add_filter('the_content', {callback}, 50);") for source in sources]
@@ -128,9 +139,9 @@ def test_new_divi_module_and_template_file_fail(tree, one_state):
     module = tree / CORE / "native-modules/promo"
     module.mkdir()
     (module / "module.json").write_text('{"name": "bioco-divi/promo"}')
-    _append(tree / CORE / "includes/native-modules.php",
+    _append(tree / THEME / "functions.php",
             "add_action('init', fn() => ET\\Builder\\Packages\\ModuleLibrary\\ModuleRegistration::register_module("
-            "__DIR__ . '/../native-modules/promo'));")
+            "__DIR__ . '/../../mu-plugins/bioco-core/native-modules/promo'));")
     (tree / THEME / "page.php").write_text("<h1>Neu</h1>")
     found = "\n".join(violations(tree))
     assert "divi-module:bioco-divi/promo" in found
@@ -203,23 +214,130 @@ def test_shortcode_behind_a_request_state_fails_by_name(tree):
 
 
 def test_registration_call_that_no_state_reaches_fails_with_location(tree):
+    unobserved, opaque = "wurde in keinem Zustand beobachtet", "ist nicht nachvollziehbar"
     calls = [
-        ("if (getenv('BIOCO_PROMO')) add_shortcode('bioco_promo', fn() => 'Neu');", "add_shortcode"),
-        ("function bioco_never() { \\add_filter('the_content', 'x'); }", "add_filter"),
-        ("if (!function_exists('et_setup_theme')) register_block_type(__DIR__);", "register_block_type"),
-        ("call_user_func('add_shortcode', 'bioco_promo', fn() => 'Neu');", "'add_shortcode'"),
-        ("$GLOBALS['x'] = fn() => $wp_filter['the_content'];", "$wp_filter"),
+        ("if (getenv('BIOCO_PROMO')) add_shortcode('bioco_promo', fn() => 'Neu');", "add_shortcode", unobserved),
+        ("function bioco_never() { \\add_filter('the_content', 'x'); }", "add_filter", unobserved),
+        ("if (!function_exists('et_setup_theme')) register_block_type(__DIR__);", "register_block_type", unobserved),
+        ("call_user_func('add_shortcode', 'bioco_promo', fn() => 'Neu');", "Zeichenkette 'add_shortcode'", opaque),
+        ("$GLOBALS['x'] = fn() => $wp_filter['the_content'];", "$wp_filter", opaque),
     ]
-    lines = [_append(tree / THEME / "functions.php", code) for code, _ in calls]
+    lines = [_append(tree / THEME / "functions.php", code) for code, *_ in calls]
     found = "\n".join(violations(tree))
-    for (code, function), line in zip(calls, lines):
-        assert f"{function} in themes/bioco-divi/functions.php:{line} wurde in keinem Zustand beobachtet" in found, code
+    for (code, function, reason), line in zip(calls, lines):
+        assert f"{function} in themes/bioco-divi/functions.php:{line} {reason}" in found, code
 
 
 def test_second_call_on_the_same_line_cannot_hide(tree, one_state):
     line = _append(tree / THEME / "functions.php",
                    "add_filter('body_class', '__return_empty_array'); if (getenv('X')) add_filter('the_content', 'x');")
     assert any(f"2-mal in themes/bioco-divi/functions.php:{line}" in text for text in violations(tree))
+
+
+# --- Calls that one observation cannot account for --------------------------
+
+def test_second_caller_of_a_registration_helper_fails(tree, record, observed_once):
+    """The first caller makes the call inside the helper look observed."""
+    line = _append(tree / THEME / "functions.php", """
+function bioco_register($tag, $html) { add_shortcode($tag, fn() => $html); }
+bioco_register('bioco_known', 'Bekannt');
+add_action('init', function () { if (getenv('BIOCO_PROMO')) bioco_register('bioco_promo', 'Neu'); });""") + 1
+    record["elements"] = sorted(record["elements"] + [PROMO | {"id": "shortcode:bioco_known"}], key=lambda item: item["id"])
+    found = [text for text in violations(tree, record) if text.startswith("add_shortcode in ")]
+    assert len(found) == 1 and f"add_shortcode in themes/bioco-divi/functions.php:{line} ist nicht nachvollziehbar" in found[0], found
+    # Nobody can wave a helper through.
+    site = next(site for site in visible_elements._observe(tree)[1] if site["type"] == "dynamic" and site["line"] == line)
+    record["dynamic_sites"].append({**{key: site[key] for key in ("file", "function", "target", "fingerprint")},
+                                    "elements": ["shortcode:bioco_known"], "reason": "Angeblich geprüft."})
+    assert found[0] in violations(tree, record)
+
+
+def test_registration_that_depends_on_a_variable_fails_with_location(tree, one_state):
+    calls = [
+        ("foreach (['promo_a'] as $tag) add_shortcode($tag, '__return_true');", "add_shortcode"),
+        ("$hook = 'the_content'; add_filter($hook, 'bioco_x');", "add_filter"),
+        ("$html = 'Neu'; add_shortcode('promo_b', function () use ($html) { return $html; });", "add_shortcode"),
+        ("$html = 'Neu'; add_shortcode('promo_c', fn() => $html);", "add_shortcode"),
+        ("add_filter('the_content', getenv('X') ?: 'bioco_y');", "add_filter"),
+        ("$b = ['name' => getenv('X') ?: 'promo']; acf_register_block_type($b);", "acf_register_block_type"),
+        ("$add = add_shortcode(...);", "add_shortcode"),
+        # A method of the same name must not excuse the global function.
+        ("class Bioco_Promo { function add_filter() {} } $x = 'x'; add_filter($x, 'x');", "add_filter"),
+    ]
+    lines = [_append(tree / THEME / "functions.php", code) for code, _ in calls]
+    found = "\n".join(violations(tree))
+    missed = [code for (code, function), line in zip(calls, lines)
+              if f"{function} in themes/bioco-divi/functions.php:{line} ist nicht nachvollziehbar" not in found]
+    assert missed == [], found
+
+
+def test_function_name_that_cannot_be_read_fails_with_location(tree, one_state):
+    calls = [
+        "function promo_1($f) { $f('promo', fn() => 'Neu'); }",
+        "function promo_2() { $f = 'add_' . 'shortcode'; $f('promo', fn() => 'Neu'); }",
+        "function promo_3() { $f = 'add_' . strtolower('SHORTCODE'); $f('promo', fn() => 'Neu'); }",
+        "function promo_4() { foreach (promo_list() as $f) $f('promo'); }",
+        "function promo_5($f) { call_user_func($f, 'promo', fn() => 'Neu'); }",
+        "function promo_6($f) { call_user_func_array($f, ['promo', fn() => 'Neu']); }",
+        "function promo_7() { ('add_' . 'shortcode')('promo', fn() => 'Neu'); }",
+        "function promo_8($f) { [$f, 'x'](); }",
+        "function promo_9($o, $m) { $o->$m('promo'); }",
+        "function promo_10($m) { Promo::$m('promo'); }",
+        "function promo_11() { eval($_GET['x'] ?? ''); }",
+        "function promo_12() { $x = \"add_shortcode('promo', 'x');\"; }",
+        "function promo_13() { array_map('ET\\\\ModuleRegistration::register_module', []); }",
+        "function promo_14() { array_map('\\\\add_shortcode', ['promo'], ['x']); }",
+        "function promo_15() { create_function('', 'x'); }",
+        "function promo_16() { $GLOBALS['shortcode_tags']['promo'] = 'x'; }",
+        "function promo_17() { WP_Block_Type_Registry::get_instance()->register('bioco/promo'); }",
+        "function promo_18($x) { $f = fn() => 1; if ($x) $f = $x; $f('promo'); }",
+        "use function add_shortcode as promo_19;",
+    ]
+    lines = [_append(tree / THEME / "functions.php", code) for code in calls]
+    found = "\n".join(violations(tree))
+    missed = [code for code, line in zip(calls, lines)
+              if f" in themes/bioco-divi/functions.php:{line} ist nicht nachvollziehbar" not in found]
+    assert missed == [], found
+
+
+def test_php_in_a_file_with_another_extension_fails(tree, one_state):
+    (tree / THEME / "promo.inc").write_text("<?php add_shortcode('promo', fn() => 'Neu');")
+    assert any("themes/bioco-divi/promo.inc" in text for text in violations(tree))
+
+
+def test_ordinary_local_closures_and_callable_parameters_are_accepted(tree):
+    _append(tree / THEME / "functions.php", """
+function bioco_local(array $rows, callable $check, ?Closure $other = null) {
+    $wrap = static fn($text) => '<b>' . $text . '</b>';
+    $name = 'trim';
+    return array_map(static function ($row) use ($wrap, $check, $name) { return $check($row) ? $wrap($name($row)) : ''; }, $rows);
+}""")
+    assert violations(tree) == []
+
+
+def test_loop_must_register_exactly_its_data_source(tree):
+    """A new module without registration, and a registration without data."""
+    module = tree / CORE / "native-modules/promo"
+    module.mkdir()
+    (module / "module.json").write_text('{"name": "bioco-divi/promo"}')
+    found = violations(tree)
+    assert len(found) == 1 and "register_module" in found[0] and "divi-module:bioco-divi/promo" in found[0], found
+
+
+def test_changed_code_around_a_loop_needs_a_new_review(tree):
+    _replace(tree / CORE / "includes/design-system.php", "foreach (['header', 'footer'] as $slot) {",
+             "foreach (getenv('X') ? ['header', 'footer', 'body'] : ['header', 'footer'] as $slot) {")
+    found = violations(tree)
+    assert len(found) == 2 and all("umgebende Code wurde geändert" in text for text in found), found
+
+
+def test_reviewed_sites_need_a_reason_and_must_exist(record):
+    record["dynamic_sites"][0]["reason"] = record["opaque_calls"][0]["reason"] = ""
+    record["dynamic_sites"].append({"file": "x.php", "function": "add_filter", "target": "$x", "reason": "x"})
+    record["opaque_calls"].append({"file": "y.php", "function": "$y()", "calls": 1, "reason": "y"})
+    found = violations(record=record)
+    assert len(found) == 4 and sum("nicht nachvollziehbar" in text for text in found) == 2, found
+    assert sum("gibt es nicht mehr" in text for text in found) == 2, found
 
 
 # --- Side effects of the observed code --------------------------------------
@@ -236,13 +354,35 @@ def test_second_call_on_the_same_line_cannot_hide(tree, one_state):
     ("add_action('wp', fn() => wp_mail('a@example.test', 'x', 'x'));", "wp_mail"),
     ("add_action('wp', fn() => wp_remote_get('https://example.test'));", "wp_remote_get"),
     ("add_action('wp', function () {{ exit; }});", "ended the process"),
-])
+], ids=["file_put_contents", "fopen", "copy", "SplFileObject", "shell_exec", "fsockopen", "mail", "wp_mail",
+        "wp_remote_get", "exit"])
 def test_side_effect_stops_the_check(tree, tmp_path, one_state, code, expected):
     target = tmp_path / "written"
     _append(tree / THEME / "functions.php", code.format(target=target))
     with pytest.raises(RuntimeError, match=expected):
         violations(tree)
     assert not target.exists()
+
+
+def test_link_out_of_the_owned_code_stops_the_check(tree, tmp_path, one_state):
+    """Copying would otherwise place the target within reach of PHP."""
+    (tmp_path / "private").mkdir()
+    secret = tmp_path / "private/secret.php"
+    secret.write_text("<?php // geheim")
+    link = tree / THEME / "secret.php"
+    for target in (secret, secret.parent, Path("../../../../.env")):
+        link.symlink_to(target)
+        with pytest.raises(RuntimeError, match=r"secret\.php verweist auf .*ausserhalb"):
+            violations(tree)
+        link.unlink()
+    link.symlink_to("functions.php")
+    assert any("template:bioco-divi/secret.php" in text for text in violations(tree))
+
+
+def test_observation_is_repeatable_and_free_of_temporary_paths(tree, one_state):
+    first, second = visible_elements._observe(tree), visible_elements._observe(tree)
+    assert first == second
+    assert str(Path(visible_elements.tempfile.gettempdir())) not in str(first)
 
 
 def test_endless_code_is_stopped(tree, one_state, monkeypatch):
@@ -266,7 +406,8 @@ def test_entry_naming_the_wrong_file_fails(record):
     assert len(found) == 1 and "block:bioco/hero" in found[0] and "elsewhere.php" in found[0], found
 
 
-@pytest.mark.parametrize("issue", [None, "", "#", "später", "214"])
+@pytest.mark.parametrize("issue", [None, "", "#", "später", "214"],
+                         ids=["missing", "empty", "no-number", "word", "no-hash"])
 def test_exception_without_issue_reference_fails(record, issue):
     entry = _entry(record, "block:bioco/hero")
     if issue is None:
@@ -277,7 +418,7 @@ def test_exception_without_issue_reference_fails(record, issue):
     assert len(found) == 1 and "block:bioco/hero" in found[0] and "Issue-Verweis" in found[0], found
 
 
-@pytest.mark.parametrize("since", [None, "bald", "2026-13-01"])
+@pytest.mark.parametrize("since", [None, "bald", "2026-13-01"], ids=["missing", "word", "month-13"])
 def test_exception_without_valid_date_fails(record, since):
     _entry(record, "block:bioco/hero")["since"] = since
     found = violations(record=record)
@@ -297,6 +438,7 @@ def test_swapping_an_old_exception_for_a_new_one_fails(tree, record):
     header = _entry(record, "template:bioco-divi/header.php")
     header.update(owner="record", reason="Angeblich ein Datensatz.")
     del header["issue"], header["since"]
+    record["reclassified"] = [_move("template:bioco-divi/header.php", "record")]
     record["elements"] = sorted(record["elements"] + [PROMO], key=lambda item: item["id"])
     found = violations(tree, record)
     assert len(found) == 1 and "shortcode:bioco_promo: neue Ausnahme" in found[0], found
@@ -315,22 +457,31 @@ def test_extending_the_frozen_list_fails(monkeypatch, tmp_path):
 @pytest.mark.parametrize("element,owner", [
     ("template:bioco-divi/header.php", "record"),
     (f"hook:wp_enqueue_scripts:closure({CORE.removeprefix('web/app/')}/includes/consent.php)", "not_visible"),
-])
-def test_relabelled_exception_needs_a_reason(record, monkeypatch, element, owner):
+], ids=["record", "not_visible"])
+def test_reclassified_exception_needs_a_reason_and_an_issue(record, monkeypatch, element, owner):
     monkeypatch.setattr(visible_elements, "EXCEPTION_LIMIT", visible_elements.EXCEPTION_LIMIT - 1)
     entry = _entry(record, element)
-    entry["owner"] = owner
+    entry.update(owner=owner, reason="Eine Begründung am Element allein genügt nicht.")
     del entry["issue"], entry["since"]
-    found = violations(record=record)
-    assert len(found) == 1 and element in found[0] and "reason" in found[0], found
-    entry["reason"] = "Für die Prüfung sichtbar begründet."
+    for incomplete in (None, {"reason": " "}, {"issue": "später"}, {"to": "exception"}):
+        record["reclassified"] = [] if incomplete is None else [_move(element, owner) | incomplete]
+        found = violations(record=record)
+        assert len(found) == 1 and element in found[0] and "reclassified" in found[0], found
+    record["reclassified"] = [_move(element, owner)]
     assert violations(record=record) == []
+
+
+def test_outdated_reclassification_fails(record):
+    record["reclassified"] = [_move("block:bioco/hero", "record")]
+    found = violations(record=record)
+    assert len(found) == 1 and "block:bioco/hero" in found[0] and "überholt" in found[0], found
 
 
 def test_resolved_exception_must_lower_the_limit(record):
     entry = _entry(record, "divi-module:bioco-divi/gallery")
     entry["owner"] = "divi"
     del entry["issue"], entry["since"]
+    record["reclassified"] = [_move("divi-module:bioco-divi/gallery", "divi")]
     found = violations(record=record)
     assert len(found) == 1 and "Obergrenze" in found[0] and "senken" in found[0], found
 
@@ -339,28 +490,73 @@ def test_resolved_exception_must_lower_the_limit(record):
     ("block:bioco/hero", "divi"), ("shortcode:bioco_utility_query", "divi"),
     ("block:bioco/hero", "not_visible"), ("template:bioco-divi/header.php", "not_visible"),
     ("block:bioco/hero", "egal"),
-])
+], ids=["block-divi", "shortcode-divi", "block-not_visible", "template-not_visible", "unknown"])
 def test_owner_class_must_fit_the_kind(record, element, owner):
     _entry(record, element)["owner"] = owner
     assert any(element in text and "Eigentümer" in text for text in violations(record=record))
 
 
-def test_callback_that_prints_markup_cannot_be_not_visible(tree, record):
-    path = tree / THEME / "functions.php"
-    _append(path, """
-        add_action('wp_footer', function ($unused = 1) { echo '<h2>Neu</h2>'; });
-        add_filter('the_title', function ($title) { return $title . '<b>Neu</b>'; });
-        add_action('get_header', function () { if (is_singular('event')) echo '<h2>Neu</h2>'; });
-        add_action('get_footer', function () { if (is_404()) wp_die('<h2>Neu</h2>'); });
-    """)
-    new = [text for text in violations(tree) if "hat keinen Eigentümer" in text]
-    assert len(new) == 4, new
+def _record_as_not_visible(record, found):
+    """Give every new hook the wrong owner."""
+    new = [text for text in found if "hat keinen Eigentümer" in text]
     record["elements"] = sorted(record["elements"] + [{
-        "id": text.split(" (")[0], "kind": "hook", "source": "themes/bioco-divi/functions.php",
-        "owner": "not_visible", "fingerprint": text.split('fingerprint "')[1][:12],
+        "id": text.split(" (")[0], "kind": "hook", "source": "themes/bioco-divi/functions.php", "owner": "not_visible",
+        **({"fingerprint": text.split('"fingerprint": "')[1][:12]} if '"fingerprint"' in text else {}),
     } for text in new], key=lambda item: item["id"])
+    return len(new)
+
+
+# Each of these changes the page. None may be recorded as `not_visible`.
+VISIBLE_CALLBACKS = [
+    "add_action('wp_footer', function ($unused = 1) { echo '<h2>Neu</h2>'; });",
+    "add_action('wp_footer', function () { echo 'Visible probe'; });",
+    "add_action('wp_body_open', function () { if (get_option('promo')) echo 'Neu'; });",
+    "add_action('get_header', function () { if (is_singular('event')) echo '<h2>Neu</h2>'; });",
+    "add_action('get_footer', function () { if (is_404()) wp_die('<h2>Neu</h2>'); });",
+    "add_action('unknown_hook', function () { if (is_unknown_plugin_active()) echo 'Neu'; });",
+    "add_filter('the_title', function ($title) { return $title . '<b>Neu</b>'; });",
+    "add_filter('the_title', function () { return 'Visible probe'; });",
+    "add_filter('the_title', function ($title, $id) { return $id === 1 && in_the_loop() ? 'Neu' : $title; }, 10, 2);",
+    "add_filter('the_title', function () { return ''; });",
+    "add_filter('the_title', 'strrev');",
+    "add_filter('the_excerpt', function ($text) { return $text . ' Neu'; });",
+    "add_filter('widget_text', function ($text) { return str_replace('Sicht', 'Neu', $text); });",
+    "add_filter('nav_menu_item_title', function ($title, $item) { return $item->object === 'page' ? 'Neu' : $title; }, 10, 2);",
+    "add_filter('wp_nav_menu_items', function ($items) { return $items . '<li>Neu</li>'; });",
+    "add_filter('wp_nav_menu_objects', function ($items) { $items[0]->title = 'Neu'; return $items; });",
+    "add_filter('render_block_core/paragraph', function ($html) { return $html . 'Neu'; });",
+    "add_filter('unknown_text', function ($text) { return $text . ' Neu'; });",
+]
+
+
+def test_callback_that_changes_the_page_cannot_be_not_visible(tree, record, observed_once):
+    lines = [_append(tree / THEME / "functions.php", code) for code in VISIBLE_CALLBACKS]
+    assert _record_as_not_visible(record, violations(tree)) == len(VISIBLE_CALLBACKS)
+    found = "\n".join(violations(tree, record))
+    missed = [code for code, line in zip(VISIBLE_CALLBACKS, lines)
+              if f"functions.php:{line}) gibt Text aus oder verändert ihn" not in found]
+    assert missed == [], found
+
+
+def test_callback_that_leaves_the_page_alone_can_be_not_visible(tree, record, observed_once):
+    harmless = [
+        "add_action('wp_footer', function () { wp_enqueue_script('bioco-x'); echo \"\\n\"; });",
+        "add_filter('the_title', function ($title) { return $title; });",
+        "add_filter('the_content', function ($html) { return is_404() ? trim($html) : $html; });",
+        "add_filter('body_class', function ($classes) { $classes[] = 'neu'; return $classes; });",
+    ]
+    for code in harmless:
+        _append(tree / THEME / "functions.php", code)
+    assert _record_as_not_visible(record, violations(tree)) == len(harmless)
+    assert violations(tree, record) == []
+
+
+def test_callback_that_fails_for_one_kind_of_input_is_not_proven(tree, record, observed_once):
+    _append(tree / THEME / "functions.php",
+            "add_filter('bloginfo', function ($text, $show) { if ($show === 'name') throw new Exception(); return $text; }, 10, 2);")
+    assert _record_as_not_visible(record, violations(tree)) == 1
     found = violations(tree, record)
-    assert len(found) == 4 and all("gibt Markup aus" in text for text in found), found
+    assert len(found) == 1 and "hook:bloginfo" in found[0] and "nicht prüfbar" in found[0], found
 
 
 def test_changed_closure_needs_a_new_review(tree):
@@ -370,8 +566,48 @@ def test_changed_closure_needs_a_new_review(tree):
 
 
 def test_reformatted_closure_keeps_its_fingerprint(tree):
-    _replace(tree / CORE / "includes/design-system.php", BODY, "\n        " + BODY + "\n")
+    _replace(tree / CORE / "includes/design-system.php", BODY, "\n        " + BODY + " // Kommentar\n")
     assert violations(tree) == []
+
+
+def test_changed_space_inside_a_string_changes_the_fingerprint(tree):
+    _replace(tree / CORE / "includes/design-system.php", BODY, BODY.replace("<main id", "<main  id"))
+    found = violations(tree)
+    assert len(found) == 1 and "wurde geändert" in found[0], found
+
+
+def test_divi_owner_needs_a_content_field_in_the_editor(tree, record):
+    module = tree / CORE / "form-composition/form-value/module.json"
+    metadata = json.loads(module.read_text())
+    metadata["attributes"] = {"module": metadata["attributes"]["module"]}
+    module.write_text(json.dumps(metadata))
+    found = violations(tree)
+    assert len(found) == 1 and "divi-module:bioco-divi/form-value" in found[0] and "Inhaltsfeld" in found[0], found
+
+
+def test_message_names_the_owner_that_fits_the_kind(tree, one_state):
+    module = tree / CORE / "native-modules/promo"
+    module.mkdir()
+    (module / "module.json").write_text('{"name": "bioco-divi/promo"}')
+    path = tree / THEME / "functions.php"
+    _append(path, "ET\\Builder\\Packages\\ModuleLibrary\\ModuleRegistration::register_module("
+                  "__DIR__ . '/../../mu-plugins/bioco-core/native-modules/promo');")
+    _append(path, "add_shortcode('promo', fn() => 'Neu');")
+    _append(path, "add_action('admin_footer', 'promo_admin');")
+    _append(path, "add_action('wp_footer', function () { echo 'Neu'; });")
+    _append(path, "add_action('wp_login', 'promo_login');")
+    expected = {
+        "divi-module:bioco-divi/promo": 'Mit "owner": "divi" eintragen',
+        "shortcode:promo": "Als Divi-Modul bauen",
+        "hook:admin_footer:promo_admin": "Verwaltungs-Hook",
+        "hook:wp_footer:closure(themes/bioco-divi/functions.php)": "Inhalt in ein Divi-Modul verlegen",
+        "hook:wp_login:promo_login": '"owner": "not_visible" eintragen, oder "record"',
+    }
+    found = {text.split(" (")[0]: text for text in violations(tree) if "hat keinen Eigentümer" in text}
+    assert found.keys() == expected.keys()
+    for name, advice in expected.items():
+        assert advice in found[name] and "tests/visible_elements/owners.json" in found[name], found[name]
+        assert "tests/README.md" in found[name], found[name]
 
 
 def test_an_element_cannot_have_two_owners(record):
