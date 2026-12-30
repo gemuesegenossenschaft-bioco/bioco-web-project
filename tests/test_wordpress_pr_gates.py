@@ -4,8 +4,10 @@ Keep/Replace/Remove map: tests/README.md. Workflow structure is configuration;
 the security decision and skipped-test decision execute their real CI code.
 """
 
+import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -346,3 +348,100 @@ def test_claude_permissions_are_scoped_to_authorized_jobs_and_actions_pinned():
                 assert "allowed_non_write_users" not in step["with"]
     action = config["jobs"]["claude"]["steps"][-1]
     assert action["with"]["assignee_trigger"] == "claude[bot]"
+
+
+VISIBLE = "tests/test_wordpress_visible_elements.py"
+INVENTORY = "test_every_visible_element_has_one_recorded_owner"
+
+
+def mandatory_tests():
+    spec = importlib.util.spec_from_file_location("check_required_tests", WORKFLOWS / "check-required-tests.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.MANDATORY_TESTS
+
+
+def mandatory_cases():
+    return [f"{name}[{case}]" if case else name
+            for name, cases in mandatory_tests()[VISIBLE].items() for case in cases or [None]]
+
+
+def default_gate(tmp_path, statuses, drop_policy_entry=False):
+    """Run the gate exactly as CI does, without --policy, beside a possibly edited list."""
+    shutil.copy2(WORKFLOWS / "check-required-tests.py", tmp_path)
+    policy = json.loads((WORKFLOWS / "wordpress-required-tests.json").read_text())
+    if drop_policy_entry:
+        policy["required_modules"].remove(VISIBLE)
+    (tmp_path / "wordpress-required-tests.json").write_text(json.dumps(policy))
+    rows = [(Path(path).stem, "test_fixture", "passed") for path in policy["required_modules"] if path != VISIBLE]
+    rows += [(Path(VISIBLE).stem, name, status) for name, status in statuses.items() if status]
+    report = tmp_path / "report.xml"
+    write_report(report, rows)
+    return subprocess.run([sys.executable, str(tmp_path / "check-required-tests.py"), str(report)],
+                          capture_output=True, text=True)
+
+
+def visible_statuses(**changes):
+    return {name: "passed" for name in mandatory_cases()} | changes
+
+
+def test_gate_accepts_the_complete_visible_element_guard(tmp_path):
+    result = default_gate(tmp_path, visible_statuses())
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("status,reason", [
+    (None, "missing mandatory test"), ("skipped", "skipped"), ("failure", "failed"),
+])
+@pytest.mark.parametrize("drop_policy_entry", [False, True])
+@pytest.mark.parametrize("name", [
+    INVENTORY, "test_new_shortcode_fails_with_name_and_location", "test_side_effect_stops_the_check[wp_mail]",
+])
+def test_gate_requires_each_visible_element_test_by_name(tmp_path, name, status, reason, drop_policy_entry):
+    result = default_gate(tmp_path, visible_statuses(**{name: status}), drop_policy_entry)
+    assert result.returncode == 1, result.stdout
+    assert any(reason in line and f"{VISIBLE}::{name}" in line for line in result.stdout.splitlines()), result.stdout
+
+
+def test_gate_fails_when_guard_module_and_policy_entry_are_both_removed(tmp_path):
+    result = default_gate(tmp_path, {}, drop_policy_entry=True)
+    assert result.returncode == 1
+    assert f"missing mandatory test: {VISIBLE}::{INVENTORY}" in result.stdout
+
+
+def collected_cases(path):
+    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+                             "--rootdir", str(path.parents[1]), str(path)], cwd=path.parents[1], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [line.split("::", 1)[1] for line in result.stdout.splitlines() if "::" in line]
+
+
+def test_gate_lists_every_case_that_pytest_collects():
+    """The gate's list is written out on purpose: a list derived from the module
+    would shrink together with it. This test keeps the two from drifting apart."""
+    assert sorted(mandatory_cases()) == sorted(collected_cases(ROOT / VISIBLE))
+
+
+def test_case_removed_from_a_parameter_list_is_missing_in_the_gate(tmp_path):
+    shutil.copytree(ROOT / "tests/visible_elements", tmp_path / "tests/visible_elements",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    text = (ROOT / VISIBLE).read_text()
+    shorter = text.replace('"month-13"]', "]").replace(', "2026-13-01"]', "]")
+    assert shorter != text
+    (tmp_path / VISIBLE).write_text(shorter)
+    assert set(mandatory_cases()) - set(collected_cases(tmp_path / VISIBLE)) == {
+        "test_exception_without_valid_date_fails[month-13]"}
+
+
+def test_pull_request_checkout_contains_the_base_commit():
+    """The guard compares its exception list with the first parent of the merge commit."""
+    steps = workflow("validate-wordpress-pr.yml")["jobs"]["tests"]["steps"]
+    assert int(steps[0]["with"]["fetch-depth"]) == 2
+
+
+def test_ci_uses_the_gate_with_its_own_policy():
+    """--policy replaces the list and the mandatory tests; it is for fixtures only."""
+    for path in (WORKFLOWS / "validate-wordpress-pr.yml", ROOT / "wordpress/scripts/release-wordpress-preflight.sh"):
+        text = path.read_text()
+        assert "check-required-tests.py" in text
+        assert "--policy" not in text
