@@ -49,7 +49,8 @@ WRAPPED = f'{PASSTHRU}{PHOTO}&amp;nocache=1'
 DOCTYPE = '<!DOCTYPE html>\n<html lang="de">\n'
 
 
-def rendered_page(page, *, mode='passthru', errors=(), plugin=True, admin=False, suffix=True):
+def rendered_page(page, *, mode='passthru', errors=(), plugin=True, admin=False, suffix=True,
+                  extensions=('jpg', 'png', 'webp', 'jpeg')):
     """Send a page through both buffers in the order the hooks open them.
 
     The second buffer applies the URL pattern of Converter for Media (the same in
@@ -64,7 +65,7 @@ namespace WebpConverter\\Loader {
         public function start_buffering() {
             $GLOBALS['before_plugin'] = ob_get_level();
             ob_start(fn($html) => preg_replace(
-                '/(https?:\\/\\/(?:[^\\s()"\\']+)(?:wp-content\\/uploads)(?:[^\\s()"\\']+)\\.(?:jpg|png|webp|jpeg))/',
+                '/(https?:\\/\\/(?:[^\\s()"\\']+)(?:wp-content\\/uploads)(?:[^\\s()"\\']+)\\.(?:EXTENSIONS))/',
                 'LOADER_URL?src=$1NOCACHE_SUFFIX', $html));
         }
     } }
@@ -76,7 +77,7 @@ function add_action($hook, $callback, $priority = 10) {
     if ($hook === 'init') $GLOBALS['callbacks'][$priority][] = $callback;
 }
 function is_admin() { return ADMIN_REQUEST; }
-function get_option($name) { return $name === 'webpc_settings' ? ['loader_type' => 'LOADING_MODE'] : false; }
+function get_option($name) { return $name === 'webpc_settings' ? ['loader_type' => 'LOADING_MODE', 'extensions' => explode('|', 'EXTENSIONS')] : false; }
 function apply_filters($hook, $value) { return $hook === 'webpc_server_errors' ? json_decode('SERVER_ERRORS') : $value; }
 require 'CALLBACK';
 if (PLUGIN_ACTIVE && 'LOADING_MODE' === 'passthru' && 'SERVER_ERRORS' === '[]') {
@@ -92,7 +93,7 @@ while (ob_get_level()) ob_end_flush();
     for name, value in (('LOADER_URL', PASSTHRU.removesuffix('?src=')),
                         ('NOCACHE_SUFFIX', '&amp;nocache=1' if suffix else ''), ('CALLBACK', str(CALLBACK)),
                         ('ADMIN_REQUEST', str(admin).lower()), ('PLUGIN_ACTIVE', str(plugin).lower()),
-                        ('LOADING_MODE', mode), ('SERVER_ERRORS', json.dumps(list(errors)))):
+                        ('LOADING_MODE', mode), ('EXTENSIONS', '|'.join(extensions)), ('SERVER_ERRORS', json.dumps(list(errors)))):
         code = code.replace(name, value)
     result = subprocess.run(['php', '-d', 'output_buffering=0', '-r', code], input=page, text=True,
                             capture_output=True, check=True)
@@ -103,17 +104,19 @@ def json_ld(url):
     return json.dumps({'@type': 'ImageObject', '@id': url, 'url': url}, separators=(',', ':'))
 
 
+@pytest.mark.parametrize('extensions', [('jpg', 'png', 'webp', 'jpeg'), ('jpg', 'png', 'gif', 'jpeg')])
 @pytest.mark.parametrize('suffix', [True, False])
 @pytest.mark.parametrize('name', [
     'hof.jpg', 'hof.jpg?v=1', 'hof.jpg?fallback=mini.jpg', 'obst&amp;gemuese.jpg', 'a&#038;b.png', 'hof.jpg?a=1&amp;nocache=1&amp;fallback=mini.jpg',
+    'hof.jpg.gif', 'hof.jpg?preview=small.gif', 'hof.gif', 'hof.gif?poster=hof.jpg',
     'hof.1600x0.jpeg',
 ])
-def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images(name, suffix):
+def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images(name, suffix, extensions):
     url = UPLOADS + name
     head = DOCTYPE + (f'<meta property="og:image" content="{url}" />\n'
                       f"<meta name='twitter:image' content='{url}'>\n"
                       f'<script type="application/ld+json" class="rank-math-schema">{json_ld(url)}</script>\n')
-    page, _ = rendered_page(head + f'<img src="{PHOTO}">', suffix=suffix)
+    page, _ = rendered_page(head + f'<img src="{PHOTO}">', suffix=suffix, extensions=extensions)
     assert page == head + f'<img src="{WRAPPED if suffix else PASSTHRU + PHOTO}">'
 
 
@@ -121,6 +124,7 @@ def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_ima
 @pytest.mark.parametrize('prolog', [
     '<?xml version="1.0" encoding="UTF-8"?><?xml-stylesheet href="//bioco.ch/main.xsl"?>\n', '',
     pytest.param('<?xml version="1.0"?><!--' + 'x' * 6_000_000 + '-->', id='large comment'),
+    '\ufeff<?xml version="1.0"?>',
 ])
 @pytest.mark.parametrize('entries', [
     f'<image:loc>{PHOTO}</image:loc>\n<image:loc>{UPLOADS}b.png</image:loc>',
@@ -153,7 +157,7 @@ def test_image_proxies_of_others_stay_in_metadata(url, suffix):
     assert rendered_page(page, suffix=suffix)[0] == page
 
 
-@pytest.mark.parametrize('prolog', ['<!-- Cache -->\n', '\n <!-- a --> <!-- <html> -->', '<?xml version="1.0"?>\n'])
+@pytest.mark.parametrize('prolog', ['\ufeff', '\ufeff<!-- a -->', '<!-- Cache -->\n', '\n <!-- a --> <!-- <html> -->', '<?xml version="1.0"?>\n'])
 def test_page_is_restored_when_something_precedes_the_doctype(prolog):
     page = f'{prolog}{DOCTYPE}<meta property="og:image" content="{PHOTO}">'
     assert rendered_page(page)[0] == page

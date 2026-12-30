@@ -20,14 +20,14 @@ add_action('wp_loaded', 'bioco_image_delivery_use_core_responsive_sizes', 100);
  * "Pass Thru" mode, including the ones that only machines read. Give those the
  * canonical upload URL back (#300). Visible images stay with the plugin.
  */
-function bioco_image_delivery_restore_metadata_urls(string $page, string $loader): string {
+function bioco_image_delivery_restore_metadata_urls(string $page, string $loader, array $extensions): string {
     if (!str_contains($page, $loader . '?src=')) {
         return $page;
     }
     // Only machines read a sitemap. Feeds, JSON and text stay as they are.
-    $prolog = '~^(?:\s++|<\?[^>]*+>|<!--(?:[^-]++|-(?!->))*+-->)*+';
+    $prolog = '~^(?:\xEF\xBB\xBF)?(?:\s++|<\?[^>]*+>|<!--(?:[^-]++|-(?!->))*+-->)*+';
     if (preg_match($prolog . '<urlset[\s>]~', $page)) {
-        return bioco_image_delivery_unwrap_urls($page, $loader);
+        return bioco_image_delivery_unwrap_urls($page, $loader, $extensions);
     }
     if (!preg_match($prolog . '<(?:!doctype\s+html|html)\b~i', $page)) {
         return $page;
@@ -50,7 +50,7 @@ function bioco_image_delivery_restore_metadata_urls(string $page, string $loader
         }
         $token = substr($page, $start, $end - $start);
         if ($element === 'meta' || ($element === 'script' && bioco_image_delivery_is_json_ld($match[2][0]))) {
-            $token = bioco_image_delivery_unwrap_urls($token, $loader);
+            $token = bioco_image_delivery_unwrap_urls($token, $loader, $extensions);
         }
         $restored .= substr($page, $offset, $start - $offset) . $token;
         $offset = $end;
@@ -71,14 +71,16 @@ function bioco_image_delivery_is_json_ld(string $attributes): bool {
 }
 
 /**
- * Undo the plugin's replacement: own loader + longest run up to an image
- * extension + suffix. The filter webpc_passthru_url_nocache drops the suffix.
+ * Undo the plugin's replacement: own loader + longest run up to one of the
+ * enabled source extensions + suffix. The filter webpc_passthru_url_nocache drops the suffix.
  */
-function bioco_image_delivery_unwrap_urls(string $text, string $loader): string {
+function bioco_image_delivery_unwrap_urls(string $text, string $loader, array $extensions): string {
+    $extensions = implode('|', array_map(static fn ($extension) => preg_quote($extension, '~'), $extensions));
+
     return preg_replace(
         // The loader repeats when the text went through the plugin more than once.
         '~(?:' . preg_quote($loader, '~') . '\?src=)+'
-        . '(https?://[^\s()"\']+/wp-content/[^\s()"\']+\.(?:jpe?g|png|gif|webp))(?:&(?:amp;|#0*38;)nocache=1)*~',
+        . '(https?://[^\s()"\']+/wp-content/[^\s()"\']+\.(?:' . $extensions . '))(?:&(?:amp;|#0*38;)nocache=1)*~',
         '$1',
         $text
     ) ?? $text;
@@ -94,8 +96,10 @@ function bioco_image_delivery_buffer_metadata_urls(): void {
     }
 
     $loader = \WebpConverter\Loader\PassthruLoader::get_loader_url();
-    if ($loader) {
-        ob_start(static fn (string $page): string => bioco_image_delivery_restore_metadata_urls($page, $loader));
+    // The plugin's default applies while the setting has never been saved.
+    $extensions = $settings['extensions'] ?? ['jpg', 'jpeg', 'png', 'webp'];
+    if ($loader && $extensions) {
+        ob_start(static fn (string $page): string => bioco_image_delivery_restore_metadata_urls($page, $loader, $extensions));
     }
 }
 // The plugin opens its buffer on init 10. An earlier buffer encloses it and

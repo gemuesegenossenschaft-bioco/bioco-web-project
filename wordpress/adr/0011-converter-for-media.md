@@ -82,9 +82,11 @@ Originale bleiben bei jedem Schritt unverändert. Die WebP-Kopien liegen getrenn
    ```
 
    Alternativ in der Admin-Oberfläche unter *Plugins*. Dort wird die neueste Version installiert; weicht sie von 6.7.7 ab, Composer nachziehen.
-3. *Einstellungen → Converter for Media* einmal öffnen. Das Plugin schreibt dabei `webpc-passthru.php` neu. Es darf keinen Fehler anzeigen.
-4. `stat -c %a wp-content/webpc-passthru.php` muss `644` ergeben, sonst `chmod 644` ausführen.
-5. Ein Bild mit und ohne `Accept: image/webp` abrufen, ein Testbild hochladen, `og:image` der Startseite prüfen.
+3. *Einstellungen → Converter for Media* einmal öffnen. Das Plugin erneuert dabei die Dateien des gewählten Lademodus. Es darf keinen Fehler anzeigen.
+4. Auslieferung je nach Lademodus prüfen:
+   - «Pass Thru»: `stat -c %a wp-content/webpc-passthru.php` muss `644` ergeben, sonst `chmod 644` ausführen. Danach muss ein Bild der Startseite über seine Pass-Thru-URL laden.
+   - «per .htaccess»: Die Datei `webpc-passthru.php` fehlt, das ist richtig. Dieselbe Upload-URL liefert mit `Accept: image/webp,*/*` den Typ `image/webp` und mit `Accept: */*` das Original.
+5. Ein Testbild hochladen und `og:image` der Startseite prüfen: Es muss die normale Upload-URL enthalten.
 
 Ab 6.7.3 wandelt das Plugin Bilder in Verzeichnissen mit einer Sperre per `.htaccess` nicht mehr um und löscht deren alte WebP-Kopien. Originale bleiben erhalten.
 
