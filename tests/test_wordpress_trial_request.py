@@ -230,6 +230,14 @@ def test_missing_required_field_is_rejected(field):
     assert result['records'] == []
 
 
+@pytest.mark.parametrize('notes', [['x'], {'a': 1}, 5, False])
+def test_unreadable_notes_never_count_as_a_retry_without_notes(notes):
+    result = submit(valid(notes=''), valid(notes=notes))
+    assert [r['status'] for r in result['responses']] == [200, 400]
+    assert result['responses'][1]['data']['conflict'] is True
+    assert len(result['records']) == len(result['mails']) == 1
+
+
 def test_notes_are_optional_and_today_is_a_valid_start():
     data = valid(start_date='2026-12-30')
     del data['notes']

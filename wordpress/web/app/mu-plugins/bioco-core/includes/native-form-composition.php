@@ -94,7 +94,9 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
             }
             wp_enqueue_script('bioco-native-form-composition');
         }
-        $html .= '<form id="' . esc_attr($id) . '" class="bioco-form" data-form="' . esc_attr($type) . '" data-native-controller data-bioco-instance-config="' . esc_attr(bioco_form_config_json($config)) . '" method="post" novalidate>';
+        // The browser remembers an unanswered request per page, also where pages differ only in the query.
+        $page = $mode === 'public' && $type === 'trial-request' ? ' data-bioco-page="' . (int) get_queried_object_id() . '"' : '';
+        $html .= '<form id="' . esc_attr($id) . '" class="bioco-form" data-form="' . esc_attr($type) . '"' . $page . ' data-native-controller data-bioco-instance-config="' . esc_attr(bioco_form_config_json($config)) . '" method="post" novalidate>';
         if ($type === 'event-signup') {
             $event = is_singular('event');
             $html .= '<input type="hidden" name="eventId" value="' . esc_attr($event ? (string) get_the_ID() : '') . '"><input type="hidden" name="eventTitle" value="' . esc_attr($event ? get_the_title() : '') . '">';

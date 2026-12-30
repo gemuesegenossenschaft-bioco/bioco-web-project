@@ -34,6 +34,7 @@ function wp_slash($v) {return $v;}
 function wp_date($format) {return '2026-12-30';}
 function rest_url($path) {return 'https://trial-form.test/wp-json/'.$path;}
 function home_url($path) {return 'https://trial-form.test'.$path;}
+function get_queried_object_id() {return 7;}
 function wp_enqueue_script(...$args) {} function wp_enqueue_style(...$args) {}
 function bioco_forms_turnstile_config() {return ['configured'=>true,'site_key'=>'fixture-key'];}
 function get_option($key,$default=false) {return $default;}
@@ -173,7 +174,7 @@ def browser():
         instance.close()
 
 
-def open_page(browser, html, width=1280):
+def open_page(browser, html, width=1280, pages={}):
     context = browser.new_context(viewport={'width': width, 'height': 900})
     context.add_init_script('''window.traffic=[];window.answers=[];window.turnstile={
         render:(el,options)=>{window.captcha=options;options.callback('fixture-token');return 1;},
@@ -181,13 +182,15 @@ def open_page(browser, html, width=1280):
     page = context.new_page()
     scripts = {'/runtime.js': CORE / 'assets/bioco-forms-lifecycle.js', '/native.js': CORE / 'form-composition/view.js'}
     document = ('<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>'
-                + (CORE / 'form-composition/style.css').read_text() + '</style></head><body>' + html
+                + (CORE / 'form-composition/style.css').read_text() + '</style></head><body><!--content-->'
                 + '<script src="/runtime.js"></script><script src="/native.js"></script></body></html>')
 
     def route(request):
         path = request.request.url.removeprefix(ORIGIN)
-        if path == '/':
-            request.fulfill(status=200, content_type='text/html', body=document)
+        if path.split('?')[0] == '/':
+            # Tests may replace the page content between two visits.
+            content = pages.get(path, html)
+            request.fulfill(status=200, content_type='text/html', body=document.replace('<!--content-->', content))
         elif path in scripts:
             request.fulfill(status=200, content_type='text/javascript', body=scripts[path].read_text())
         elif path == '/wp-json/bioco/v1/trial-request':
@@ -201,8 +204,8 @@ def open_page(browser, html, width=1280):
     return page, context
 
 
-def fill(page):
-    page = page.locator('.bioco-form-scope').first
+def fill(page, form=None):
+    page = form or page.locator('.bioco-form-scope').first
     page.get_by_label('Name *').fill('Test Person')
     page.get_by_label('E-Mail *').fill('test@example.test')
     page.get_by_label('Telefon *').fill('056 123 45 67')
@@ -295,6 +298,47 @@ def test_reload_after_a_lost_answer_keeps_the_identity_until_success(browser, re
         assert page.locator('[name="submissionId"]').first.input_value() not in ('', first)
         # Nothing personal is kept in the browser.
         assert page.evaluate('JSON.stringify(sessionStorage)') == '{}'
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('before,after', [('', 'other'), ('other', '')])
+def test_reload_keeps_the_identity_when_another_form_is_added_or_removed(browser, rendered, before, after):
+    other = {'': '', 'other': '<div class="bioco-form-scope"><form data-native-controller data-form="contact"></form></div>'}
+    pages = {'/': other[before] + rendered['public']}
+    page, context = open_page(browser, '', pages=pages)
+    form = page.locator('.bioco-form-scope:has([data-form="trial-request"])')
+    try:
+        fill(page, form)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        form.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('window.traffic.length===1')
+        first = page.evaluate('window.traffic[0].submissionId')
+        pages['/'] = other[after] + rendered['public']
+        page.reload()
+        fill(page, form)
+        form.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('window.traffic.length===1')
+        assert page.evaluate('window.traffic[0].submissionId') == first
+    finally:
+        context.close()
+
+
+def test_pages_with_the_same_path_do_not_share_an_identity(browser, rendered):
+    assert rendered['public'].count('data-bioco-page="7"') == 1
+    pages = {'/?page_id=7': rendered['public'], '/?page_id=8': rendered['public'].replace('data-bioco-page="7"', 'data-bioco-page="8"')}
+    page, context = open_page(browser, '', pages=pages)
+    try:
+        page.goto(ORIGIN + '/?page_id=7')
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        page.goto(ORIGIN + '/?page_id=8')
+        fill(page)
+        assert send(page, 1, 'success') != first
+        page.goto(ORIGIN + '/?page_id=7')
+        fill(page)
+        assert send(page, 1, 'success') == first
     finally:
         context.close()
 

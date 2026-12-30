@@ -76,7 +76,9 @@
   }
   /** Unanswered requests keep their identity across a reload. The browser stores nothing else about them. */
   function pendingIdentity(form, action, value) {
-    var key = 'bioco-form-pending:' + window.location.pathname + ':' + Array.from(document.querySelectorAll('form[data-native-controller]')).indexOf(form);
+    // Copies of one form carry no saved difference, so their order among themselves tells them apart.
+    var copies = document.querySelectorAll('form[data-native-controller][data-form="trial-request"]');
+    var key = ['bioco-form-pending', window.location.pathname, form.getAttribute('data-bioco-page'), Array.from(copies).indexOf(form)].join(':');
     try { return window.sessionStorage[action](key, value); }
     catch (error) { return null; }
   }

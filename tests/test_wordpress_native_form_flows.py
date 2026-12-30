@@ -16,7 +16,8 @@ PHP = r'''
 define('ABSPATH',__DIR__);
 function add_action(...$args) {}
 function wp_unique_id($prefix) {static $n=0;return $prefix.++$n;}
-function wp_json_encode($v) {return json_encode($v);}
+function get_queried_object_id() {return 7;}
+function wp_json_encode($v,$flags=0) {return json_encode($v,$flags);}
 // Like WordPress: existing entities are not encoded a second time.
 function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8',false);}
 function esc_html($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
@@ -44,7 +45,7 @@ foreach (['subscribe','visit-day','waiting-list','event-signup','membership'] as
  $result[$type]=['fields'=>$fields,'controller'=>bioco_form_render_part('form-controller',$values,'public'),'actions'=>$parts,'reviews'=>$reviews];
 }
 // Saved messages may contain quotes, entities and backslashes in any combination.
-$message='&quot;Abo-Team&quot; "direkt" &#34;x&#34; &amp; \\ \'y\' &lt;b&gt; <i>';
+$message='&quot;Abo-Team&quot; "direkt" &#34;x&#34; &amp; \\ \'y\' &lt;b&gt; <i> &amp;quot;z&amp;quot;';
 foreach (array_keys(bioco_form_contracts()) as $type) $result['entity-messages'][$type]=bioco_form_render_part('form-controller',['form_type'=>$type,'commitment_count'=>'2','thank_you_url'=>'/danke/?a=1&amp;b=2']+array_fill_keys(['success_message','fallback_error','captcha_error','transport_error','conflict_error'],$message),'public');
 $GLOBALS['catalog']=['tiers'=>[['key'=>'renamed-stable-key','abo_type'=>'halb'],['key'=>'unsupported','abo_type'=>'invented']]];
 $result['catalog-controller']=bioco_form_render_part('form-controller',['form_type'=>'membership','commitment_count'=>'2'],'public');
@@ -244,7 +245,7 @@ def test_saved_messages_with_entities_keep_every_form_configuration_readable(ren
     class Config(HTMLParser):
         def handle_starttag(self,tag,attrs):
             if tag=='form': self.config=json.loads(dict(attrs)['data-bioco-instance-config'])
-    expected='"Abo-Team" "direkt" "x" & \\ \'y\' <b> <i>'
+    expected='"Abo-Team" "direkt" "x" & \\ \'y\' <b> <i> &quot;z&quot;'
     assert len(rendered['entity-messages'])==7
     for type,markup in rendered['entity-messages'].items():
         parser=Config();parser.feed(markup)

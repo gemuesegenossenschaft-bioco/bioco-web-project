@@ -17,7 +17,8 @@ function bioco_forms_trial_request_validate(array $body): array {
         'phone' => sanitize_text_field($text('phone')),
         'depot' => $text('depot'),
         'start_date' => $text('start_date'),
-        'notes' => sanitize_textarea_field($text('notes')),
+        // Null marks an unreadable value: never stored, and different from a stored empty text.
+        'notes' => is_string($body['notes'] ?? '') ? sanitize_textarea_field($text('notes')) : null,
         'privacy_accept' => ($body['privacy_accept'] ?? null) === true,
     ];
     if (!preg_match('/^[a-f0-9-]{32,64}$/D', $data['submissionId'])) $errors['submissionId'] = bioco_forms_message('shared', 'generic');
@@ -27,7 +28,7 @@ function bioco_forms_trial_request_validate(array $body): array {
     if (!in_array($data['depot'], bioco_catalog_names('depots'), true)) $errors['depot'] = $required;
     $date = preg_match('/^\d{4}-\d{2}-\d{2}$/D', $data['start_date']) ? DateTimeImmutable::createFromFormat('!Y-m-d', $data['start_date']) : false;
     if (!$date || $date->format('Y-m-d') !== $data['start_date'] || $data['start_date'] < wp_date('Y-m-d')) $errors['start_date'] = $required;
-    if (isset($body['notes']) && !is_string($body['notes'])) $errors['notes'] = bioco_forms_message('shared', 'generic');
+    if ($data['notes'] === null) $errors['notes'] = bioco_forms_message('shared', 'generic');
     if (!$data['privacy_accept']) $errors['privacy_accept'] = bioco_forms_message('shared', 'privacy');
     return ['data' => $data, 'errors' => $errors];
 }
