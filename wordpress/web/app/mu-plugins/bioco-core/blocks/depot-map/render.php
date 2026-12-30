@@ -23,7 +23,7 @@ $center_lng = is_numeric($center_lng) && $center_lng >= -180 && $center_lng <= 1
 $zoom = is_numeric($zoom) ? max(1, min(19, (int) $zoom)) : 12;
 $options = ['map_view' => bioco_field('map_view', 'fit'), 'interaction' => bioco_field('interaction', 'static'),
     'map_height' => bioco_field('map_height', 300), 'arrangement' => bioco_field('arrangement', 'stacked'),
-    'show_address_list' => bioco_field('show_address_list', true)];
+    'card_order' => bioco_field('card_order', 'name_first'), 'show_address_list' => bioco_field('show_address_list', true)];
 
 $anchor = !empty($block['anchor']) ? $block['anchor'] : 'depot-map';
 $class_name = 'cms-section cms-depot-map';

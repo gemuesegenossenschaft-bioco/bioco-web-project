@@ -63,28 +63,27 @@ replace this licensed Divi save/reopen proof.
 
 Depot records in WordPress are the only source of locations. The Depot-Karte
 module reads them in menu order, then by title, and links to the **Depots** menu
-instead of offering location fields. Local rows and the address order saved in
-older modules stay in the page content and are ignored. Geisshof-Karte is not a
+instead of offering location fields. Local rows saved in older modules stay in
+the page content and are ignored. Geisshof-Karte is not a
 depot map and keeps its own editable location rows.
 
-Public output is limited to name, map position and website link. Addresses,
-descriptions and contacts stay private on the record. A record without valid
+Public output is limited to name, approved address with pickup day, map position
+and website link. Descriptions and contacts stay private on the record. A record without valid
 coordinates, a hidden record and a password-protected record appear neither on
 the map nor in the list. Editor instructions in German:
 `wordpress/docs/depots-pflegen.md`.
 
 Both map modules expose center, zoom, marker fitting, interaction, height and
-map/list arrangement. The built-in depot list stays visible until an editor
+map/address arrangement. The built-in address list stays visible until an editor
 replaces it on a page copy. For a fully editable card layout, turn off
-**Eingebaute Depotliste anzeigen**, add a native Divi Loop with class
+**Eingebaute Adressliste anzeigen**, add a native Divi Loop with class
 `bioco-depot-loop`, and place ordinary Divi Heading, Text and Button modules
-inside each card. Bind them to `loop_bioco_depot_name`, `_website`,
-`_website_label` and `_route_url`. The retired `_address` binding in saved cards
-resolves to nothing. Divi controls the field order, link text, card spacing and
+inside each card. Bind them to `loop_bioco_depot_name`, `_address`,
+`_website`, `_website_label` and `_route_url`. Divi controls the field order, link text, card spacing and
 responsive columns. Invalid website destinations yield no link.
 
 For acceptance, use an unpublished, unassigned page copy and a temporary depot
-record. Change its menu order and website label, then check marker/pop-up order
+record. Change its menu order, address and website label, then check marker/pop-up order
 and the native card loop. Save and reopen the copy after changing map center,
 zoom and layout. Remove the temporary record and copy. The code tests cannot
 prove licensed Divi save/reopen.

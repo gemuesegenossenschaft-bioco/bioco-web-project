@@ -5,11 +5,15 @@ require_once __DIR__ . '/record-layouts.php';
 
 function bioco_depot_card_blocks(array $copy = []): array {
     $copy = array_replace(['intro' => 'Abholzeiten und Standorte', 'locations_heading' => 'Standorte',
-        'route_label' => 'Route planen →', 'empty_message' => 'Noch keine Standorte hinterlegt.'], $copy);
+        'route_label' => 'Route planen →', 'empty_message' => 'Noch keine Standorte hinterlegt.',
+        'card_order' => 'name_first'], $copy);
     foreach (['intro', 'locations_heading', 'route_label', 'empty_message'] as $key) {
         if (!is_string($copy[$key])) throw new RuntimeException('Invalid depot card text: ' . $key);
     }
-    $fields = [bioco_utility_heading(bioco_record_variable('loop_bioco_depot_name'), 'h3')];
+    if (!in_array($copy['card_order'], ['name_first', 'address_first'], true)) throw new RuntimeException('Invalid depot card order.');
+    $name = bioco_utility_heading(bioco_record_variable('loop_bioco_depot_name'), 'h3');
+    $address = bioco_utility_text(bioco_record_variable('loop_bioco_depot_address'));
+    $fields = $copy['card_order'] === 'address_first' ? [$address, $name] : [$name, $address];
     $fields[] = bioco_record_layout_class(bioco_utility_button(
         bioco_record_variable('loop_bioco_depot_website_label'), bioco_record_variable('loop_bioco_depot_website')),
         'bioco-depot-website-action');

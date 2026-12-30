@@ -1,14 +1,15 @@
 # Depots pflegen
 
-Alle Standorte der Depot-Karte und der Depotliste kommen aus dem WordPress-Menü **Depots**. Im Divi-Modul «Depot-Karte» stellst du nur Texte und Darstellung ein: Hinweistext, Titel, Kartenausschnitt, Kartenhöhe und Anordnung. Das Modul verlinkt oben direkt auf das Menü «Depots».
+Alle Standorte der Depot-Karte und der Adressliste kommen aus dem WordPress-Menü **Depots**. Im Divi-Modul «Depot-Karte» stellst du nur Texte und Darstellung ein: Hinweistext, Titel, Kartenausschnitt, Kartenhöhe und Anordnung. Das Modul verlinkt oben direkt auf das Menü «Depots».
 
 ## Neues Depot anlegen
 
 1. Im WordPress-Menü **Depots** einen neuen Eintrag hinzufügen.
 2. Als Titel den Namen eintragen, der öffentlich erscheinen soll.
 3. **Breitengrad** und **Längengrad** eintragen, zum Beispiel `47.4734` und `8.3089`. In Google Maps mit der rechten Maustaste auf den Standort klicken: Die erste Zahl ist der Breitengrad, die zweite der Längengrad.
-4. Falls vorhanden, **Öffentliche Website** und **Website-Linktext** ausfüllen.
-5. **Öffentlich anzeigen** eingeschaltet lassen und veröffentlichen.
+4. **Öffentliche Adresse und Abholtag** ausfüllen, zum Beispiel `Musterstrasse 1, 5400 Baden · Dienstag`.
+5. Falls vorhanden, **Öffentliche Website** und **Website-Linktext** ausfüllen.
+6. **Öffentlich anzeigen** eingeschaltet lassen und veröffentlichen.
 
 Das Depot erscheint danach auf der Karte und in der Liste. Eine Code-Änderung oder eine Anpassung in Divi ist nicht nötig.
 
@@ -18,9 +19,9 @@ Das Feld **Reihenfolge** im Depot-Eintrag bestimmt die Position in der Liste. Kl
 
 ## Was öffentlich ist
 
-Öffentlich sind nur Name, Kartenposition und Website-Link. Der Routenlink wird aus der Kartenposition gebildet.
+Öffentlich sind Name, Adresse, Abholtag, Kartenposition und Website-Link. Der Routenlink wird aus der Kartenposition gebildet.
 
-**Private Hinweise** und **Adresse (intern)** bleiben im Eintrag gespeichert und erscheinen nicht auf der Website.
+Ausführliche Beschreibungen und Kontaktangaben gehören in **Private Hinweise**. Sie bleiben im Eintrag gespeichert und erscheinen nicht auf der Website.
 
 ## Ein Depot erscheint nicht
 

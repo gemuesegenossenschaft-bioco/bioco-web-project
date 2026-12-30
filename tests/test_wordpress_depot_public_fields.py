@@ -42,7 +42,7 @@ $fields=['locations_heading'=>'Depots','route_label'=>'Route planen','locations'
     ['name'=>'Local depot','lat'=>47.4,'lng'=>8.3,'description'=>'PRIVATE LOCAL DESCRIPTION']]];
 if (!%s) {
     $values=['depot_lat'=>47.4,'depot_lng'=>8.3,'depot_description'=>'PRIVATE STORED CONTACT AND DESCRIPTION'];
-    if (%s) $values+=['depot_public_address'=>'PRIVATE STORED ADDRESS',
+    if (%s) $values+=['depot_public_address'=>'Approved public address',
         'depot_website'=>'https://example.test/depot','depot_website_label'=>'Depot & website'];
     wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'=>'Existing depot','meta_input'=>$values]);
 }
@@ -67,10 +67,10 @@ def test_private_details_and_local_rows_never_reach_html_embedded_json_or_links(
     assert out['meta']['1']['depot_description'] == 'PRIVATE STORED CONTACT AND DESCRIPTION'
 
 
-def test_approved_website_renders_without_stored_address():
+def test_approved_public_address_and_website_render_without_private_storage():
     out = render(public_fields=True)
     assert out['preserved'] and 'PRIVATE' not in out['html']
-    assert out['meta']['1']['depot_public_address'] == 'PRIVATE STORED ADDRESS'
+    assert 'Approved public address' in out['html']
     parsed = MapMarkup(out['html'])
     link = next(a for a in parsed.links if a['href'] == 'https://example.test/depot')
     assert set(link['rel'].split()) >= {'noopener', 'noreferrer'}
@@ -96,7 +96,8 @@ def test_actual_popup_script_uses_only_the_projected_public_values():
           };
         }""")
         page.add_script_tag(path=str(ROOT / 'wordpress/web/app/mu-plugins/bioco-core/blocks/depot-map/view.js'))
-        assert page.locator('#popups').inner_text().split('\n') == ['Existing depot', 'Depot & website']
+        assert 'PRIVATE' not in page.locator('#popups').inner_text()
+        assert 'Approved public address' in page.locator('#popups').inner_text()
         assert page.locator('#popups a').get_attribute('href') == 'https://example.test/depot'
         assert page.locator('#popups a').inner_text() == 'Depot & website'
         browser.close()

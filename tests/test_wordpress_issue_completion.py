@@ -44,7 +44,7 @@ def depot_locations():
     return next(s for s in seed["sections"] if s.get("section_component") == "depot_map")["section_config"]["locations"]
 
 
-def test_map_description_websites_are_clickable_without_personal_contacts():
+def test_depot_websites_are_clickable_without_personal_contacts():
     markup = render_map(depot_locations())
     links = Links(markup).links
     websites = {
@@ -113,7 +113,7 @@ echo json_encode(['header'=>bioco_render_primary_navigation(), 'footer'=>bioco_r
         assert "footer" in Links(result["footer"]).tags
 
 
-def test_depot_popups_ignore_descriptions_and_escape_editor_content():
+def test_depot_popups_link_websites_and_escape_editor_content():
     from playwright.sync_api import sync_playwright
 
     locations = depot_locations() + [{
@@ -139,7 +139,7 @@ def test_depot_popups_ignore_descriptions_and_escape_editor_content():
         }""")
         page.add_script_tag(path=str(CORE / "blocks/depot-map/view.js"))
         links = page.locator('#popups a').evaluate_all('(links) => links.map(a => ({href: a.getAttribute("href"), rel:a.rel}))')
-        assert links == []
-        assert page.locator('#popups').inner_text().split() == ' '.join(row["name"] for row in locations).split()
+        assert {"https://www.xn--chrttli-7wa.ch/", "https://www.ohne.ch/", "https://anixis.ch/", "http://lemonia.ch/", "https://example.test/?a=1&b=2"} <= {a["href"] for a in links}
+        assert all("noopener" in a["rel"] and "noreferrer" in a["rel"] for a in links)
         assert page.locator('#popups script, #popups img').count() == 0
         browser.close()

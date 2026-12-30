@@ -20,22 +20,22 @@ add_action('init', function () {
 });
 
 /**
- * Private depot fields read as empty for everyone who cannot edit the depot.
+ * Private depot notes read as empty for everyone who cannot edit the depot.
  * Guarding storage reads covers every output path at once, including Divi's own
  * custom-field bindings and ACF shortcodes. Stored values are not touched.
  */
 function bioco_depot_private_meta($value, $id, $key, $single) {
     static $loading = false;
-    $private = ['depot_description', 'depot_public_address'];
+    $private = 'depot_description';
     // WordPress returns all fields for every falsy key, including '0'.
     $key = $key ? (string) $key : '';
-    if ($loading || ($key !== '' && !in_array($key, $private, true)) || get_post_type((int) $id) !== 'bioco_depot'
+    if ($loading || ($key !== '' && $key !== $private) || get_post_type((int) $id) !== 'bioco_depot'
         || (defined('WP_CLI') && WP_CLI) || current_user_can('edit_post', (int) $id)) return $value;
     if ($key !== '') return $single ? '' : [];
     $loading = true;
     try { $all = get_post_meta((int) $id); }
     finally { $loading = false; }
-    $all = array_diff_key((array) $all, array_flip($private));
+    unset($all[$private]);
     return $single ? [$all] : $all;
 }
 add_filter('get_post_metadata', 'bioco_depot_private_meta', 20, 4);
@@ -66,12 +66,13 @@ function bioco_catalog_rows(string $kind): ?array {
             $months = array_map('intval', (array) get_post_meta($post->ID, 'vegetable_months', true));
             $row['months'] = array_values(array_unique(array_filter($months, static fn($month) => $month >= 1 && $month <= 12)));
         } else {
-            // Public allowlist: name, map position and link. Descriptions, contacts
-            // and addresses stay stored on the record and never enter these rows.
+            // Public allowlist: name, approved address with pickup day, map position
+            // and link. Private notes and contacts never enter these rows.
             $website = (string) get_post_meta($post->ID, 'depot_website', true);
             if (!filter_var($website, FILTER_VALIDATE_URL) || !in_array(strtolower((string) parse_url($website, PHP_URL_SCHEME)), ['http', 'https'], true)) $website = '';
             $row += ['lat' => (float) get_post_meta($post->ID, 'depot_lat', true),
                 'lng' => (float) get_post_meta($post->ID, 'depot_lng', true),
+                'description' => (string) get_post_meta($post->ID, 'depot_public_address', true),
                 'website' => $website,
                 'website_label' => $website === '' ? '' : (string) get_post_meta($post->ID, 'depot_website_label', true)];
         }

@@ -1,7 +1,7 @@
 /**
  * Depot-map view script (W9 interactive blocks, issue #96).
  * Draws a non-interactive map with the locally vendored Leaflet dependency.
- * The server-rendered depot list remains available if JavaScript fails.
+ * The server-rendered address list remains available if JavaScript fails.
  * Plain ES5-safe vanilla JS: the theme has no build step.
  */
 (function () {
@@ -44,6 +44,9 @@
       var loc = locations[i];
       var marker = window.L.marker([loc.lat, loc.lng]).addTo(map);
       var popup = '<strong>' + escapeHtml(loc.name) + '</strong>';
+      if (loc.description) {
+        popup += '<br>' + descriptionHtml(loc.description).replace(/\n/g, '<br>');
+      }
       if (loc.website) {
         try {
           var website = new URL(loc.website);
@@ -72,6 +75,23 @@
 
   function escapeAttribute(value) {
     return escapeHtml(value).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function descriptionHtml(value) {
+    var parts = String(value).split(/(https?:\/\/[^\s<>"']+)/gi);
+    return parts.map(function (part, index) {
+      var url = part.replace(/[.,;!?)]+$/, '');
+      if (index % 2 === 1) {
+        try {
+          var parsed = new URL(url);
+          if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+            return '<a href="' + escapeAttribute(parsed.href) + '" target="_blank" rel="noopener noreferrer">' +
+              escapeHtml(url) + '</a>' + escapeHtml(part.slice(url.length));
+          }
+        } catch (error) { /* Keep malformed URLs as text. */ }
+      }
+      return escapeHtml(part);
+    }).join('');
   }
 
   function init() {

@@ -163,7 +163,7 @@
         {
             "key": "field_bioco_depot_map_arrangement",
             "name": "arrangement",
-            "label": "Karte und Depotliste",
+            "label": "Karte und Adressen",
             "type": "select",
             "default_value": "stacked",
             "required": 0,
@@ -173,9 +173,21 @@
             }
         },
         {
+            "key": "field_bioco_depot_map_card_order",
+            "name": "card_order",
+            "label": "Reihenfolge der Adressangaben",
+            "type": "select",
+            "default_value": "name_first",
+            "required": 0,
+            "choices": {
+                "name_first": "Name vor Adresse",
+                "address_first": "Adresse vor Name"
+            }
+        },
+        {
             "key": "field_bioco_depot_map_show_address_list",
             "name": "show_address_list",
-            "label": "Eingebaute Depotliste anzeigen",
+            "label": "Eingebaute Adressliste anzeigen",
             "type": "true_false",
             "default_value": 1,
             "required": 0,
@@ -198,7 +210,7 @@
     "instruction_placement": "label",
     "hide_on_screen": "",
     "active": true,
-    "description": "WordPress depot records own every location. Divi owns texts and map settings; a native depot loop can replace the built-in list.",
+    "description": "Depot records own the public markers. Divi owns map settings; a native depot loop can replace the built-in address list.",
     "show_in_rest": 0,
     "modified": 1783814400
 }

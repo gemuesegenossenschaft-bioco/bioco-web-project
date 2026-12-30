@@ -34,7 +34,7 @@ try {
 def fixture(values=None):
     values = values or {'intro': 'Dienstag ab 16 Uhr', 'locations_heading': 'Unsere Depots',
                         'route_label': 'Weg zeigen', 'empty_message': 'Keine Depots & 100%',
-                        'card_order': 'address_first', 'locations': [{'name': 'Old local row', 'description': 'Private old field'}],
+                        'locations': [{'name': 'Old local row', 'description': 'Private old field'}],
                         'center_lat': 47.4, 'zoom': 12, 'interaction': 'full'}
     attrs = {'module': {'advanced': {'htmlAttributes': {'desktop': {'value': {'id': 'depot-map-id'}}}},
                         'decoration': {'spacing': {'phone': {'value': {'padding': {'top': '32px'}}}}}}}
@@ -70,12 +70,12 @@ def test_native_starter_is_portable_and_uses_only_public_record_bindings():
     nodes = run(mode='layout')
     assert all(n['blockName'].startswith('divi/') for n in walk(nodes))
     source = json.dumps(nodes)
-    for binding in ['loop_bioco_depot_name',
+    for binding in ['loop_bioco_depot_name', 'loop_bioco_depot_address',
                     'loop_bioco_depot_website_label', 'loop_bioco_depot_website', 'loop_bioco_depot_route_url']:
         assert binding in source
     assert 'bioco-depot-loop' in source and 'bioco-loop-empty' in source
     assert 'gridTemplateColumns' in source and 'phone' in source
-    assert 'depot_address' not in source and 'depot_lat' not in source and 'depot_description' not in source
+    assert 'depot_lat' not in source and 'depot_description' not in source
 
 
 def test_map_leaf_id_settings_geisshof_and_opaque_neighbors_survive_adoption():
@@ -96,7 +96,7 @@ def test_map_leaf_id_settings_geisshof_and_opaque_neighbors_survive_adoption():
     assert 'bioco-depot-loop' in json.dumps(after[4])
     old = before[1]['innerBlocks'][0]['innerBlocks'][0]['innerBlocks'][0]['attrs']
     new = after[2]['innerBlocks'][0]['innerBlocks'][0]['innerBlocks'][0]['attrs']
-    for field in ['locations', 'card_order', 'center_lat', 'zoom', 'interaction', 'module']:
+    for field in ['locations', 'center_lat', 'zoom', 'interaction', 'module']:
         assert new[field] == old[field]
     assert new['intro']['innerContent']['desktop']['value'] == ''
     assert new['show_address_list']['innerContent']['desktop']['value'] is False

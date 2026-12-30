@@ -340,7 +340,7 @@
           "item": {
             "groupSlug": "contentFields",
             "attrName": "arrangement.innerContent",
-            "label": "Karte und Depotliste",
+            "label": "Karte und Adressen",
             "category": "basic_option",
             "priority": 110,
             "render": true,
@@ -358,6 +358,33 @@
         }
       }
     },
+    "card_order": {
+      "type": "object",
+      "selector": "{{selector}}",
+      "settings": {
+        "innerContent": {
+          "groupType": "group-item",
+          "item": {
+            "groupSlug": "contentFields",
+            "attrName": "card_order.innerContent",
+            "label": "Reihenfolge der Adressangaben",
+            "category": "basic_option",
+            "priority": 120,
+            "render": true,
+            "features": {
+              "responsive": false,
+              "hover": false,
+              "sticky": false,
+              "preset": "content"
+            },
+            "component": {
+              "name": "bioco/depot_map-card_order",
+              "type": "field"
+            }
+          }
+        }
+      }
+    },
     "show_address_list": {
       "type": "object",
       "selector": "{{selector}}",
@@ -367,9 +394,9 @@
           "item": {
             "groupSlug": "contentFields",
             "attrName": "show_address_list.innerContent",
-            "label": "Eingebaute Depotliste anzeigen",
+            "label": "Eingebaute Adressliste anzeigen",
             "category": "basic_option",
-            "priority": 120,
+            "priority": 130,
             "render": true,
             "features": {
               "responsive": false,

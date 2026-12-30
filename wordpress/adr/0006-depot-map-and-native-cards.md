@@ -14,4 +14,4 @@ We chose option 2. The existing PHP address list remains the default until a pag
 
 ## Amendment, 30 December 2026
 
-The owner limited public depot data to name, map position and website link. Addresses stay stored on the record but no longer reach the map, list, popups or bindings, so the address order control is gone as well. The renderer no longer falls back to rows saved in the module when the catalog is missing. Divi shows a notice with a link to the Depots menu in place of location fields. Retired attributes remain in saved content and are ignored.
+The owner confirmed the public depot data: name, address with pickup day, map position with route link, and website link. Detailed descriptions and contacts stay private and cannot be read without edit rights. The renderer no longer falls back to rows saved in the module when the catalog is missing. Divi shows a notice with a link to the Depots menu in place of location fields.

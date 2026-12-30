@@ -31,7 +31,7 @@
             "new_lines": "",
             "required": 0,
             "key": "field_bioco_depot_description",
-            "instructions": "Nur für die interne Verwaltung. Wird nicht öffentlich ausgegeben."
+            "instructions": "Ausführliche Beschreibung und Kontaktangaben für die interne Verwaltung. Wird nicht öffentlich ausgegeben."
         },
         {
             "key": "field_bioco_depot_public",
@@ -40,15 +40,15 @@
             "type": "true_false",
             "default_value": 1,
             "ui": 1,
-            "instructions": "Öffentlich sind nur Name, Kartenposition und Website-Link."
+            "instructions": "Öffentlich sind Name, Adresse mit Abholtag, Kartenposition und Website-Link. Private Hinweise bleiben verborgen."
         },
         {
             "key": "field_bioco_depot_public_address",
             "name": "depot_public_address",
-            "label": "Adresse (intern)",
+            "label": "Öffentliche Adresse und Abholtag",
             "type": "textarea",
             "default_value": "",
-            "instructions": "Nur für die interne Verwaltung. Wird nicht öffentlich ausgegeben."
+            "instructions": "Zum Beispiel: Musterstrasse 1, 5400 Baden · Dienstag. Erscheint auf der Karte und in der Depotliste. Keine Kontaktangaben eintragen."
         },
         {
             "key": "field_bioco_depot_website",

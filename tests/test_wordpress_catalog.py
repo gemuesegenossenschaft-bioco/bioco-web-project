@@ -91,8 +91,8 @@ def test_depot_catalog_preserves_names_and_coordinates_without_publishing_privat
     expected=next(s['section_config']['locations'] for s in seed['sections'] if s.get('section_component')=='depot_map')
     assert [{key: row[key] for key in ['name', 'lat', 'lng']} for row in result] == [
         {key: row[key] for key in ['name', 'lat', 'lng']} for row in expected]
-    assert all(set(row) == {'name', 'lat', 'lng', 'website', 'website_label'} for row in result)
-    assert all(row['website'] == row['website_label'] == '' for row in result)
+    assert all(set(row) == {'name', 'lat', 'lng', 'description', 'website', 'website_label'} for row in result)
+    assert all(row['description'] == row['website'] == row['website_label'] == '' for row in result)
 
 
 def test_vegetable_snapshot_preserves_every_existing_name_and_month():
@@ -144,18 +144,17 @@ def test_depot_public_projection_preserves_private_storage_and_honors_empty_and_
     out = catalog(r'''
 wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'=>'Existing depot','meta_input'=>[
     'depot_lat'=>'47.1','depot_lng'=>'8.2','depot_description'=>'PRIVATE CONTACT TOKEN',
-    'depot_public_address'=>'STORED ADDRESS TOKEN','depot_website'=>'https://example.test/depot',
+    'depot_public_address'=>'Bahnhof 1 · Dienstag','depot_website'=>'https://example.test/depot',
     'depot_website_label'=>'Depot website']]);
 $before=serialize([$posts,$meta]);$rows=bioco_catalog_rows('depots');$preserved=$before===serialize([$posts,$meta]);
-update_post_meta(1,'depot_website','');
+update_post_meta(1,'depot_public_address','');update_post_meta(1,'depot_website','');
 $empty=bioco_catalog_rows('depots');update_post_meta(1,'depot_public',0);$hidden=bioco_catalog_rows('depots');
 echo json_encode(compact('rows','preserved','empty','hidden','meta'));
 ''')
     assert out['preserved'] and out['meta']['1']['depot_description'] == 'PRIVATE CONTACT TOKEN'
-    assert out['meta']['1']['depot_public_address'] == 'STORED ADDRESS TOKEN'
-    assert out['rows'] == [{'name': 'Existing depot', 'lat': 47.1, 'lng': 8.2,
+    assert out['rows'] == [{'name': 'Existing depot', 'lat': 47.1, 'lng': 8.2, 'description': 'Bahnhof 1 · Dienstag',
                             'website': 'https://example.test/depot', 'website_label': 'Depot website'}]
-    assert out['empty'][0]['website'] == out['empty'][0]['website_label'] == ''
+    assert out['empty'][0]['description'] == out['empty'][0]['website'] == out['empty'][0]['website_label'] == ''
     assert out['hidden'] == []
 
 
@@ -177,10 +176,10 @@ echo json_encode(bioco_catalog_rows('depots'));
     assert out == []
 
 
-def test_private_depot_fields_are_unreadable_by_any_generic_binding_without_edit_rights():
+def test_private_depot_notes_are_unreadable_by_any_generic_binding_without_edit_rights():
     """Divi custom-field bindings and ACF shortcodes read meta directly, past the BIOCO bindings."""
     out = catalog(r'''
-$private=['depot_lat'=>'47.1','depot_lng'=>'8.2','depot_description'=>'SECRET NOTE','depot_public_address'=>'SECRET ADDRESS'];
+$private=['depot_lat'=>'47.1','depot_lng'=>'8.2','depot_description'=>'SECRET NOTE','depot_public_address'=>'Bahnhof 1'];
 wp_insert_post(['post_type'=>'bioco_depot','post_status'=>'publish','post_title'=>'Depot','meta_input'=>$private]);
 wp_insert_post(['post_type'=>'page','post_status'=>'publish','post_title'=>'Page','meta_input'=>['depot_description'=>'UNRELATED']]);
 $read=fn($id)=>[get_post_meta($id,'depot_description',true),get_post_meta($id,'depot_description'),
@@ -191,10 +190,11 @@ $can_edit=true;$editor=$read(1);
 echo json_encode(compact('public','lat','page','editor','meta'));
 ''')
     assert 'SECRET' not in json.dumps(out['public'])
-    assert out['public'][:3] == ['', [], ''] and out['public'][3] == {'depot_lat': ['47.1'], 'depot_lng': ['8.2']}
+    assert out['public'][:3] == ['', [], 'Bahnhof 1']
+    assert out['public'][3] == {'depot_lat': ['47.1'], 'depot_lng': ['8.2'], 'depot_public_address': ['Bahnhof 1']}
     assert out['public'][4:7] == [out['public'][3]] * 3 and out['public'][7] is False
     assert out['editor'][7] is True
     assert out['lat'] == '47.1' and out['page'] == 'UNRELATED'
-    assert out['editor'][:3] == ['SECRET NOTE', ['SECRET NOTE'], 'SECRET ADDRESS']
+    assert out['editor'][:3] == ['SECRET NOTE', ['SECRET NOTE'], 'Bahnhof 1']
     assert out['editor'][3]['depot_description'] == ['SECRET NOTE']
     assert out['meta']['1']['depot_description'] == 'SECRET NOTE'

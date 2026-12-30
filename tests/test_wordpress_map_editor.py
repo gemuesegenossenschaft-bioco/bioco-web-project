@@ -79,7 +79,7 @@ echo json_encode(compact('query','bound','private','draft','unrelated'));
     assert result['query']['query_args']['post__in'] == [2, 1]
     assert result['query']['query_args']['orderby'] == 'post__in'
     assert result['query']['query_args']['posts_per_page'] == -1
-    assert result['bound'] == {'name': 'Baden', 'address': '',
+    assert result['bound'] == {'name': 'Baden', 'address': 'Bahnhof 1',
                                'website': 'https://example.test/depot', 'website_label': 'Zum Depot',
                                'route_url': 'https://www.google.com/maps/dir/?api=1&destination=47.47%2C8.30'}
     assert result['private'] == result['draft'] == ''
@@ -89,7 +89,7 @@ echo json_encode(compact('query','bound','private','draft','unrelated'));
     assert php(code, {'records': reordered})['query']['query_args']['post__in'] == [1, 2]
 
 
-@pytest.mark.parametrize('field', ['name', 'website', 'website_label', 'route_url'])
+@pytest.mark.parametrize('field', ['name', 'address', 'website', 'website_label', 'route_url'])
 def test_password_protected_published_depot_does_not_expose_binding_values(field):
     data = records()
     data['1']['protected'] = True
@@ -139,18 +139,17 @@ echo json_encode(['html'=>$html,'loop'=>bioco_record_native_query(['query_args'=
     assert out['loop'] == ([1] if shown else [0])
 
 
-def test_divi_offers_no_retired_depot_fields_and_links_to_the_records():
+def test_divi_offers_no_local_depot_rows_and_links_to_the_records():
     """Goni typed a depot into rows the renderer ignores; no such control may return."""
     schema = json.loads((CORE / 'native-modules/fields.json').read_text())['depot_map']
     module = json.loads((CORE / 'native-modules/depot-map/module.json').read_text())
-    for field in ['locations', 'card_order']:
-        assert field not in schema and field not in module['attributes']
+    assert 'locations' not in schema and 'locations' not in module['attributes']
     assert not any(spec['type'] == 'rows' for spec in schema.values())
     notice = module['attributes']['recordsNotice']['settings']['innerContent']['item']
     assert notice['component']['name'] == 'bioco/depot-records'
     assert 'recordsNotice' not in schema
     bindings = json.loads((CORE / 'includes/record-bindings.json').read_text())['depot']['fields']
-    assert set(bindings) == {'name', 'website', 'website_label', 'route_url'}
+    assert set(bindings) == {'name', 'address', 'website', 'website_label', 'route_url'}
 
     from playwright.sync_api import sync_playwright
     with sync_playwright() as browser_api:
@@ -173,7 +172,7 @@ def test_divi_offers_no_retired_depot_fields_and_links_to_the_records():
     assert link['tag'] == 'a' and link['props']['href'].endswith('edit.php?post_type=bioco_depot')
 
 
-def test_saved_modules_with_retired_attributes_still_render_only_records():
+def test_saved_modules_with_local_rows_still_render_only_records():
     code = BASE.replace('function bioco_native_extract_wrapper($attrs){return [\'className\'=>$attrs[\'class\']??\'\'];}\n', '')
     code = code.replace("function bioco_native_render_mode(){return 'public';}\n", '')
     code += r'''
@@ -190,7 +189,8 @@ $attrs=['locations'=>$value([['name'=>'LOCAL TURGI','lat'=>47.4,'lng'=>8.2,'desc
 echo json_encode(bioco_native_render_block($attrs,'',$block,null));
 '''
     html = php(code, {'records': records()})
-    assert 'LOCAL' not in html and 'Bahnhof 1' not in html and 'PRIVATE' not in html
+    assert 'LOCAL' not in html and 'PRIVATE' not in html
+    assert html.index('<p>Bahnhof 1</p>') < html.index('<strong>Baden</strong>')
     assert 'Hinweis' in html and 'data-zoom="14"' in html
     assert html.index('<strong>Früher</strong>') < html.index('<strong>Baden</strong>')
 
