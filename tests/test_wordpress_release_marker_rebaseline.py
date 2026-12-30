@@ -1,4 +1,5 @@
 """Drive the marker re-baseline command after a simulated history rewrite."""
+import base64
 import hashlib
 import json
 import os
@@ -673,14 +674,18 @@ def test_workflow_steps_fetch_unreferenced_commits_and_run_the_command(tmp_path,
     checked = validate_inputs(case.repo, env, runner, pairs, apply=apply)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     fetched = run_step('Fetch old commits into a separate repository', case.repo, env, GH_TOKEN='fake-token')
-    assert 'fake-token' not in fetched.stdout + fetched.stderr
+    # Neither the token nor the Basic auth value built from it may be printed or stored.
+    encoded = base64.b64encode(b'x-access-token:fake-token').decode()
+    assert (runner / 'before-rewrite.git/config').is_file()
+    for text in (fetched.stdout, fetched.stderr,
+                 *(path.read_bytes().decode('latin-1') for path in runner.rglob('*') if path.is_file())):
+        assert 'fake-token' not in text and encoded not in text
     if not served:
         assert fetched.returncode == 1
         assert 'GitHub did not deliver old commit ' + case.old_commit in fetched.stdout
         case.assert_no_remote_write()
         return
     assert fetched.returncode == 0, fetched.stdout + fetched.stderr
-    assert 'fake-token' not in (runner / 'before-rewrite.git/config').read_text()
     result = run_step('Re-baseline staging marker', case.repo, env, APPLY=apply)
     assert result.returncode == 0, result.stdout + result.stderr
     log, = (case.repo / 'output/releases').glob('*-rebaseline-staging-*.log')
