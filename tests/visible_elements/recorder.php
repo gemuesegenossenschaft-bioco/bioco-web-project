@@ -280,12 +280,6 @@ namespace {
     function wp_redirect(...$args) { throw new Request_Ended(); }
     function wp_safe_redirect(...$args) { throw new Request_Ended(); }
 
-    /** php://output is an ordinary response body; everything else is a file or a connection. */
-    function fopen($path, ...$args) {
-        if (str_starts_with((string) $path, 'php://')) throw new Request_Ended();
-        forbid('fopen()');
-    }
-
     // Side effects stop the check. PHP allows replacing functions that
     // disable_functions removed, so these names must be missing here.
     $forbidden = explode(',', ini_get('disable_functions'));
@@ -293,8 +287,9 @@ namespace {
     foreach ([...$forbidden, 'wp_mail', 'wp_remote_get', 'wp_remote_post', 'wp_remote_head', 'wp_remote_request',
         'wp_safe_remote_get', 'wp_safe_remote_post', 'wp_safe_remote_head', 'wp_safe_remote_request',
         'download_url', 'media_sideload_image', 'media_handle_sideload', 'WP_Filesystem'] as $name) {
-        if ($name === 'fopen') continue;
-        eval('function ' . $name . '(...$args) { forbid("' . $name . '()"); }');
+        // php://output is an ordinary response body, not a file.
+        $allowed = $name === 'fopen' ? 'if (str_starts_with((string) $args[0], "php://")) throw new Request_Ended(); ' : '';
+        eval('function ' . $name . '(...$args) { ' . $allowed . 'forbid("' . $name . '()"); }');
     }
 
     [, $wordpress, $installed, $state, $asked] = $argv;
