@@ -2,8 +2,6 @@
 /** Shared form transport, CAPTCHA configuration and browser contract. */
 if (!defined('ABSPATH')) exit;
 
-require_once dirname(__DIR__) . '/bioco-core/includes/environment.php';
-
 /**
  * Shared helpers
  */
@@ -94,7 +92,9 @@ function bioco_forms_turnstile_config() {
     $site_key = (string) getenv('NEXT_PUBLIC_TURNSTILE_SITE_KEY');
     $secret = (string) getenv('TURNSTILE_SECRET_KEY');
 
-    if ($site_key === '' && $secret === '' && bioco_environment_is_declared_staging()) {
+    // Without the shared module there are no test keys: forms stay blocked.
+    if ($site_key === '' && $secret === ''
+        && function_exists('bioco_environment_is_declared_staging') && bioco_environment_is_declared_staging()) {
         $site_key = '1x00000000000000000000AA';
         $secret = '1x0000000000000000000000000000000AA';
     }

@@ -11,6 +11,7 @@ def test_turnstile_uses_official_test_keys_only_for_unconfigured_staging():
     define('ABSPATH', __DIR__);
     function add_action($hook, $callback) {}
     function wp_get_environment_type() { return $GLOBALS['wp_environment']; }
+    require 'wordpress/web/app/mu-plugins/bioco-core/includes/environment.php';
     require 'wordpress/web/app/mu-plugins/bioco-forms/bioco-forms.php';
 
     function config_for($environment, $site_key = null, $secret = null) {

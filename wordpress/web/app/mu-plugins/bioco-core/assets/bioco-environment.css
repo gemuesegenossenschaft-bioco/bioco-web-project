@@ -4,8 +4,8 @@
   --bioco-env-text: #fff;
 }
 
-.bioco-environment--staging { --bioco-env-bg: #ffd54a; --bioco-env-text: #1d1d1d; }
-.bioco-environment--production { --bioco-env-bg: #b3261e; --bioco-env-text: #fff; }
+.bioco-environment--staging { --bioco-env-bg: #f58a1f; --bioco-env-text: #1d1d1d; }
+.bioco-environment--production { --bioco-env-bg: #1b7a3d; --bioco-env-text: #fff; }
 .bioco-environment--unclear { --bioco-env-bg: #6b21a8; --bioco-env-text: #fff; }
 .bioco-environment--other { --bioco-env-bg: #4b5563; --bioco-env-text: #fff; }
 
@@ -29,12 +29,12 @@
 }
 
 .bioco-environment a:focus-visible,
-#wpadminbar #wp-admin-bar-bioco-environment > .ab-item:focus-visible {
+#wpadminbar #wp-admin-bar-bioco-environment > .ab-item:focus {
   outline: 2px solid var(--bioco-env-text);
   outline-offset: -2px;
 }
 
-/* Only where the admin bar is hidden. Above the builder, away from its top toolbar. */
+/* Where the admin bar cannot show the badge. Above the builder, away from its top toolbar. */
 .bioco-environment--floating {
   position: fixed;
   bottom: 12px;
@@ -69,10 +69,9 @@
   white-space: normal;
 }
 
-/* Room for the hint beside the label. Without a longer notice the menu would only repeat it. */
+/* Room for the hint beside the label. */
 @media screen and (min-width: 1400px) {
   #wpadminbar #wp-admin-bar-bioco-environment .bioco-environment-hint { display: inline; }
-  #wpadminbar #wp-admin-bar-bioco-environment:not(.bioco-environment--staging) > .ab-sub-wrapper { display: none; }
 }
 
 /* WordPress hides unknown items on small screens. */
@@ -87,10 +86,11 @@
   #wpadminbar #wp-admin-bar-bioco-environment > .ab-sub-wrapper { left: 0; max-width: 100vw; }
 }
 
-/* One row on phones: the label may take two lines, items also found in the menu make room. */
-@media screen and (max-width: 480px) {
-  #wpadminbar #wp-toolbar li#wp-admin-bar-wp-logo { display: none; }
+/* No room beside the other items: the script shows the floating badge instead. */
+.bioco-environment-crowded #wpadminbar li#wp-admin-bar-bioco-environment { display: none; }
 
+/* A narrow label leaves room for the other items. */
+@media screen and (max-width: 480px) {
   #wpadminbar #wp-admin-bar-bioco-environment > .ab-item {
     display: flex;
     align-items: center;
@@ -98,13 +98,6 @@
   }
 
   #wpadminbar #wp-admin-bar-bioco-environment > .ab-item strong { margin: 0; line-height: 1.2; white-space: normal; }
-}
-
-@media screen and (max-width: 360px) {
-  #wpadminbar #wp-toolbar li#wp-admin-bar-comments,
-  #wpadminbar #wp-toolbar li#wp-admin-bar-command-palette,
-  #wpadminbar #wp-toolbar li#wp-admin-bar-site-editor,
-  #wpadminbar #wp-toolbar li#wp-admin-bar-customize { display: none; }
 }
 
 @media print {

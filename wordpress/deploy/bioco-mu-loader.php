@@ -26,6 +26,8 @@
 if (!defined('ABSPATH')) exit;
 
 $bioco_mu_plugins = [
+    // Shared by the plugins below; listed so that a missing file is reported.
+    'bioco-core/includes/environment.php',
     'bioco-core/bioco-core.php',
     'bioco-content/bioco-content.php',
     'bioco-forms/bioco-forms.php',

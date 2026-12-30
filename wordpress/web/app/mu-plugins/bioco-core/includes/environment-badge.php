@@ -5,8 +5,6 @@
  */
 if (!defined('ABSPATH')) exit;
 
-require_once __DIR__ . '/environment.php';
-
 add_action('login_enqueue_scripts', 'bioco_environment_badge_style');
 add_action('login_header', 'bioco_environment_badge_login');
 add_action('admin_enqueue_scripts', 'bioco_environment_badge_assets');
@@ -14,6 +12,7 @@ add_action('admin_enqueue_scripts', 'bioco_environment_badge_assets');
 add_action('wp_enqueue_scripts', 'bioco_environment_badge_assets', 40);
 // After the menu toggle, before the WordPress logo.
 add_action('admin_bar_menu', 'bioco_environment_badge_admin_bar', 5);
+add_action('admin_post_bioco_environment_live', 'bioco_environment_open_live');
 
 /** Short label and hint, the longer notice where there is room and, on staging, the way to the live site. */
 function bioco_environment_badge(): array {
@@ -29,7 +28,12 @@ function bioco_environment_badge(): array {
         $badge['notice'] = 'Inhalte auf Staging sind Testinhalte. Sie gelangen nie auf bioco.ch und können durch eine Kopie '
             . 'von bioco.ch überschrieben werden. Neue Seiten und grössere Änderungen als Entwurf auf bioco.ch vorbereiten.';
         $path = bioco_environment_public_path();
-        $badge['url'] = 'https://bioco.ch' . $path;
+        // Whether bioco.ch has this page is only checked on click.
+        $badge['url'] = $path === '/' ? 'https://bioco.ch/' : add_query_arg([
+            'action' => 'bioco_environment_live',
+            'path' => rawurlencode($path),
+            '_wpnonce' => wp_create_nonce('bioco_environment_live' . $path),
+        ], admin_url('admin-post.php'));
         $badge['link'] = $path === '/' ? 'bioco.ch öffnen' : 'Diese Seite auf bioco.ch öffnen';
     }
     return $badge;
@@ -53,6 +57,25 @@ function bioco_environment_public_path(): string {
     return '/' . ltrim((string) parse_url((string) $url, PHP_URL_PATH), '/');
 }
 
+/**
+ * Click on the staging link: the same page if bioco.ch has it, otherwise its home page.
+ * The host is fixed. An expired or foreign link goes to the home page without a request.
+ */
+function bioco_environment_open_live(): void {
+    $path = isset($_GET['path']) && is_string($_GET['path']) ? wp_unslash($_GET['path']) : '';
+    $nonce = isset($_GET['_wpnonce']) && is_string($_GET['_wpnonce']) ? $_GET['_wpnonce'] : '';
+    $target = 'https://bioco.ch/';
+    if (is_user_logged_in() && bioco_environment() === 'staging'
+        && preg_match('#^/(?!/)[^\\\\\x00-\x20?\#]*$#D', $path)
+        && wp_verify_nonce($nonce, 'bioco_environment_live' . $path)) {
+        $response = wp_remote_head('https://bioco.ch' . $path, ['timeout' => 3, 'redirection' => 0]);
+        if (wp_remote_retrieve_response_code($response) === 200) $target = 'https://bioco.ch' . $path;
+    }
+    nocache_headers();
+    wp_redirect($target);
+    exit;
+}
+
 function bioco_environment_badge_style(): void {
     $path = BIOCO_CORE_DIR . '/assets/bioco-environment.css';
     wp_enqueue_style('bioco-environment', plugin_dir_url($path) . 'bioco-environment.css', [], (string) filemtime($path));
@@ -66,7 +89,7 @@ function bioco_environment_badge_login(): void {
     echo '</aside>';
 }
 
-/** The script shows the badge where the admin bar is hidden: Divi builder, full-screen block editor. */
+/** The script shows the badge where the admin bar cannot: Divi builder, full-screen block editor, crowded bar. */
 function bioco_environment_badge_assets(): void {
     $builder = isset($_GET['et_fb']) && current_user_can('edit_posts');
     if (!is_user_logged_in() || !(is_admin() || is_admin_bar_showing() || $builder)) return;
@@ -84,12 +107,13 @@ function bioco_environment_badge_admin_bar($bar): void {
     if (!is_user_logged_in()) return;
     $badge = bioco_environment_badge();
     $id = 'bioco-environment';
-    $bar->add_node(['id' => $id,
+    // WordPress keeps aria-expanded up to date on links only.
+    $bar->add_node(['id' => $id, 'href' => '#',
         'title' => sprintf('<strong>%s</strong><span class="bioco-environment-hint">%s</span>', esc_html($badge['label']), esc_html($badge['hint'])),
-        'meta' => ['class' => 'bioco-environment--' . $badge['environment'], 'tabindex' => 0]]);
+        'meta' => ['class' => 'bioco-environment--' . $badge['environment'], 'onclick' => 'return false;']]);
     $bar->add_node(['parent' => $id, 'id' => $id . '-notice', 'title' => esc_html($badge['notice'])]);
     if ($badge['url'] !== '') {
         $bar->add_node(['parent' => $id, 'id' => $id . '-link', 'title' => esc_html($badge['link']),
-            'href' => esc_url($badge['url']), 'meta' => ['target' => '_blank', 'rel' => 'noopener']]);
+            'href' => $badge['url'], 'meta' => ['target' => '_blank', 'rel' => 'noopener']]);
     }
 }
