@@ -186,10 +186,43 @@ function bioco_import_timeline_normalized(array $value): array {
     return $value;
 }
 
+/**
+ * Saved structure of a timeline container: block type, classes, column shape and no
+ * settings outside the import. Anchors stay free. Null means it is unchanged.
+ */
+function bioco_import_timeline_structure_difference(array $block, string $part): ?string {
+    [$name, $class, $shape] = [
+        'section' => ['divi/section', 'bioco-timeline-section', []],
+        'header' => ['divi/row', 'bioco-timeline-header', ['columnStructure' => '4_4']],
+        'header column' => ['divi/column', 'bioco-timeline-header-content', ['type' => '4_4']],
+        'item' => ['divi/row', 'bioco-timeline-item-row', ['columnStructure' => '1_4,3_4']],
+        'badge' => ['divi/column', 'bioco-timeline-badge-col', ['type' => '1_4']],
+        'content' => ['divi/column', 'bioco-timeline-item-content', ['type' => '3_4']],
+    ][$part];
+    if (($block['blockName'] ?? '') !== $name) return $part . ' structure';
+    // Theme rules may target any further class, so only the import class is known to be safe.
+    if (trim(bioco_import_editorial_class($block)) !== $class) return $part . ' classes';
+    $attrs = bioco_import_timeline_normalized($block['attrs'] ?? []);
+    $module = $attrs['module'] ?? [];
+    $advanced = $module['advanced'] ?? [];
+    $html = $advanced['htmlAttributes'] ?? [];
+    $attributes = $module['decoration']['attributes'] ?? [];
+    unset($advanced['htmlAttributes']);
+    foreach ($shape as $key => $value) $shape[$key] = ['desktop' => ['value' => $value]];
+    if ($advanced !== $shape) return $part . ' columns';
+    if (array_diff(array_keys($attrs), ['module', 'modulePreset', 'groupPreset', 'css', 'builderVersion'])
+        || array_diff(array_keys($module), ['advanced', 'decoration', 'meta'])) return $part . ' settings';
+    if (array_diff(array_keys($html), ['desktop']) || array_diff(array_keys($html['desktop'] ?? []), ['value'])
+        || array_diff(array_keys($html['desktop']['value'] ?? []), ['class', 'id'])
+        || array_diff(array_keys($attributes), ['desktop']) || array_diff(array_keys($attributes['desktop'] ?? []), ['value'])) return $part . ' attributes';
+    foreach ($attributes['desktop']['value']['attributes'] ?? [] as $attribute) {
+        if (!in_array($attribute['name'] ?? '', ['class', 'id'], true)) return $part . ' attributes';
+    }
+    return null;
+}
+
 /** Name the first control that differs from an import layout; null means an exact match. */
 function bioco_import_timeline_layout_difference(array $block, string $part, array $layout): ?string {
-    $name = ['section' => 'divi/section', 'header' => 'divi/row', 'item' => 'divi/row'][$part] ?? 'divi/column';
-    if (($block['blockName'] ?? '') !== $name) return $part . ' structure';
     $attrs = bioco_import_timeline_normalized($block['attrs'] ?? []);
     // Advanced CSS and other presets can move a container without a visible control.
     if (!empty($attrs['css'])) return $part . ' CSS';
@@ -212,6 +245,10 @@ function bioco_import_timeline_layout_parts(array &$section): array {
     foreach ($section['innerBlocks'] as &$row) {
         if (bioco_import_editorial_has_class($row, 'bioco-timeline-header')) {
             $parts[] = ['header', &$row];
+            // The header column keeps its own design; only its structure is checked.
+            $columns = $row['innerBlocks'];
+            $difference = count($columns) === 1 ? bioco_import_timeline_structure_difference($columns[0], 'header column') : 'header columns';
+            if ($difference !== null) throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $difference);
             continue;
         }
         if (!bioco_import_editorial_has_class($row, 'bioco-timeline-item-row') || count($row['innerBlocks']) !== 2
@@ -232,6 +269,10 @@ function bioco_import_timeline_layout_parts(array &$section): array {
  */
 function bioco_import_timeline_layout_section(array $section): array {
     $parts = bioco_import_timeline_layout_parts($section);
+    foreach ($parts as [$part, $block]) {
+        $difference = bioco_import_timeline_structure_difference($block, $part);
+        if ($difference !== null) throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $difference);
+    }
     $reason = 'no rows';
     if (count($parts) > 1) {
         // The import used one width for all rows, so the first row decides.

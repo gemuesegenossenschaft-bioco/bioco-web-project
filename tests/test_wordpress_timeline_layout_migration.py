@@ -6,6 +6,7 @@ on the current defaults. Keep/Replace/Remove map: tests/README.md.
 import copy
 import itertools
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from test_wordpress_seed_warning_fixes import _wir_plan
 from test_wordpress_verify_runtime import WP_SERIALIZER_STUB
 
 ROOT = Path(__file__).parents[1]
+THEME = ROOT / 'wordpress/web/app/themes/bioco-divi/style.css'
 SAVED = json.loads((ROOT / 'tests/fixtures/timeline-saved-2026-10.json').read_text())
 
 
@@ -201,6 +203,56 @@ def test_other_structures_are_refused(change):
     else:
         item['innerBlocks'].reverse()
     assert 'imeline' in convert([tree])['error']
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_changed_columns_classes_and_unknown_settings_are_refused(state, current):
+    base = SAVED if state == 'former' else current
+    parts = PARTS | {'header column': lambda t: t['innerBlocks'][0]['innerBlocks'][0]}
+    legacy = sorted(set(re.findall(r'\.(bioco-divi-timeline[\w-]*)', THEME.read_text())))
+    assert legacy
+    names, trees = [], []
+
+    def add(name, change):
+        tree = copy.deepcopy(base)
+        change(tree)
+        names.append(name); trees.append(tree)
+
+    for part, find in parts.items():
+        def html(tree, find=find):
+            return find(tree)['attrs']['module']['advanced']['htmlAttributes']
+        for extra in [*legacy, 'eigene-klasse']:
+            add((part, extra), lambda t, extra=extra: html(t)['desktop']['value'].update({'class': html(t)['desktop']['value']['class'] + ' ' + extra}))
+        add((part, 'phone class'), lambda t: html(t).update(phone={'value': {'class': 'x'}}))
+        add((part, 'style'), lambda t: html(t)['desktop']['value'].update(style='margin:9px'))
+        add((part, 'editable attribute'), lambda t, find=find: merge(controls(find(t)), {'attributes': {'desktop': {'value': {'attributes': [{'name': 'style', 'value': 'margin:9px'}]}}}}))
+        for key in ('columnStructure', 'type', 'gutter'):
+            for device in ('desktop', 'tablet', 'phone'):
+                add((part, key, device), lambda t, find=find, key=key, device=device: merge(
+                    find(t)['attrs']['module']['advanced'], {key: {device: {'value': '1_2,1_2'}}}))
+        add((part, 'unknown setting'), lambda t, find=find: find(t)['attrs'].update(neu={'desktop': {'value': 'x'}}))
+
+    def two_header_columns(tree):
+        row = tree['innerBlocks'][0]
+        row['innerBlocks'].append(copy.deepcopy(row['innerBlocks'][0]))
+        row['innerContent'].append(None)
+    add('two header columns', two_header_columns)
+    results = php_many(trees)
+    assert [n for n, r in zip(names, results, strict=True) if 'imeline' not in r.get('error', '')] == []
+
+
+def test_header_column_design_and_editable_anchor_list_stay():
+    saved = copy.deepcopy(SAVED)
+    column = saved['innerBlocks'][0]['innerBlocks'][0]
+    controls(column)['sizing']['desktop']['value']['maxWidth'] = '500px'
+    row = saved['innerBlocks'][1]
+    controls(row)['attributes'] = {'desktop': {'value': {'attributes': [
+        {'id': 'a', 'name': 'id', 'value': 'timeline_2013'}, {'id': 'b', 'name': 'class', 'value': 'bioco-timeline-item-row'}]}}}
+    result = convert([saved])
+    assert result['count'] == 1 and result['second'] == 0
+    converted = result['blocks'][0]['innerBlocks']
+    assert converted[0]['innerBlocks'][0]['attrs'] == column['attrs']
+    assert controls(converted[1])['attributes'] == controls(row)['attributes']
 
 
 def test_divi_save_defaults_and_colors_are_not_layout_edits():
