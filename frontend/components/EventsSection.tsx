@@ -4,10 +4,11 @@ import { useState } from 'react'
 import { AktuellesItem } from './AktuellesData'
 import { AktuellesItemComponent } from './AktuellesItem'
 import { ItemDetailModal } from './ItemDetailModal'
-import Link from 'next/link'
 import Image from 'next/image'
 import { useEventsFeed } from '@/hooks/useEventsFeed'
 import { safeSitePath } from '@/lib/safeHref'
+import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
 
 interface EventsSectionProps {
   limit?: number
@@ -42,7 +43,7 @@ export function EventsSection({ limit, showAllButton = true, archiveUrl = '', up
 
   return (
     <>
-      <section className="bento-card events-card bento-card-fullwidth">
+      <Card as="section" variant="bento" className="events-card bento-card-fullwidth">
         <div className="plant-pattern"></div>
         <div className="card-header">
           {upcomingTitle ? <h3>{upcomingTitle}</h3> : null}
@@ -68,15 +69,15 @@ export function EventsSection({ limit, showAllButton = true, archiveUrl = '', up
             </div>
           )}
           {showAllButton && archiveHref && archiveLabel && (
-            <Link href={archiveHref} className="btn btn-primary" style={{ marginTop: '16px', display: 'inline-block' }}>
+            <Button as="a" href={archiveHref} variant="primary" style={{ marginTop: '16px', display: 'inline-block' }}>
               {archiveLabel}
-            </Link>
+            </Button>
           )}
         </div>
-      </section>
+      </Card>
 
       {past.length > 0 && (
-        <section className="bento-card past-events-card">
+        <Card as="section" variant="bento" className="past-events-card">
           <div className="card-header">
             {pastTitle ? <h3>{pastTitle}</h3> : null}
             {pastDescription ? <p style={{ marginTop: '4px', color: 'var(--text-secondary)' }}>{pastDescription}</p> : null}
@@ -84,7 +85,9 @@ export function EventsSection({ limit, showAllButton = true, archiveUrl = '', up
           <div className="card-body past-events-grid">
             {past.slice(0, 4).map((item, index) => {
               return (
-                <button
+                <Card
+                  as="button"
+                  variant="plain"
                   key={item.id || index}
                   className="past-event-tile"
                   onClick={() => handleItemClick(item)}
@@ -102,11 +105,11 @@ export function EventsSection({ limit, showAllButton = true, archiveUrl = '', up
                     )}
                     {pastLinkLabel ? <span className="past-event-cta">{pastLinkLabel}</span> : null}
                   </div>
-                </button>
+                </Card>
               )
             })}
           </div>
-        </section>
+        </Card>
       )}
 
       {selectedItem && (

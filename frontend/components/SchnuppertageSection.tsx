@@ -5,6 +5,7 @@ import type { AktuellesItem } from './AktuellesData'
 import { filterSchnuppertage } from './AktuellesData'
 import { useEventsFeed } from '@/hooks/useEventsFeed'
 import { EventSignupForm } from './EventSignupForm'
+import { Modal } from '@/components/ui/Modal'
 import { getVeFieldAttrs } from '@/components/visual-editor/fieldAttrs'
 import { getResolvedComponentConfig } from '@/lib/componentRegistry'
 import type { ContentSection, SectionConfigObject } from '@/lib/processwire-types'
@@ -68,7 +69,7 @@ export function SchnuppertageSection({ section, visualEditor = false }: Schnuppe
         {section?.text ? (
           <div
             className="cms-section-text"
-            style={{ fontSize: '1.05rem', lineHeight: '1.7', color: 'var(--text-secondary)', marginBottom: '16px' }}
+            style={{ fontSize: '1.05rem', lineHeight: '1.7', color: 'var(--text-secondary)', marginBottom: 'var(--space-4)' }}
             {...getVeFieldAttrs(visualEditor, sectionId, 'text', 'richtext', true)}
             dangerouslySetInnerHTML={{ __html: section.text }}
           />
@@ -80,19 +81,19 @@ export function SchnuppertageSection({ section, visualEditor = false }: Schnuppe
           <div
             style={{
               background: 'var(--bg-secondary)',
-              padding: '24px',
+              padding: 'var(--space-5)',
               borderRadius: '12px',
-              marginBottom: '24px',
+              marginBottom: 'var(--space-5)',
             }}
             {...getVeFieldAttrs(visualEditor, sectionId, 'component', 'structured', false)}
           >
             {listLabel ? (
-              <p style={{ fontSize: '1.05rem', lineHeight: '1.7', color: 'var(--text-secondary)', marginBottom: '16px' }}>
+              <p style={{ fontSize: '1.05rem', lineHeight: '1.7', color: 'var(--text-secondary)', marginBottom: 'var(--space-4)' }}>
                 <strong>{listLabel}</strong>
               </p>
             ) : null}
             {listItems.length > 0 ? (
-              <ul style={{ fontSize: '1.05rem', lineHeight: '1.7', color: 'var(--text-secondary)', marginBottom: '16px', paddingLeft: '20px' }}>
+              <ul style={{ fontSize: '1.05rem', lineHeight: '1.7', color: 'var(--text-secondary)', marginBottom: 'var(--space-4)', paddingLeft: '20px' }}>
                 {listItems.map((item, idx) => (
                   <li key={idx}>{item}</li>
                 ))}
@@ -107,7 +108,7 @@ export function SchnuppertageSection({ section, visualEditor = false }: Schnuppe
         ) : null}
 
         {/* Compact date list — live from useEventsFeed (code-owned, functional) */}
-        <h4 style={{ fontSize: '1.1rem', marginBottom: '16px', color: 'var(--text-primary)' }}>
+        <h4 style={{ fontSize: '1.1rem', marginBottom: 'var(--space-4)', color: 'var(--text-primary)' }}>
           Nächste Termine
         </h4>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -115,8 +116,13 @@ export function SchnuppertageSection({ section, visualEditor = false }: Schnuppe
             <div
               key={item.id || idx}
               style={{
-                background: 'rgba(var(--bioco-green-rgb), 0.15)',
-                padding: '16px 20px',
+                // Dead declaration removed: --bioco-green-rgb is never defined
+                // anywhere in the repo, so rgba(var(--bioco-green-rgb), 0.15)
+                // was invalid at computed-value time and resolved to
+                // transparent. Removing it changes nothing visually; DEFINING
+                // the token would have added a green tint that has never been
+                // on the live site.
+                padding: 'var(--space-4) 20px',
                 borderRadius: '12px',
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -145,101 +151,44 @@ export function SchnuppertageSection({ section, visualEditor = false }: Schnuppe
 
       {/* Modal */}
       {isModalOpen && selectedEvent && (
-        <>
-          {/* Overlay */}
-          <div
-            onClick={closeModal}
-            style={{
-              position: 'fixed',
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              background: 'rgba(0, 0, 0, 0.5)',
-              zIndex: 1000,
-              backdropFilter: 'blur(4px)'
-            }}
-          />
-
-          {/* Modal Content */}
-          <div
-            style={{
-              position: 'fixed',
-              top: '50%',
-              left: '50%',
-              transform: 'translate(-50%, -50%)',
-              background: 'white',
-              borderRadius: '16px',
-              maxWidth: '500px',
-              width: '90%',
-              maxHeight: '90vh',
-              overflow: 'auto',
-              zIndex: 1001,
-              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)'
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
+        <Modal
+          open={isModalOpen}
+          onClose={closeModal}
+          variant="schnuppertage"
+          header={
+            <div>
+              <div style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+                {selectedEvent.date}
+              </div>
+              <h3 style={{ margin: 0, fontSize: '1.25rem' }}>{selectedEvent.title}</h3>
+            </div>
+          }
+        >
+          {/* Event Details */}
+          <div style={{ padding: 'var(--space-4) var(--space-5)', borderBottom: '1px solid var(--border-color)' }}>
             <div style={{
-              position: 'sticky',
-              top: 0,
-              background: 'white',
-              borderBottom: '1px solid var(--border-color)',
-              padding: '16px 24px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              zIndex: 10
+              padding: 'var(--space-3) var(--space-4)',
+              background: 'var(--bg-secondary)',
+              borderRadius: '8px',
+              fontSize: '0.95rem'
             }}>
+              <div style={{ marginBottom: 'var(--space-1)' }}>
+                <strong>Ort:</strong> Geisshof, Geisslistrasse, 5412 Gebenstorf
+              </div>
               <div>
-                <div style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
-                  {selectedEvent.date}
-                </div>
-                <h3 style={{ margin: 0, fontSize: '1.25rem' }}>{selectedEvent.title}</h3>
-              </div>
-              <button
-                onClick={closeModal}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  fontSize: '1.5rem',
-                  cursor: 'pointer',
-                  padding: '4px 8px',
-                  color: 'var(--text-secondary)',
-                  lineHeight: 1
-                }}
-                aria-label="Schließen"
-              >
-                ×
-              </button>
-            </div>
-
-            {/* Event Details */}
-            <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border-color)' }}>
-              <div style={{
-                padding: '12px 16px',
-                background: 'var(--bg-secondary)',
-                borderRadius: '8px',
-                fontSize: '0.95rem'
-              }}>
-                <div style={{ marginBottom: '4px' }}>
-                  <strong>Ort:</strong> Geisshof, Geisslistrasse, 5412 Gebenstorf
-                </div>
-                <div>
-                  <strong>Zeit:</strong> {selectedEvent.timeLabel || '14:00 - 17:00 Uhr'}
-                </div>
+                <strong>Zeit:</strong> {selectedEvent.timeLabel || '14:00 - 17:00 Uhr'}
               </div>
             </div>
-
-            {/* Signup Form */}
-            <EventSignupForm
-              eventTitle={selectedEvent.title}
-              eventId={selectedEvent.id}
-              onSuccess={handleSignupSuccess}
-              onCancel={closeModal}
-            />
           </div>
-        </>
+
+          {/* Signup Form */}
+          <EventSignupForm
+            eventTitle={selectedEvent.title}
+            eventId={selectedEvent.id}
+            onSuccess={handleSignupSuccess}
+            onCancel={closeModal}
+          />
+        </Modal>
       )}
     </>
   )

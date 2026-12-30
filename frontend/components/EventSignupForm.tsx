@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import { CaptchaField } from './forms/CaptchaField'
+import { Button } from '@/components/ui/Button'
+import { FormField, TextInput, TextArea } from '@/components/ui/FormField'
 
 interface EventSignupFormProps {
   eventTitle: string
@@ -70,104 +72,66 @@ export function EventSignupForm({ eventTitle, eventId, onSuccess, onCancel }: Ev
 
   if (submitStatus === 'success') {
     return (
-      <div style={{ padding: '24px', textAlign: 'center' }}>
-        <h3 style={{ color: 'var(--bioco-green)', marginBottom: '16px' }}>Anmeldung erfolgreich!</h3>
+      <div style={{ padding: 'var(--space-5)', textAlign: 'center' }}>
+        <h3 style={{ color: 'var(--bioco-green)', marginBottom: 'var(--space-4)' }}>Anmeldung erfolgreich!</h3>
         <p>Vielen Dank für deine Anmeldung. Wir melden uns bei dir.</p>
       </div>
     )
   }
 
   return (
-    <form onSubmit={handleSubmit} style={{ padding: '24px' }}>
-      <h3 style={{ marginBottom: '16px' }}>Anmeldung für: {eventTitle}</h3>
+    <form onSubmit={handleSubmit} style={{ padding: 'var(--space-5)' }}>
+      <h3 style={{ marginBottom: 'var(--space-4)' }}>Anmeldung für: {eventTitle}</h3>
 
-      <div style={{ marginBottom: '16px' }}>
-        <label htmlFor="name" style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>
-          Name *
-        </label>
-        <input
+      <FormField variant="inline" label="Name *" htmlFor="name">
+        <TextInput
+          variant="compact"
           type="text"
           id="name"
           required
           value={formData.name}
           onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-          style={{
-            width: '100%',
-            padding: '12px',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '1rem',
-          }}
         />
-      </div>
+      </FormField>
 
-      <div style={{ marginBottom: '16px' }}>
-        <label htmlFor="email" style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>
-          E-Mail *
-        </label>
-        <input
+      <FormField variant="inline" label="E-Mail *" htmlFor="email">
+        <TextInput
+          variant="compact"
           type="email"
           id="email"
           required
           value={formData.email}
           onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-          style={{
-            width: '100%',
-            padding: '12px',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '1rem',
-          }}
         />
-      </div>
+      </FormField>
 
-      <div style={{ marginBottom: '16px' }}>
-        <label htmlFor="phone" style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>
-          Telefon (optional)
-        </label>
-        <input
+      <FormField variant="inline" label="Telefon (optional)" htmlFor="phone">
+        <TextInput
+          variant="compact"
           type="tel"
           id="phone"
           value={formData.phone}
           onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-          style={{
-            width: '100%',
-            padding: '12px',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '1rem',
-          }}
         />
-      </div>
+      </FormField>
 
-      <div style={{ marginBottom: '24px' }}>
-        <label htmlFor="notes" style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>
-          Bemerkungen (optional)
-        </label>
-        <textarea
+      <FormField variant="inline" spacing="var(--space-5)" label="Bemerkungen (optional)" htmlFor="notes">
+        <TextArea
+          variant="compact"
           id="notes"
           rows={4}
           value={formData.notes}
           onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-          style={{
-            width: '100%',
-            padding: '12px',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            fontSize: '1rem',
-            fontFamily: 'inherit',
-            resize: 'vertical',
-          }}
         />
-      </div>
+      </FormField>
 
       <CaptchaField token={captchaToken} onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
       {submitStatus === 'error' && (
         <div
           style={{
-            padding: '12px',
-            marginBottom: '16px',
+            padding: 'var(--space-3)',
+            marginBottom: 'var(--space-4)',
             background: 'var(--bioco-beet-50)',
             color: 'var(--bioco-beet)',
             borderRadius: '8px',
@@ -179,13 +143,13 @@ export function EventSignupForm({ eventTitle, eventId, onSuccess, onCancel }: Ev
 
       <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
         {onCancel && (
-          <button type="button" onClick={onCancel} className="btn btn-secondary" disabled={isSubmitting}>
+          <Button type="button" onClick={onCancel} variant="secondary" disabled={isSubmitting}>
             Abbrechen
-          </button>
+          </Button>
         )}
-        <button type="submit" className="btn btn-primary" disabled={isSubmitting || !captchaToken}>
+        <Button type="submit" variant="primary" disabled={isSubmitting || !captchaToken}>
           {isSubmitting ? 'Wird gesendet...' : 'Anmelden'}
-        </button>
+        </Button>
       </div>
     </form>
   )
