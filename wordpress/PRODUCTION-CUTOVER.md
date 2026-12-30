@@ -2,7 +2,7 @@
 
 > Record of the cutover on 9 October 2026. References to Next.js and ProcessWire
 > describe services on the server. Their code left this repository with #312;
-> the [root README](../README.md#früheres-system) names the last commit containing it.
+> the [root README](../README.md#früheres-system) names the last shared state of `main` and `wordpress` containing it.
 
 These helpers generate config and preserve recovered content. They do not connect
 to a server, deploy, seed content, alter staging releases, or change old root files.

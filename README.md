@@ -49,10 +49,10 @@ Zugangsdaten gehören nicht in dieses öffentliche Repository.
 
 ## Früheres System
 
-Bis zum 9. Oktober 2026 lief die Website mit Next.js und ProcessWire. Der letzte Commit mit diesem Code ist `7751d55817c9d02d76a0d0a32ddc6add9c77c832`. So lässt er sich in einem separaten Verzeichnis wiederherstellen:
+Bis zum 9. Oktober 2026 lief die Website mit Next.js und ProcessWire. Der letzte gemeinsame Stand von `main` und `wordpress` mit dem alten System ist Commit `b61eec29e1564e8eb84fd032d204d679343c90bb`. So lässt er sich in einem separaten Verzeichnis wiederherstellen:
 
 ```bash
-git worktree add --detach ../bioco-altsystem 7751d55817c9d02d76a0d0a32ddc6add9c77c832
+git worktree add --detach ../bioco-altsystem b61eec29e1564e8eb84fd032d204d679343c90bb
 ```
 
 Für den Betrieb braucht es zusätzlich Datenbank, Medien und Zugangsdaten. Sie sind nicht Teil dieser Anleitung.

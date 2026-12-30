@@ -9,7 +9,7 @@ content/forms + a **Divi 5** presentation theme + **theme.json**-derived design 
 and **#101** (theme-agnostic restructure — see `PORTING-THEME-SWAP.md` /
 `HARDCASES.md`).
 
-> WordPress has served production since 9 October 2026 and is the only system in this repository. The [root README](../README.md#früheres-system) names the last commit with the former system.
+> WordPress has served production since 9 October 2026 and is the only system in this repository. The [root README](../README.md#früheres-system) names the last shared state of `main` and `wordpress` with the former system.
 
 ## Layout
 ```
