@@ -1,6 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
+import { Button, buttonClassName } from '@/components/ui/Button'
 import { safeDocumentHref, safeSitePath } from '@/lib/safeHref'
 
 interface CTAProps {
@@ -21,7 +22,8 @@ function scrollToElement(id: string) {
 
 export function CTA({ text, href, variant = 'primary', onClick, navigation = 'client' }: CTAProps) {
   const router = useRouter()
-  const className = `${variant === 'primary' ? 'btn btn-primary' : 'btn btn-secondary'} btn-organic`
+  // Document/external links stay native anchors: Button as="a" renders a Next <Link>.
+  const className = buttonClassName({ variant, organic: true })
   const normalizedHref = href.trim()
   const schemeProbe = normalizedHref.replace(/[\u0000-\u0020]+/g, '')
 
@@ -35,7 +37,7 @@ export function CTA({ text, href, variant = 'primary', onClick, navigation = 'cl
   const isUnsafeInternalPath = !explicitScheme && !isAnchor && !safeSitePath(href)
 
   if (isUnsafeProtocolLink || isUnsafeInternalPath || ((navigation === 'document' || isExternal || isAllowedProtocolLink) && !documentHref)) {
-    return <button type="button" className={className} disabled>{text}</button>
+    return <Button type="button" variant={variant} organic disabled>{text}</Button>
   }
 
   if (isAllowedProtocolLink || navigation === 'document') {
@@ -69,12 +71,13 @@ export function CTA({ text, href, variant = 'primary', onClick, navigation = 'cl
   }
   
   return (
-    <button
+    <Button
       type="button"
-      className={className}
+      variant={variant}
+      organic
       onClick={handleClick}
     >
       {text}
-    </button>
+    </Button>
   )
 }
