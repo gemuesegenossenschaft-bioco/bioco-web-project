@@ -1,0 +1,123 @@
+name: Re-baseline WordPress release marker
+
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: Site whose release marker is mapped
+        required: true
+        type: choice
+        options: [staging]
+        default: staging
+      commit_map:
+        description: "Marker commits only, as pairs of full IDs: old new old new (visible in the public log)"
+        required: true
+        type: string
+      apply:
+        description: Write the marker after a reviewed dry run
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rebaseline:
+    if: github.ref == 'refs/heads/wordpress'
+    # Same group as deploy-wordpress-staging.yml: the marker must not change during a release.
+    # GitHub does not document whether `if` is evaluated first, so a run on another ref gets
+    # its own group and can never replace a waiting release.
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/wordpress' && 'wordpress-staging-release' || format('rebaseline-refused-{0}', github.run_id) }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    steps:
+      # The runner prints every step's env. Read the free text from the event file and
+      # never repeat it, so a wrongly pasted value stays out of the public log.
+      - name: Validate inputs
+        env:
+          SITE: ${{ inputs.site }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          export LC_ALL=C
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$SITE" == staging ]] || fail 'Only the staging site is supported.'
+          [[ "$APPLY" == true || "$APPLY" == false ]] || fail 'apply must be true or false.'
+          commit_map=$(jq -er '.inputs.commit_map | strings' "$GITHUB_EVENT_PATH" 2>/dev/null) \
+            || fail 'commit_map is missing.'
+          read -r -d '' -a ids <<< "$commit_map" || true
+          # The marker has five commit fields; the complete commit map must stay private.
+          (( ${#ids[@]} >= 2 && ${#ids[@]} <= 10 && ${#ids[@]} % 2 == 0 )) \
+            || fail 'commit_map needs one to five "old new" pairs, without the header line.'
+          for id in "${ids[@]}"; do
+            [[ "$id" =~ ^[0-9a-f]{40}$ ]] || fail 'commit_map accepts only full lowercase 40-character commit IDs.'
+          done
+          umask 077
+          { echo 'old new'; printf '%s %s\n' "${ids[@]}"; } > "$RUNNER_TEMP/commit-map"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      # No branch contains the old commits after the rewrite. GitHub serves them by
+      # full ID until it removes them; one commit with its files is enough here.
+      - name: Fetch old commits into a separate repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git init -q --bare "$RUNNER_TEMP/before-rewrite.git"
+          while read -r old _; do
+            [[ "$old" != old ]] || continue
+            git -C "$RUNNER_TEMP/before-rewrite.git" fetch -q --depth=1 --no-tags \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$old" \
+              || { echo "::error::GitHub did not deliver old commit $old. Nothing was changed; run the command locally with a private clone from before the rewrite."; exit 1; }
+          done < "$RUNNER_TEMP/commit-map"
+
+      - name: Configure staging SSH key
+        env:
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          test -n "$SSH_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          install -m 600 /dev/stdin "$HOME/.ssh/id_ed25519" <<< "$SSH_KEY"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      - name: Re-baseline staging marker
+        env:
+          BIOCO_WP_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          BIOCO_WP_USER: ${{ secrets.STAGING_SSH_USER }}
+          BIOCO_WP_CONTENT: ${{ secrets.STAGING_WP_CONTENT }}
+          BIOCO_WP_SSH_PORT: ${{ secrets.STAGING_SSH_PORT || '22' }}
+          BIOCO_RELEASE_URL: https://staging.bioco.ch
+          APPLY: ${{ inputs.apply }}
+        run: |
+          args=(--site=staging --commit-map="$RUNNER_TEMP/commit-map" \
+            --old-repository="$RUNNER_TEMP/before-rewrite.git")
+          if [[ "$APPLY" == true ]]; then args+=(--apply); fi
+          python3 wordpress/scripts/rebaseline-release-marker.py "${args[@]}"
+
+      - name: Upload re-baseline log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wordpress-marker-rebaseline-${{ github.run_id }}-${{ github.run_attempt }}
+          # The log repeats the job output: mapped commit IDs and status, never the marker or backup path.
+          path: output/releases/*-rebaseline-staging-*.log
+          retention-days: 7
+          if-no-files-found: warn
