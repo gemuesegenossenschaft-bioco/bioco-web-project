@@ -22,8 +22,10 @@ function scrollToElement(id: string) {
 
 export function CTA({ text, href, variant = 'primary', onClick, navigation = 'client' }: CTAProps) {
   const router = useRouter()
+  // Callers cast CMS strings unchecked; anything but 'primary' renders as secondary.
+  const buttonVariant = variant === 'primary' ? 'primary' : 'secondary'
   // Document/external links stay native anchors: Button as="a" renders a Next <Link>.
-  const className = buttonClassName({ variant, organic: true })
+  const className = buttonClassName({ variant: buttonVariant, organic: true })
   const normalizedHref = href.trim()
   const schemeProbe = normalizedHref.replace(/[\u0000-\u0020]+/g, '')
 
@@ -37,7 +39,7 @@ export function CTA({ text, href, variant = 'primary', onClick, navigation = 'cl
   const isUnsafeInternalPath = !explicitScheme && !isAnchor && !safeSitePath(href)
 
   if (isUnsafeProtocolLink || isUnsafeInternalPath || ((navigation === 'document' || isExternal || isAllowedProtocolLink) && !documentHref)) {
-    return <Button type="button" variant={variant} organic disabled>{text}</Button>
+    return <Button type="button" variant={buttonVariant} organic disabled>{text}</Button>
   }
 
   if (isAllowedProtocolLink || navigation === 'document') {
@@ -73,7 +75,7 @@ export function CTA({ text, href, variant = 'primary', onClick, navigation = 'cl
   return (
     <Button
       type="button"
-      variant={variant}
+      variant={buttonVariant}
       organic
       onClick={handleClick}
     >
