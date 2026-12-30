@@ -10,7 +10,8 @@ OPERATION = '1e2a432153ee36dcad0423a078a5f02471a82c5d3d31420b9a931fe464d4a18c'
 QUARANTINE = '/home/bioco/.private/member-document-containment-20261015-thread42'
 PREFIX = 'mu-plugins/bioco-import/content-seed/documents/'
 # Complete list of owned files the history rewrite (#232) may remove, with their
-# only published bytes. Every release before e0bff4a shipped them.
+# only published bytes. Every release before 6e9b3e0 shipped them; the rewritten
+# commits no longer contain them.
 PURGED_DOCUMENTS = {
     'wordpress/content-seed/documents/2510_fahrspesenrueckforderung.pdf':
         '3e0848acd1c69aa0d78c593f1c3040b1f7e826d678b80b3f53757fe72b8f5627',
