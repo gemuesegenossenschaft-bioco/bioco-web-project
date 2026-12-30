@@ -1,137 +1,60 @@
 # bioco.ch Webprojekt
 
-Website der Gemüsegenossenschaft biocò. Solidarische Landwirtschaft in der Region Baden, Brugg, Gebenstorf.
+Website der Gemüsegenossenschaft biocò. Solidarische Landwirtschaft in der Region Baden, Brugg und Gebenstorf.
 
-## Architektur
+Die Website läuft mit WordPress und Divi 5. Dieses Repository enthält den eigenen Code, die Startinhalte, die Tests und die Release-Skripte. WordPress selbst, Divi, weitere Plugins, die Datenbank und hochgeladene Medien liegen auf dem Server.
 
-Alles auf einem Server (Novatrend cPanel, 193.33.128.160):
+| Umgebung | Adresse |
+| --- | --- |
+| Produktion | https://bioco.ch |
+| Staging | https://staging.bioco.ch |
+| Anmeldung | https://bioco.ch/wp-admin/ |
 
-```
-Apache + AutoSSL
-├── Next.js 14 (bioco.ch)          ← Frontend, SSR, Formulare
-│   └── Standalone Build auf Port 49154
-│   └── Apache .htaccess Proxy → localhost:49154
-├── ProcessWire 3.x (cms.bioco.ch) ← Headless CMS, JSON API
-│   └── PHP 8.1, MySQL
-├── Matomo (analytics.bioco.ch)    ← Webanalyse
-└── Nextcloud (cloud.bioco.ch)     ← Dateiablage
-```
+## Verzeichnisse
 
-Next.js ruft die ProcessWire API via `http://localhost/cms/api/` auf (gleicher Server, kein CORS nötig).
+| Pfad | Inhalt |
+| --- | --- |
+| `wordpress/web/app/mu-plugins/` | Eigene Plugins: Blöcke, Inhaltstypen, Formulare, Import |
+| `wordpress/web/app/themes/bioco-divi/` | Aktives Child-Theme für Divi |
+| `wordpress/web/app/themes/bioco/` | Block-Theme als Rückfalloption |
+| `wordpress/content-seed/` | Startinhalte für den ausdrücklichen Import |
+| `cms/content-seed/` | Identische Kopie der Startinhalte, von Release und Tests geprüft |
+| `wordpress/scripts/` | Release-, Prüf- und Generator-Skripte |
+| `wordpress/adr/` | Architekturentscheide |
+| `tests/` | Automatisierte Tests |
+| `skills/` | Arbeitsanleitungen für Coding-Agents |
 
-## Verzeichnisstruktur
+Die README-Dateien in beiden `content-seed`-Ordnern enthalten historische Hinweise zum früheren System: `cms/migrations/`, die Tests unter `frontend/tests/`, `site/templates/component-registry.json` und das ProcessWire-Bildfeld gibt es nicht mehr. Schema und Inhaltsregeln gelten weiterhin.
 
-```
-/home/bioco/
-├── bioco-web-project/         ← Git Repository
-│   ├── frontend/              ← Next.js Quellcode
-│   ├── site/                  ← ProcessWire Templates, API
-│   ├── scripts/deploy.sh      ← Deploy-Skript
-│   └── .cpanel.yml
-├── bioco-frontend/            ← Next.js Standalone (deployed)
-│   ├── server.js              ← Node.js Server
-│   ├── start.sh               ← Startskript mit Env Vars
-│   ├── .next/                 ← Kompilierte Seiten
-│   └── public/                ← Statische Dateien (Bilder, PDFs)
-└── public_html/
-    ├── cms/                   ← ProcessWire Installation
-    │   ├── site/templates/    ← PHP Templates + API
-    │   └── processwire/       ← Admin Panel
-    ├── matomo/                ← Matomo Installation
-    └── .htaccess              ← Apache Proxy Regeln
-```
+## Inhalte bearbeiten
 
-## Lokale Entwicklung
+Texte, Bilder und Layouts werden in WordPress und Divi bearbeitet. Ein normales Code-Release überschreibt keine redaktionellen Inhalte. Der Import der Startinhalte ist ein eigener Vorgang.
+
+## Entwicklung und Tests
+
+Pull Requests gehen auf den Branch `wordpress`. Die vollständige Testsuite braucht Python 3.12, PHP 8.2 mit `ext-dom`, Node.js 22, Chromium für Playwright und Apache:
 
 ```bash
-cd frontend
-npm install
-npm run dev          # http://localhost:3000
+python3 -m pip install --require-hashes -r .github/workflows/requirements-ci.txt
+python3 -m playwright install chromium
+python3 -m pytest tests -q
 ```
 
-Umgebungsvariablen für lokale Entwicklung in `frontend/.env.local`:
-```
-PROCESSWIRE_BASE_URL=https://cms.bioco.ch
-PROCESSWIRE_API_KEY=***REMOVED***
-NEXT_PUBLIC_SITE_URL=http://localhost:3000
-```
+Einrichtung und Architektur: [wordpress/README.md](wordpress/README.md). Testübersicht: [tests/README.md](tests/README.md). Prüfungen vor dem Merge: [wordpress/docs/pr-merge-gate.md](wordpress/docs/pr-merge-gate.md).
 
-## Deployment
+## Releases
 
-Immer lokal bauen. Server-Builds schlagen auf CloudLinux oft fehl.
+- Staging: `wordpress/scripts/release-wordpress-staging.sh`, beschrieben im [Runbook](wordpress/RUNBOOK-SOFTACULOUS.md). Ohne `--apply` ist es ein Probelauf.
+- Produktion: Workflow `Promote WordPress production`, beschrieben in [ADR 0006](wordpress/adr/0006-production-code-promotion.md).
 
-Build lokal, Upload via rsync:
+Zugangsdaten gehören nicht in dieses öffentliche Repository.
+
+## Früheres System
+
+Bis zum 9. Oktober 2026 lief die Website mit Next.js und ProcessWire. Der letzte gemeinsame Stand von `main` und `wordpress` mit dem alten System ist Commit `b61eec29e1564e8eb84fd032d204d679343c90bb`. So lässt er sich in einem separaten Verzeichnis wiederherstellen:
 
 ```bash
-# Ganzes Deploy (build + upload + restart)
-scripts/deploy.sh main
-
-# Oder manuell:
-cd frontend
-npm ci && npm run build
-rsync -avzc --delete --exclude='start.sh' .next/standalone/ bioco@193.33.128.160:/home/bioco/bioco-frontend/
-rsync -avzc --delete .next/static/ bioco@193.33.128.160:/home/bioco/bioco-frontend/.next/static/
-rsync -avzc --delete public/ bioco@193.33.128.160:/home/bioco/bioco-frontend/public/
-ssh bioco@193.33.128.160 'cp -r /tmp/sharp-pkg/node_modules/@img/sharp-linux-x64 /home/bioco/bioco-frontend/node_modules/@img/ && cp -r /tmp/sharp-pkg/node_modules/@img/sharp-libvips-linux-x64 /home/bioco/bioco-frontend/node_modules/@img/ && rm -rf /home/bioco/bioco-frontend/node_modules/@img/sharp-darwin-arm64 /home/bioco/bioco-frontend/node_modules/@img/sharp-libvips-darwin-arm64'
-rsync -avzc site/templates/admin.js site/templates/api.php site/templates/api-events.php site/templates/visual-editor.php bioco@193.33.128.160:/home/bioco/public_html/cms/site/templates/
-rsync -avzc site/ready.php bioco@193.33.128.160:/home/bioco/public_html/cms/site/ready.php
-ssh bioco@193.33.128.160 'for p in $(pgrep -x next-server); do kill $p; done; sleep 3; /home/bioco/bioco-frontend/start.sh'
-ssh bioco@193.33.128.160 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:49154/'
-curl --resolve bioco.ch:443:193.33.128.160 -s -o /dev/null -w "%{http_code}\n" https://bioco.ch/
+git worktree add --detach ../bioco-altsystem b61eec29e1564e8eb84fd032d204d679343c90bb
 ```
 
-Der Node.js Prozess startet automatisch via Cron (alle 5 Minuten Healthcheck).
-
-## CMS Verwaltung
-
-- **Admin Panel:** https://cms.bioco.ch/processwire/
-- **Events bearbeiten:** Admin > Seiten > Events
-- **Inhalte bearbeiten:** Admin > Seiten > (Seitenname)
-- **Medien hochladen:** Admin > Media
-- **Visual Editor:** `https://cms.bioco.ch/visual-editor/` oder Admin-Navigation neben `Media`
-
-Die CMS API liefert Events und Seiteninhalte als JSON an das Frontend.
-
-## Seiten
-
-| URL | Inhalt |
-|-----|--------|
-| `/` | Startseite mit Hero, Aktuelles, Schnuppertage |
-| `/wir` | Team, Geisshof, Geschichte |
-| `/gemuese` | Saisonales Gemüse, Erntekalender |
-| `/mitmachen` | Schnuppertage, Mitarbeit |
-| `/abos` | Abo-Modelle, Preise |
-| `/aktuelles` | News und Veranstaltungen |
-| `/bioco-werden` | Anmeldeformular |
-| `/kontakt` | Kontaktformular |
-| `/standorte-depots` | Depot-Standorte mit Karte |
-| `/solawi` | Solidarische Landwirtschaft |
-| `/intranet` | Dokumente (nur Mitglieder) |
-
-## SSH Zugang
-
-```bash
-ssh bioco@193.33.128.160
-```
-
-SSH-Key muss in cPanel > Sicherheit > SSH-Zugang hinterlegt sein.
-
-## Wichtige Dateien
-
-- `frontend/next.config.js` : Next.js Konfiguration, Redirects, Env Vars
-- `frontend/lib/cmsClient.ts` : CMS API Client (ProcessWire Anbindung)
-- `frontend/middleware.ts` : Security Headers
-- `frontend/components/visual-editor/InlineVisualEditorRuntime.tsx` : Inline-Feldbearbeitung im iframe
-- `site/templates/visual-editor.php` : Standalone Visual Editor Shell
-- `site/templates/admin.js` : ProcessWire Admin-Erweiterungen inkl. Visual-Editor-Link
-- `site/config.php` : ProcessWire DB-Zugangsdaten (nicht im Git)
-- `public_html/.htaccess` : Apache Proxy-Regeln zu Next.js
-- `.env.example` : Alle Umgebungsvariablen dokumentiert
-
-## Technologie
-
-- **Frontend:** Next.js 14, React 18, TypeScript, Framer Motion
-- **CMS:** ProcessWire 3.x (PHP 8.1)
-- **Server:** Novatrend cPanel, Node.js 18, Apache, MySQL
-- **Analytics:** Matomo (self-hosted)
-- **Formulare:** Nodemailer via SMTP (mail.bioco.ch)
+Für den Betrieb braucht es zusätzlich Datenbank, Medien und Zugangsdaten. Sie sind nicht Teil dieser Anleitung.

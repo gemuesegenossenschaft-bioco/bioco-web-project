@@ -110,7 +110,7 @@ jobs:
             while IFS= read -r -d '' script; do
               echo "bash -n $script"
               bash -n "$script"
-            done < <(find scripts wordpress tests -type f -name '*.sh' -print0)
+            done < <(find wordpress tests -type f -name '*.sh' -print0)
           } 2>&1 | tee output/pr-gates/shell-lint.log
       - name: Upload lint failure evidence
         if: ${{ failure() }}

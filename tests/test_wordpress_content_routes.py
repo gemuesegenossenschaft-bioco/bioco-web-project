@@ -8,7 +8,7 @@ ROOT = Path(__file__).parents[1]
 
 
 def next_redirects():
-    config = (ROOT / "frontend/next.config.js").read_text()
+    config = (ROOT / "tests/fixtures/legacy-reference/next.config.js").read_text()
     redirect_block = config.split("async redirects()", 1)[1]
     return [
         {
