@@ -64,7 +64,9 @@ namespace {
                 'printed' => false, 'completed' => false];
             if ($callback instanceof Closure && $kind === 'hook') {
                 $closure = new ReflectionFunction($callback);
-                $lines = array_slice(file($closure->getFileName()), $closure->getStartLine() - 1,
+                static $files = [];
+                $files[$closure->getFileName()] ??= file($closure->getFileName());
+                $lines = array_slice($files[$closure->getFileName()], $closure->getStartLine() - 1,
                     $closure->getEndLine() - $closure->getStartLine() + 1);
                 $element['fingerprint'] = substr(hash('sha256', preg_replace('/\s+/', '', implode('', $lines))), 0, 12);
             }
