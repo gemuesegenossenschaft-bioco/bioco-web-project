@@ -225,7 +225,8 @@ class Bioco_Import_CLI_Command {
      * Move a saved timeline from the former import layout to the current one.
      *
      * Texts, order, anchors and presets stay. A timeline whose layout was edited
-     * in Divi is refused as a whole and named with the affected control.
+     * in Divi is refused as a whole and named with the affected control. The same
+     * applies when a preset or variable the timeline inherits from was edited.
      *
      * ## OPTIONS
      *
@@ -243,9 +244,12 @@ class Bioco_Import_CLI_Command {
         if (!ctype_digit($id) || (int) $id < 1) WP_CLI::error('--post must be a positive numeric page ID.');
         $post = get_post((int) $id);
         if (!$post || $post->post_type !== 'page') WP_CLI::error('--post must identify a page.');
+        if ($post->post_status === 'trash') WP_CLI::error('The page is in the trash.');
         try {
             [$content, $count, $found] = bioco_import_timeline_layout_content($post->post_content);
             if (!$found) throw new RuntimeException('No native timeline found.');
+            $preset = $count ? Bioco_Divi_Foundation::timeline_preset_difference() : null;
+            if ($preset !== null) throw new RuntimeException('Timeline preset was edited, adjust the timeline in Divi: ' . $preset);
             if ($count && !empty($assoc_args['apply'])) bioco_import_native_save($post, $content);
         } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }
         WP_CLI::success((empty($assoc_args['apply']) ? 'would-convert ' : 'converted ') . $post->ID . ': ' . $count . ' of ' . $found . ' timeline(s).');

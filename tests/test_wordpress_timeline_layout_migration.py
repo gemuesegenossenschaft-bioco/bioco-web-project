@@ -4,6 +4,7 @@ The fixture is the composer output from before the change, so it does not depend
 on the current defaults. Keep/Replace/Remove map: tests/README.md.
 """
 import copy
+import hashlib
 import itertools
 import json
 import re
@@ -85,6 +86,7 @@ def test_other_import_widths_stay(width):
 PARTS = {
     'section': lambda t: t,
     'header': lambda t: t['innerBlocks'][0],
+    'header column': lambda t: t['innerBlocks'][0]['innerBlocks'][0],
     'item': lambda t: t['innerBlocks'][2],
     'badge': lambda t: t['innerBlocks'][2]['innerBlocks'][0],
     'content': lambda t: t['innerBlocks'][2]['innerBlocks'][1],
@@ -208,7 +210,6 @@ def test_other_structures_are_refused(change):
 @pytest.mark.parametrize('state', ['former', 'current'])
 def test_changed_columns_classes_and_unknown_settings_are_refused(state, current):
     base = SAVED if state == 'former' else current
-    parts = PARTS | {'header column': lambda t: t['innerBlocks'][0]['innerBlocks'][0]}
     legacy = sorted(set(re.findall(r'\.(bioco-divi-timeline[\w-]*)', THEME.read_text())))
     assert legacy
     names, trees = [], []
@@ -218,7 +219,7 @@ def test_changed_columns_classes_and_unknown_settings_are_refused(state, current
         change(tree)
         names.append(name); trees.append(tree)
 
-    for part, find in parts.items():
+    for part, find in PARTS.items():
         def html(tree, find=find):
             return find(tree)['attrs']['module']['advanced']['htmlAttributes']
         for extra in [*legacy, 'eigene-klasse']:
@@ -257,10 +258,12 @@ def test_timeline_without_its_section_class_stops_the_whole_page(section_class, 
     assert 'section classes' in result['error'] and result['saved'] == []
 
 
-def test_header_column_design_and_editable_anchor_list_stay():
+@pytest.mark.parametrize('width', ['42rem', '58rem', '74rem'])
+@pytest.mark.parametrize('align', ['left', 'center'])
+def test_header_import_variants_and_editable_anchor_list_stay(width, align):
     saved = copy.deepcopy(SAVED)
     column = saved['innerBlocks'][0]['innerBlocks'][0]
-    controls(column)['sizing']['desktop']['value']['maxWidth'] = '500px'
+    controls(column)['sizing']['desktop']['value'].update(maxWidth=width, alignment=align)
     row = saved['innerBlocks'][1]
     controls(row)['attributes'] = {'desktop': {'value': {'attributes': [
         {'id': 'a', 'name': 'id', 'value': 'timeline_2013'}, {'id': 'b', 'name': 'class', 'value': 'bioco-timeline-item-row'}]}}}
@@ -269,6 +272,46 @@ def test_header_column_design_and_editable_anchor_list_stay():
     converted = result['blocks'][0]['innerBlocks']
     assert converted[0]['innerBlocks'][0]['attrs'] == column['attrs']
     assert controls(converted[1])['attributes'] == controls(row)['attributes']
+
+
+def test_a_single_remaining_trace_stops_the_whole_page():
+    """Strip every trace of a second timeline but one; each one alone must be noticed."""
+    def strip(tree):
+        for block in walk([tree]):
+            block['attrs']['module'].get('meta', {}).clear()
+            values = block['attrs']['module'].get('advanced', {}).get('htmlAttributes', {}).get('desktop', {}).get('value', {})
+            values.pop('class', None)
+            layout = block['attrs']['module'].get('decoration', {}).get('layout', {}).get('desktop', {}).get('value', {})
+            layout.pop('gridTemplateColumns', None)
+        return tree
+
+    bare = strip(copy.deepcopy(SAVED))
+    names, pages = [], []
+    for index, (original, _) in enumerate(zip(walk([SAVED]), walk([bare]), strict=True)):
+        module = original['attrs']['module']
+        traces = []
+        css = module.get('advanced', {}).get('htmlAttributes', {}).get('desktop', {}).get('value', {}).get('class', '')
+        if 'timeline' in css:
+            traces.append({'advanced': {'htmlAttributes': {'desktop': {'value': {'class': css}}}}})
+            traces.append({'advanced': {'htmlAttributes': {'desktop': {'value': {'class': 'x ' + css.replace('bioco-', 'bioco-divi-')}}}}})
+        if module.get('meta', {}).get('adminLabel', {}).get('desktop', {}).get('value', '').startswith('Zeitleiste'):
+            traces.append({'meta': module['meta']})
+        if module.get('decoration', {}).get('layout', {}).get('desktop', {}).get('value', {}).get('gridTemplateColumns'):
+            traces.append({'decoration': {'layout': {'desktop': {'value': {'gridTemplateColumns': '120px minmax(0, 1fr)'}}}}})
+        for trace in traces:
+            tree = copy.deepcopy(bare)
+            merge(list(walk([tree]))[index]['attrs']['module'], copy.deepcopy(trace))
+            for page in ([tree, SAVED], [SAVED, tree]):
+                names.append((index, trace)); pages.append(page)
+    assert len(pages) > 30
+    script = HARNESS.split('try {')[0] + """
+    $out = [];
+    foreach (json_decode(stream_get_contents(STDIN), true) as $page) {
+        try { $out[] = bioco_import_timeline_layout_content(serialize_blocks($page))[1]; }
+        catch (RuntimeException $error) { $out[] = 'refused'; }
+    }
+    echo json_encode($out);"""
+    assert [n for n, r in zip(names, php(script, pages), strict=True) if r != 'refused'] == []
 
 
 def test_divi_save_defaults_and_colors_are_not_layout_edits():
@@ -286,26 +329,88 @@ def test_divi_save_defaults_and_colors_are_not_layout_edits():
 EDITED = copy.deepcopy(SAVED)
 controls(EDITED['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
 
+MANIFEST = json.loads((ROOT / 'wordpress/web/app/mu-plugins/bioco-core/assets/design-system.json').read_text())
+EXPORT = json.loads((ROOT / 'wordpress/design-system/exports/presets.json').read_text())
+
+
+def divi():
+    """Preset and variable storage from the checked-in Divi export."""
+    tokens = {t['title']: t['cssVar'] for group in MANIFEST['tokens'].values() for t in group}
+    variables = {'gvid-bioco-' + hashlib.sha256(tokens[v['label']].encode()).hexdigest()[:16]: v for v in EXPORT['global_variables']}
+    return copy.deepcopy({'presets': EXPORT['presets'], 'variables': {'numbers': variables}})
+
+
+# The real command and the real save path. Only WordPress, Divi's storage and MySQL are
+# replaced: the prepared UPDATE runs against an SQLite row that another writer can change.
 CLI = HARNESS.split('try {')[0] + r"""
 class WP_CLI {
     static function error($m) { throw new RuntimeException($m); }
     static function success($m) { global $log; $log[] = $m; }
     static function log($m) { global $log; $log[] = $m; }
 }
+define('BIOCO_CORE_DIR', 'wordpress/web/app/mu-plugins/bioco-core');
+function add_action(...$a) {}
+function add_shortcode(...$a) {}
+function wp_json_encode($v) { return json_encode($v); }
 $input = json_decode(stream_get_contents(STDIN), true);
-$post = (object) ['ID' => 34, 'post_type' => $input['type'], 'post_name' => 'wir', 'post_content' => serialize_blocks($input['blocks'])];
-$log = []; $saved = [];
-function get_post($id) { global $post; return $id === 34 ? $post : null; }
-function bioco_import_native_save($page, $content) { global $saved; $saved[] = $content; }
-require 'wordpress/web/app/mu-plugins/bioco-import/includes/cli.php';
+class FakePresets { static function get_data() { global $input; return $input['divi']['presets']; } }
+class FakeData { static function get_global_variables() { global $input; return array_map(fn($v) => (object) $v, $input['divi']['variables']); } }
+class_alias('FakePresets', 'ET\\Builder\\Packages\\GlobalData\\GlobalPreset');
+class_alias('FakeData', 'ET\\Builder\\Packages\\GlobalData\\GlobalData');
+class FakeDatabase {
+    public $posts = 'posts';
+    public $file;
+    function prepare($sql, ...$args) {
+        return preg_replace_callback('/%[sd]/', function ($m) use (&$args) {
+            $value = array_shift($args);
+            return $m[0] === '%d' ? (string) (int) $value : "'" . str_replace("'", "''", (string) $value) . "'";
+        }, $sql);
+    }
+    function run($sql) {
+        $code = 'import json,sqlite3,sys;d=sqlite3.connect(sys.argv[1]);c=d.execute(sys.stdin.read());r=c.fetchall();d.commit();print(json.dumps([c.rowcount,r]))';
+        $process = proc_open(['python3', '-c', $code, $this->file], [['pipe', 'r'], ['pipe', 'w']], $pipes);
+        fwrite($pipes[0], $sql); fclose($pipes[0]);
+        $result = json_decode(stream_get_contents($pipes[1]), true);
+        if (proc_close($process) !== 0) throw new RuntimeException('SQL failed');
+        return $result;
+    }
+    function query($sql) {
+        global $input;
+        if ($input['race']) $this->run($input['race']);
+        return $this->run(str_replace('BINARY ', '', $sql))[0];
+    }
+}
+$wpdb = new FakeDatabase();
+$wpdb->file = tempnam(sys_get_temp_dir(), 'timeline');
+register_shutdown_function(fn() => unlink($wpdb->file));
+$wpdb->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt)');
+$before = serialize_blocks($input['blocks']);
+$wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00'));
+$log = []; $revisions = [];
+function get_post($id) {
+    global $wpdb;
+    $row = $wpdb->run("SELECT * FROM posts WHERE ID = $id")[1][0] ?? null;
+    return $row ? (object) array_combine(['ID', 'post_type', 'post_name', 'post_status', 'post_content', 'post_modified', 'post_modified_gmt'], $row) : null;
+}
+function current_time($format, $gmt = false) { return $gmt ? '2026-12-30 16:00:00' : '2026-12-30 17:00:00'; }
+function clean_post_cache($id) {}
+function wp_revisions_enabled($page) { return true; }
+function _wp_put_post_revision($page) { global $revisions; $revisions[] = $page->post_content; return 35; }
+function is_wp_error($value) { return false; }
+require BIOCO_CORE_DIR . '/includes/design-system.php';
+foreach (['design-system', 'native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plugins/bioco-import/includes/$file.php";
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
-echo json_encode(['log' => $log, 'error' => $error, 'saved' => array_map(fn($c) => parse_blocks($c), $saved)]);
+$after = get_post(34);
+echo json_encode(['log' => $log, 'error' => $error, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
+    'status' => $after->post_status, 'revision' => $revisions === [] ? null : $revisions === [$before]]);
 """
 
 
-def command(flags, blocks=(SAVED,), type='page'):
-    return php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type})
+def command(flags, blocks=(SAVED,), type='page', status='draft', race='', storage=None):
+    result = php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'divi': storage or divi()})
+    assert result['revision'] in (None, True)
+    return {key: result[key] for key in ('log', 'error', 'saved')}
 
 
 def test_command_previews_by_default_and_writes_only_with_apply():
@@ -322,9 +427,111 @@ def test_command_previews_by_default_and_writes_only_with_apply():
     ({'post': '0'}, {}),
     ({'post': '99', 'apply': True}, {}),
     ({'post': '34', 'apply': True}, {'type': 'post'}),
+    ({'post': '34', 'apply': True}, {'status': 'trash'}),
     ({'post': '34', 'apply': True}, {'blocks': (SAVED['innerBlocks'][0],)}),
     ({'post': '34', 'apply': True}, {'blocks': (SAVED, EDITED)}),
 ])
 def test_command_refuses_without_writing(flags, options):
     result = command(flags, **options)
     assert result['error'] and result['saved'] == [] and result['log'] == []
+
+
+SPACING = ('group', 'divi/spacing', 'BIOCO Section Spacing')
+SECTION = ('module', 'divi/section', 'BIOCO Standard Section')
+ROW = ('module', 'divi/row', 'BIOCO Content Row')
+
+
+def saved_preset(storage, kind, key, name):
+    return next(p for p in storage['presets'][kind][key]['items'].values() if p['name'] == name)
+
+
+def edit_preset(which, change, stores=('attrs', 'styleAttrs')):
+    storage = divi()
+    for store in stores:
+        merge(saved_preset(storage, *which).setdefault(store, {}), copy.deepcopy(change))
+    return storage
+
+
+def default_preset(kind, key, attrs):
+    storage = divi()
+    group = storage['presets'][kind].setdefault(key, {'default': '', 'items': {}})
+    group['default'] = 'eigen'
+    group['items']['eigen'] = {'id': 'eigen', 'name': 'Eigenes', 'attrs': attrs, 'styleAttrs': attrs}
+    return storage
+
+
+def edited_variable(css, **change):
+    storage = divi()
+    variable = next(v for v in storage['variables']['numbers'].values() if v['label'] == css)
+    variable.update(change)
+    return storage
+
+
+def decoration(device='desktop', **groups):
+    return {'module': {'decoration': {k: {device: {'value': v}} for k, v in groups.items()}}}
+
+
+def missing_preset(which):
+    storage = divi()
+    items = storage['presets'][which[0]][which[1]]['items']
+    items.pop(saved_preset(storage, *which)['id'])
+    return storage
+
+
+@pytest.mark.parametrize('storage', [
+    edit_preset(SPACING, decoration(spacing={'padding': {'top': '72px'}})),
+    edit_preset(SPACING, decoration(spacing={'padding': {'top': '72px'}}), ('styleAttrs',)),
+    edit_preset(SPACING, decoration('phone', spacing={'padding': {'left': '4px'}})),
+    edit_preset(SECTION, decoration(spacing={'margin': {'top': '9px'}})),
+    edit_preset(SECTION, {'css': {'desktop': {'value': {'mainElement': 'margin:9px'}}}}),
+    edit_preset(ROW, decoration('tablet', sizing={'width': '100%'})),
+    edit_preset(ROW, decoration(spacing={'margin': {'top': '9px'}})),
+    missing_preset(SECTION), missing_preset(SPACING), missing_preset(ROW),
+    edited_variable('BIOCO Spacing 48px', value='72px'),
+    edited_variable('BIOCO Spacing 48px', status='archived'),
+    default_preset('module', 'divi/column', decoration(spacing={'padding': {'left': '30px'}})),
+    default_preset('module', 'divi/row', decoration(border={'styles': {'left': {'width': '9px'}}})),
+    default_preset('group', 'divi/spacing', decoration(spacing={'padding': {'left': '30px'}})),
+])
+def test_edited_inherited_presets_stop_the_conversion(storage):
+    result = command({'post': '34', 'apply': True}, storage=storage)
+    assert 'preset was edited' in result['error'] and result['saved'] == []
+
+
+def test_preview_already_names_an_edited_preset():
+    result = command({'post': '34'}, storage=edited_variable('BIOCO Spacing 48px', value='72px'))
+    assert result['error'].endswith('BIOCO Section Spacing') and result['log'] == []
+
+
+@pytest.mark.parametrize('storage', [
+    edit_preset(ROW, decoration(sizing={'maxWidth': '1200px'})),
+    edited_variable('BIOCO Content Width', value='1200px'),
+    edit_preset(SPACING, {'module': {'decoration': {'spacing': {'desktop': {'value': {'padding': {'top': '48px'}}}}}}}),
+    default_preset('module', 'divi/column', decoration(background={'color': '#fff'})),
+    default_preset('module', 'divi/heading', decoration(spacing={'margin': {'top': '9px'}})),
+])
+def test_preset_changes_without_effect_on_the_timeline_do_not_stop_it(storage):
+    assert command({'post': '34', 'apply': True}, storage=storage)['error'] is None
+
+
+@pytest.mark.parametrize('race', [
+    "UPDATE posts SET post_status = 'trash', post_modified = '2026-12-02 10:00:00'",
+    "UPDATE posts SET post_status = 'trash'",
+    "UPDATE posts SET post_status = 'publish'",
+    "UPDATE posts SET post_modified = '2026-12-02 10:00:00'",
+    "UPDATE posts SET post_content = post_content || ' '",
+])
+def test_any_save_between_reading_and_writing_wins(race):
+    result = command({'post': '34', 'apply': True}, race=race)
+    assert result['error'] == 'wir: Concurrent edit: wir' and result['log'] == []
+    if 'post_content' not in race:
+        assert result['saved'] == []
+
+
+def test_a_header_column_with_its_own_width_and_css_is_refused():
+    tree = copy.deepcopy(SAVED)
+    column = tree['innerBlocks'][0]['innerBlocks'][0]
+    merge(controls(column), {'sizing': {'phone': {'value': {'minWidth': '600px'}}}})
+    column['attrs']['css'] = {'phone': {'value': {'mainElement': 'min-width:600px'}}}
+    result = command({'post': '34', 'apply': True}, (tree,))
+    assert 'header column' in result['error'] and result['saved'] == []

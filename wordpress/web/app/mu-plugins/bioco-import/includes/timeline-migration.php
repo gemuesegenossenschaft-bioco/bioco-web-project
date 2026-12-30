@@ -231,12 +231,26 @@ function bioco_import_timeline_layout_difference(array $block, string $part, arr
     if (array_values((array) ($attrs['modulePreset'] ?? [])) !== $expected || !empty($attrs['groupPreset'])) return $part . ' preset';
     $saved = array_diff_key($attrs['module']['decoration'] ?? [], ['attributes' => true, 'background' => true]);
     // Divi writes this default for block containers when a page is saved.
-    if (in_array($part, ['section', 'header'], true) && ($saved['layout'] ?? null) === ['desktop' => ['value' => ['display' => 'block']]]) unset($saved['layout']);
+    if (in_array($part, ['section', 'header', 'header column'], true) && ($saved['layout'] ?? null) === ['desktop' => ['value' => ['display' => 'block']]]) unset($saved['layout']);
     $layout = bioco_import_timeline_normalized($layout);
     foreach (array_keys($saved + $layout) as $control) {
         if (($saved[$control] ?? null) !== ($layout[$control] ?? null)) return $part . ' ' . $control;
     }
     return null;
+}
+
+/** The header column is the same before and after; it only varies by the import's text width and alignment. */
+function bioco_import_timeline_header_column_difference(array $column): ?string {
+    $difference = bioco_import_timeline_structure_difference($column, 'header column');
+    if ($difference !== null) return $difference;
+    foreach (['42rem', '58rem', '74rem'] as $width) {
+        foreach (['left', 'center'] as $align) {
+            $sizing = ['desktop' => ['value' => ['width' => '100%', 'maxWidth' => $width, 'alignment' => $align]]];
+            $difference = bioco_import_timeline_layout_difference($column, 'header column', ['sizing' => $sizing]);
+            if ($difference === null) return null;
+        }
+    }
+    return $difference;
 }
 
 /** References to every container whose layout belongs to the timeline geometry. */
@@ -245,9 +259,8 @@ function bioco_import_timeline_layout_parts(array &$section): array {
     foreach ($section['innerBlocks'] as &$row) {
         if (bioco_import_editorial_has_class($row, 'bioco-timeline-header')) {
             $parts[] = ['header', &$row];
-            // The header column keeps its own design; only its structure is checked.
             $columns = $row['innerBlocks'];
-            $difference = count($columns) === 1 ? bioco_import_timeline_structure_difference($columns[0], 'header column') : 'header columns';
+            $difference = count($columns) === 1 ? bioco_import_timeline_header_column_difference($columns[0]) : 'header columns';
             if ($difference !== null) throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $difference);
             continue;
         }
@@ -305,11 +318,19 @@ function bioco_import_timeline_layout_section(array $section): array {
     throw new RuntimeException('Timeline layout was edited, adjust it in Divi: ' . $reason);
 }
 
-/** A timeline stays recognizable by its rows when its own class was replaced. */
+/**
+ * Any trace of an imported timeline on this block itself: a class of any part, old or
+ * current, the import's editor label or its column grid. Renaming one must not hide it.
+ */
+function bioco_import_timeline_layout_trace(array $block): bool {
+    if (preg_match('/(?:^|\s)bioco-(?:divi-)?timeline(?:[-\s]|$)/', bioco_import_editorial_class($block))) return true;
+    $module = $block['attrs']['module'] ?? [];
+    if (in_array($module['meta']['adminLabel']['desktop']['value'] ?? '', ['Zeitleiste', 'Zeitleiste Kopf'], true)) return true;
+    return ($module['decoration']['layout']['desktop']['value']['gridTemplateColumns'] ?? '') === '120px minmax(0, 1fr)';
+}
+
 function bioco_import_timeline_layout_found(array $block): bool {
-    if (($block['blockName'] ?? '') === 'divi/section' && bioco_import_editorial_has_class($block, 'bioco-timeline-section')) return true;
-    if (($block['blockName'] ?? '') === 'divi/row' && (bioco_import_editorial_has_class($block, 'bioco-timeline-header')
-        || bioco_import_editorial_has_class($block, 'bioco-timeline-item-row'))) return true;
+    if (bioco_import_timeline_layout_trace($block)) return true;
     foreach ($block['innerBlocks'] ?? [] as $child) {
         if (bioco_import_timeline_layout_found($child)) return true;
     }
@@ -318,11 +339,13 @@ function bioco_import_timeline_layout_found(array $block): bool {
 
 function bioco_import_timeline_layout_tree(array $blocks, int &$found, int &$count): array {
     foreach ($blocks as &$block) {
-        if (in_array($block['blockName'] ?? '', ['divi/section', 'divi/row'], true) && bioco_import_timeline_layout_found($block)) {
+        if (($block['blockName'] ?? '') === 'divi/section' && bioco_import_timeline_layout_found($block)) {
             $found++;
             $converted = bioco_import_timeline_layout_section($block);
             if ($converted !== $block) $count++;
             $block = $converted;
+        } elseif (bioco_import_timeline_layout_trace($block)) {
+            throw new RuntimeException('Timeline parts outside a timeline section, adjust them in Divi.');
         } elseif (!empty($block['innerBlocks'])) {
             $block['innerBlocks'] = bioco_import_timeline_layout_tree($block['innerBlocks'], $found, $count);
         }
