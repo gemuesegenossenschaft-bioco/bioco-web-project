@@ -6,19 +6,22 @@ Code geht über [staging.bioco.ch](https://staging.bioco.ch) nach [bioco.ch](htt
 
 Ein Push auf `wordpress`, also auch ein Merge, startet den [Workflow für Staging](../../.github/workflows/deploy-wordpress-staging.yml), wenn er eine Datei unter `wordpress/`, `tests/` oder `cms/content-seed/`, den Workflow selbst oder `.github/workflows/requirements-ci.txt` ändert.
 
-- Befehl: [`scripts/release-wordpress-staging.sh`](../scripts/release-wordpress-staging.sh). Ohne `--apply` ist es ein Probelauf.
+- Von Hand in GitHub: Der Workflow lässt sich auf dem Branch `wordpress` starten. Er verlangt den akzeptierten Staging-Stand als vollständige Commit-ID und die Nummer des Paket-Laufs.
+- Lokal: [`scripts/release-wordpress-staging.sh`](../scripts/release-wordpress-staging.sh) mit `--commit` und `--expected-baseline`. Ohne `--package-run-id` baut der Befehl das Paket selbst. Ohne `--apply` ist es ein Probelauf.
 - Anleitung: [README](../README.md#deploy-to-staging), [Runbook](../RUNBOOK-SOFTACULOUS.md), [ADR 0009](../adr/0009-staging-package-lease.md).
-- Der Release braucht den bisher akzeptierten Staging-Stand (`STAGING_ACCEPTED_BASELINE`). Diesen Wert führt heute niemand automatisch nach ([#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320)).
+- Der automatische Release liest den akzeptierten Staging-Stand aus der GitHub-Variable `STAGING_ACCEPTED_BASELINE`. Sie wird nach jedem Release von Hand nachgeführt ([#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320)).
 
 ## Produktion
 
-Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`](../scripts/release-wordpress-production.py) ([ADR 0006](../adr/0006-production-code-promotion.md)). Ohne `--apply` ist es ein Probelauf. Er verlangt unter anderem einen erfolgreichen Staging-Release desselben Commits und eine private Review-Datei zum gemergten Pull Request.
+Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`](../scripts/release-wordpress-production.py) ([ADR 0006](../adr/0006-production-code-promotion.md)). Er verlangt `--commit`, `--expected-baseline` und mit `--review-evidence` eine private Review-Datei zum gemergten Pull Request, dazu einen erfolgreichen Staging-Release desselben Commits. Enthält der bisherige Stand geschützte Dokumente, braucht es zusätzlich `--containment-evidence` ([ADR 0008](../adr/0008-contained-document-baseline.md)). Ohne `--apply` ist es ein Probelauf.
 
-Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflows/deploy-wordpress-production.yml). Er ist noch nie gelaufen, und seine GitHub-Umgebung hat noch keine Secrets. Über GitHub lässt sich Produktion deshalb heute nicht aktualisieren ([#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344)).
+Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflows/deploy-wordpress-production.yml). Er wird von Hand auf dem Branch `wordpress` gestartet und kann `--containment-evidence` nicht übergeben. Er ist noch nie gelaufen, und seine GitHub-Umgebung hat noch keine Secrets. Über GitHub lässt sich Produktion deshalb heute nicht aktualisieren ([#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344)).
 
 ## Während eines Releases nicht speichern
 
-Beide Befehle vergleichen vor und nach dem Release einen Fingerabdruck der redaktionellen Daten. Speichert jemand in dieser Zeit Inhalte auf der betroffenen Seite, bricht der Release ab. Der neue Code kann dann schon installiert sein, der Release-Marker wird aber nicht gesetzt. Vor dem nächsten Versuch muss jemand den Stand prüfen.
+Beide Befehle vergleichen vor und nach der Installation einen Fingerabdruck ausgewählter redaktioneller Daten. Erkennen sie eine Änderung, gilt der Release als gescheitert: Der bisherige Release-Marker bleibt stehen, der neue Code kann aber schon installiert sein. Vor dem nächsten Versuch muss jemand den Stand prüfen.
+
+Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderung kann also auch unbemerkt bleiben.
 
 ## Geplant, noch nicht vorhanden
 
@@ -26,7 +29,7 @@ Beide Befehle vergleichen vor und nach dem Release einen Fingerabdruck der redak
 - [#341](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/341): Mails auf Staging abfangen
 - [#343](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/343): Produktion installiert das auf Staging geprüfte Paket
 - [#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344): GitHub-Umgebung für Produktion einrichten
-- [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach jedem Staging-Release eine Freigabe anbieten
+- [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach einem Staging-Release mit geändertem ausgeliefertem Code eine Freigabe anbieten
 - [#346](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/346): Stand der Seite im Dashboard anzeigen
 - [#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320): Staging-Baseline automatisch nachführen
 - [#349](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/349): Abgebrochenes Produktions-Release automatisch zurücksetzen
