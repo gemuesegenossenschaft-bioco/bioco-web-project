@@ -4,8 +4,8 @@ Unveränderte Kopien zweier Dateien des entfernten Next.js-Systems. Sie werden
 nicht ausgeführt oder ausgeliefert. Die Tests lesen daraus nur die Vergleichswerte
 für bestehendes WordPress-Verhalten.
 
-Herkunft: Commit `7751d55817c9d02d76a0d0a32ddc6add9c77c832`, der letzte Stand
-mit dem alten System (#312).
+Herkunft: Commit `b61eec29e1564e8eb84fd032d204d679343c90bb`, der letzte
+gemeinsame Stand von `main` und `wordpress` mit dem alten System (#312).
 
 | Datei | Ursprünglicher Pfad | Git-Blob | Verwendet von |
 | --- | --- | --- | --- |
