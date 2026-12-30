@@ -116,3 +116,117 @@ function bioco_import_timeline_section(array $section, int &$count): array {
     $count++;
     return $native;
 }
+
+/** Former import default => current default, per timeline part; null means "not set". */
+function bioco_import_timeline_layout_changes(): array {
+    $rail = ['width' => '2px', 'style' => 'solid', 'color' => 'var(--wp--preset--color--bioco-border, #E1E4E8)'];
+    $width = [
+        'sizing.desktop.value.width' => ['100%', '80%'],
+        'sizing.desktop.value.maxWidth' => ['1040px', '1080px'],
+    ];
+    return [
+        'section' => [
+            'spacing.desktop.value.padding' => [['left' => '6vw', 'right' => '6vw'], ['top' => '54px', 'bottom' => '54px', 'left' => '0px', 'right' => '0px']],
+            'spacing.tablet.value.padding' => [['left' => '20px', 'right' => '20px'], null],
+            'spacing.phone.value.padding' => [['top' => '32px', 'bottom' => '32px', 'left' => '20px', 'right' => '20px'], ['top' => '32px', 'bottom' => '32px', 'left' => '6vw', 'right' => '6vw']],
+        ],
+        'header' => $width,
+        'item' => $width + [
+            'spacing.desktop.value.margin.bottom' => ['28px', '0px'],
+            'spacing.tablet.value.padding.left' => [null, '20px'],
+            'layout.desktop.value.alignItems' => ['start', 'stretch'],
+            'border.tablet.value.styles.left' => [null, $rail],
+        ],
+        'badge' => [
+            'layout.desktop.value.alignItems' => ['flex-end', 'flex-start'],
+            'spacing.desktop.value.padding.bottom' => [null, '28px'],
+            'spacing.tablet.value.padding.bottom' => [null, '0px'],
+        ],
+        'content' => [
+            'spacing.desktop.value.padding.bottom' => [null, '28px'],
+            'spacing.tablet.value.padding.left' => [null, '0px'],
+            'border.tablet.value.styles.left' => [null, ['width' => '0px'] + $rail],
+        ],
+    ];
+}
+
+/** Editors may have chosen one of the other import widths; those stay. */
+function bioco_import_timeline_layout_kept(string $path, $value): bool {
+    return $path === 'sizing.desktop.value.maxWidth' && in_array($value, ['820px', '1280px'], true);
+}
+
+function bioco_import_timeline_layout_swap(array $decoration, array $keys, string $path, $from, $to): array {
+    $key = array_shift($keys);
+    if ($keys) {
+        $child = $decoration[$key] ?? [];
+        if (!is_array($child)) throw new RuntimeException('Unsupported saved timeline control: ' . $path);
+        $child = bioco_import_timeline_layout_swap($child, $keys, $path, $from, $to);
+        if ($child) $decoration[$key] = $child;
+        else unset($decoration[$key]);
+        return $decoration;
+    }
+    $saved = $decoration[$key] ?? null;
+    if (bioco_import_timeline_layout_kept($path, $saved)) return $decoration;
+    // Loose comparison only ignores the key order of a control's values.
+    $same = is_array($saved) && is_array($from) ? $saved == $from : $saved === $from;
+    if (!$same) throw new RuntimeException('Timeline has an edited control, adjust it in Divi: ' . $path);
+    if ($to === null) unset($decoration[$key]);
+    else $decoration[$key] = $to;
+    return $decoration;
+}
+
+function bioco_import_timeline_layout_block(array $block, string $name, string $part): array {
+    if (($block['blockName'] ?? '') !== $name) throw new RuntimeException('Unrecognized timeline structure.');
+    $decoration = $block['attrs']['module']['decoration'] ?? [];
+    foreach (bioco_import_timeline_layout_changes()[$part] as $path => [$from, $to]) {
+        $decoration = bioco_import_timeline_layout_swap($decoration, explode('.', $path), $path, $from, $to);
+    }
+    $block['attrs']['module']['decoration'] = $decoration;
+    return $block;
+}
+
+/** Saved native timeline: move untouched import defaults to the current ones, refuse edited layouts. */
+function bioco_import_timeline_layout_section(array $section): array {
+    $current = bioco_import_timeline_layout_changes()['section']['spacing.desktop.value.padding'][1];
+    // Already converted. Everything saved since then belongs to the editors.
+    if (($section['attrs']['module']['decoration']['spacing']['desktop']['value']['padding'] ?? null) == $current) return $section;
+    $section = bioco_import_timeline_layout_block($section, 'divi/section', 'section');
+    foreach ($section['innerBlocks'] as &$row) {
+        if (bioco_import_editorial_has_class($row, 'bioco-timeline-header')) {
+            $row = bioco_import_timeline_layout_block($row, 'divi/row', 'header');
+            continue;
+        }
+        if (!bioco_import_editorial_has_class($row, 'bioco-timeline-item-row') || count($row['innerBlocks']) !== 2) {
+            throw new RuntimeException('Unrecognized timeline row.');
+        }
+        $row = bioco_import_timeline_layout_block($row, 'divi/row', 'item');
+        foreach (['badge' => 'bioco-timeline-badge-col', 'content' => 'bioco-timeline-item-content'] as $part => $class) {
+            $index = $part === 'badge' ? 0 : 1;
+            if (!bioco_import_editorial_has_class($row['innerBlocks'][$index], $class)) throw new RuntimeException('Unrecognized timeline column.');
+            $row['innerBlocks'][$index] = bioco_import_timeline_layout_block($row['innerBlocks'][$index], 'divi/column', $part);
+        }
+    }
+    unset($row);
+    return $section;
+}
+
+function bioco_import_timeline_layout_tree(array $blocks, int &$found, int &$count): array {
+    foreach ($blocks as &$block) {
+        if (($block['blockName'] ?? '') === 'divi/section' && bioco_import_editorial_has_class($block, 'bioco-timeline-section')) {
+            $found++;
+            $converted = bioco_import_timeline_layout_section($block);
+            if ($converted !== $block) $count++;
+            $block = $converted;
+        } elseif (!empty($block['innerBlocks'])) {
+            $block['innerBlocks'] = bioco_import_timeline_layout_tree($block['innerBlocks'], $found, $count);
+        }
+    }
+    return $blocks;
+}
+
+/** @return array{0: string, 1: int, 2: int} content, converted timelines, timelines found */
+function bioco_import_timeline_layout_content(string $content): array {
+    $found = $count = 0;
+    $blocks = bioco_import_timeline_layout_tree(parse_blocks($content), $found, $count);
+    return [$count ? serialize_blocks($blocks) : $content, $count, $found];
+}

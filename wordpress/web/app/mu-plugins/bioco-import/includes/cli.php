@@ -222,6 +222,36 @@ class Bioco_Import_CLI_Command {
     }
 
     /**
+     * Move a saved timeline from the former import layout to the current one.
+     *
+     * Texts, order, anchors and presets stay. A timeline whose layout was edited
+     * in Divi is refused as a whole and named with the affected control.
+     *
+     * ## OPTIONS
+     *
+     * --post=<id>
+     * : The page, including an unpublished QA copy.
+     *
+     * [--apply]
+     * : Save with concurrent-edit protection and a revision. Default is dry-run.
+     *
+     * @subcommand timeline-layout
+     * @when after_wp_load
+     */
+    public function timeline_layout($args, $assoc_args) {
+        $id = (string) ($assoc_args['post'] ?? '');
+        if (!ctype_digit($id) || (int) $id < 1) WP_CLI::error('--post must be a positive numeric page ID.');
+        $post = get_post((int) $id);
+        if (!$post || $post->post_type !== 'page') WP_CLI::error('--post must identify a page.');
+        try {
+            [$content, $count, $found] = bioco_import_timeline_layout_content($post->post_content);
+            if (!$found) throw new RuntimeException('No native timeline found.');
+            if ($count && !empty($assoc_args['apply'])) bioco_import_native_save($post, $content);
+        } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }
+        WP_CLI::success((empty($assoc_args['apply']) ? 'would-convert ' : 'converted ') . $post->ID . ': ' . $count . ' of ' . $found . ' timeline(s).');
+    }
+
+    /**
      * Assign the verified native event body without changing event records.
      *
      * ## OPTIONS
