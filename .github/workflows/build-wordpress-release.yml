@@ -28,7 +28,7 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: .github/workflows/requirements-ci.txt
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
