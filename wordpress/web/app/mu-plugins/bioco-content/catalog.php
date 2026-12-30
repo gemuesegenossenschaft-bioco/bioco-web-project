@@ -51,6 +51,12 @@ function bioco_catalog_rows(string $kind): ?array {
     return $rows;
 }
 
+/** Public record names as plain text, in editor order. WordPress may store `&` in titles as an entity. */
+function bioco_catalog_names(string $kind): array {
+    $names = array_map(static fn(array $row): string => html_entity_decode($row['name'], ENT_QUOTES | ENT_HTML5, 'UTF-8'), bioco_catalog_rows($kind) ?? []);
+    return array_values(array_unique(array_filter($names, static fn(string $name): bool => trim($name) !== '')));
+}
+
 /** Explicit, resumable initial import. Never overwrite editor changes or resurrect deletions. */
 function bioco_catalog_seed(string $kind, bool $apply = false): array {
     $type = bioco_catalog_type($kind);

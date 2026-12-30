@@ -1,9 +1,9 @@
 <?php
 /**
  * Plugin Name: bioco Forms
- * Description: REST handlers for the five public forms (contact, subscribe,
- * visit-day, waiting-list, event-signup) plus the multi-step membership
- * signup (W10, issue #97). Every handler verifies Cloudflare Turnstile
+ * Description: REST handlers for the public forms (contact, subscribe,
+ * visit-day, waiting-list, event-signup, trial-request) plus the multi-step
+ * membership signup (W10, issue #97). Every handler verifies Cloudflare Turnstile
  * server-side, sanitizes input, and sends mail via wp_mail() — SMTP
  * transport itself is carried by the WP Mail SMTP plugin from .env, this
  * file never talks SMTP directly.
@@ -18,6 +18,7 @@ require_once __DIR__ . '/newsletter.php';
 require_once __DIR__ . '/newsletter-admin.php';
 require_once __DIR__ . '/membership-fields.php';
 require_once __DIR__ . '/membership.php';
+require_once __DIR__ . '/trial-request.php';
 require_once __DIR__ . '/public-forms.php';
 
 add_action('rest_api_init', function () {
@@ -49,6 +50,12 @@ add_action('rest_api_init', function () {
     register_rest_route('bioco/v1', '/event-signup', [
         'methods' => 'POST',
         'callback' => 'bioco_forms_handle_event_signup',
+        'permission_callback' => '__return_true',
+    ]);
+
+    register_rest_route('bioco/v1', '/trial-request', [
+        'methods' => 'POST',
+        'callback' => 'bioco_forms_handle_trial_request',
         'permission_callback' => '__return_true',
     ]);
 

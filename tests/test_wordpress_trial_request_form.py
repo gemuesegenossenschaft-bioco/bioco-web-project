@@ -1,0 +1,249 @@
+"""#234 trial request: saved Divi starter layout, real controls and browser submission.
+
+Keep/Replace/Remove map: tests/README.md. The layout goes through the WordPress
+serializer and parser, then the actual PHP parts and scripts render it. Network,
+CAPTCHA and records are local. Editing in licensed Divi remains a hosted check.
+"""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_wordpress_divi_block_serialization import WP_SERIALIZER_STUB
+
+ROOT = Path(__file__).resolve().parents[1]
+CORE = ROOT / 'wordpress/web/app/mu-plugins/bioco-core'
+ORIGIN = 'https://trial-form.test'
+
+PHP = r'''
+error_reporting(E_ALL);
+set_error_handler(function($severity,$message) {throw new ErrorException($message,0,$severity);});
+define('ABSPATH', __DIR__);
+$scenario = json_decode(stream_get_contents(STDIN), true);
+$posts=[]; $deleted=[]; $terms=[];
+function add_action(...$args) {}
+function wp_unique_id($prefix) {static $n=0; return $prefix.++$n;}
+function wp_json_encode($v,$flags=0) {return json_encode($v,$flags);}
+function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
+function esc_html($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
+function wp_kses_post($v) {return $v;}
+function wp_slash($v) {return $v;}
+function wp_date($format) {return '2026-12-30';}
+function rest_url($path) {return 'https://trial-form.test/wp-json/'.$path;}
+function home_url($path) {return 'https://trial-form.test'.$path;}
+function wp_enqueue_script(...$args) {} function wp_enqueue_style(...$args) {}
+function bioco_forms_turnstile_config() {return ['configured'=>true,'site_key'=>'fixture-key'];}
+function bioco_catalog_names($kind) {if($kind!=='depots')throw new Exception('wrong catalog'); return $GLOBALS['scenario']['depots'];}
+function current_user_can($cap) {return $GLOBALS['scenario']['admin'] ?? true;}
+function post_type_exists($type) {return true;} function taxonomy_exists($type) {return true;}
+function get_post_stati() {return ['publish','draft','trash'];}
+function get_posts($args) {return array_values(array_filter($GLOBALS['posts'],fn($p)=>$p->post_type===$args['post_type']&&$p->post_name===$args['name']));}
+function wp_insert_post($data,$error=false) {$id=count($GLOBALS['posts'])+1;$GLOBALS['posts'][$id]=(object)(['ID'=>$id]+$data);return $id;}
+class WP_Error {function get_error_message() {return 'term failure';}}
+function is_wp_error($v) {return $v instanceof WP_Error;}
+function wp_set_object_terms($id,$names,$taxonomy) {if($GLOBALS['scenario']['term_failure'] ?? false)return new WP_Error; $GLOBALS['terms'][$id]=[$taxonomy,$names];return [1];}
+function wp_delete_post($id,$force) {$GLOBALS['deleted'][]=$id;unset($GLOBALS['posts'][$id]);}
+require 'tests/fixtures/wp-block-parser/class-wp-block-parser.php';
+function parse_blocks($v) {return (new WP_Block_Parser())->parse($v);}
+WP_SERIALIZER
+$plugins='wordpress/web/app/mu-plugins/';
+require $plugins.'bioco-core/includes/native-form-composition.php';
+require $plugins.'bioco-core/includes/native-form-templates.php';
+require $plugins.'bioco-core/includes/record-library.php';
+require $plugins.'bioco-import/includes/form-adoption.php';
+require $plugins.'bioco-import/includes/trial-request-layout.php';
+function render(array $blocks,string $mode): string {
+    $html='';
+    foreach ($blocks as $block) {
+        $attrs=$block['attrs']; $name=$block['blockName'];
+        $class=$attrs['module']['advanced']['htmlAttributes']['desktop']['value']['class'] ?? '';
+        $value=fn($key)=>$attrs[$key]['innerContent']['desktop']['value'] ?? '';
+        if ($name==='divi/heading') $html.='<h2>'.$value('title').'</h2>';
+        elseif ($name==='divi/text') $html.='<div>'.$value('content').'</div>';
+        elseif (str_starts_with($name,'bioco-divi/')) $html.=bioco_form_render_part(substr($name,11),bioco_form_part_values($attrs),$mode);
+        else $html.='<div class="'.$name[5].' '.$class.'">'.render($block['innerBlocks'],$mode).'</div>';
+    }
+    return $html;
+}
+$steps=[];
+foreach ($scenario['import'] ?? [] as $apply) {
+    try {$steps[]=bioco_import_trial_request_layout($apply);} catch (RuntimeException $error) {$steps[]=['error'=>$error->getMessage()];}
+}
+$blocks=parse_blocks(bioco_trial_request_layout_definition()['content']);
+echo json_encode(['blocks'=>$blocks,'public'=>render($blocks,'public'),'inert'=>render($blocks,'inert'),
+    'renamed'=>bioco_form_render_part('form-field',['field'=>'trial-request.depot','label'=>'Depot','placeholder'=>'Bitte wählen','default_value'=>'Umbenannt','exact_options'=>'on','options'=>[['value'=>'Veraltet','label'=>'Veraltet']]],'public'),
+    'preselected'=>bioco_form_render_part('form-field',['field'=>'trial-request.depot','label'=>'Depot','default_value'=>'Baden'],'public'),
+    'steps'=>$steps,'posts'=>array_values($posts),'terms'=>$terms,'deleted'=>$deleted]);
+'''
+
+
+def run(**scenario):
+    result = subprocess.run(['php', '-r', PHP.replace('WP_SERIALIZER', WP_SERIALIZER_STUB)], cwd=ROOT, text=True,
+                            capture_output=True, input=json.dumps({'depots': ['Baden', 'Müller & Co', 'Brugg "Süd"'], **scenario}))
+    assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope='module')
+def rendered():
+    return run()
+
+
+def walk(nodes):
+    for node in nodes:
+        yield node
+        yield from walk(node['innerBlocks'])
+
+
+def saved(node, key):
+    return node['attrs'].get(key, {}).get('innerContent', {}).get('desktop', {}).get('value')
+
+
+def test_starter_is_editable_divi_content_with_every_field(rendered):
+    nodes = list(walk(rendered['blocks']))
+    assert {n['blockName'] for n in nodes} == {'divi/section', 'divi/row', 'divi/column', 'divi/heading', 'divi/text',
+        'bioco-divi/form-controller', 'bioco-divi/form-field', 'bioco-divi/form-action'}
+    fields = {saved(n, 'field'): saved(n, 'label') for n in nodes if n['blockName'] == 'bioco-divi/form-field'}
+    assert list(fields) == ['trial-request.' + name for name in
+                            ('name', 'email', 'phone', 'depot', 'start_date', 'notes', 'privacy_accept')]
+    assert all(fields.values())
+    # Depot names come from the records on every request, never from the saved page.
+    assert 'Baden' not in json.dumps(rendered['blocks'])
+
+
+def test_copy_promises_nothing(rendered):
+    text = re.sub(r'<[^>]+>', ' ', rendered['inert'])
+    assert 'unverbindliche Anfrage' in text and 'keine Zusage' in text
+    assert not re.search(r'CHF|Franken|\bMonate?\b|verlänger|kündig|\bSie\b|\bIhre?\b|ß', text.replace('Sie ist bei uns', ''))
+    assert not re.search(r'\d', text)
+
+
+def test_editor_preview_has_no_endpoint_or_captcha(rendered):
+    assert 'wp-json' not in rendered['inert'] and 'fixture-key' not in rendered['inert']
+
+
+def test_depot_choice_uses_current_names_and_ignores_saved_options(rendered):
+    options = re.findall(r'<option value="([^"]*)"( selected)?>([^<]*)</option>', rendered['renamed'])
+    assert options == [('', '', 'Bitte wählen'), ('Baden', '', 'Baden'), ('Müller &amp; Co', '', 'Müller &amp; Co'),
+                       ('Brugg &quot;Süd&quot;', '', 'Brugg &quot;Süd&quot;')]
+    assert '<option value="Baden" selected>' in rendered['preselected']
+
+
+def test_without_depots_the_public_form_stays_closed_but_editable():
+    result = run(depots=[])
+    assert 'trial-request.depot' not in re.sub(r'data-bioco-instance-config="[^"]*"', '', result['public'])
+    assert 'data-bioco-field="trial-request.depot"' in result['inert']
+
+
+def test_library_command_previews_creates_once_and_preserves_edits():
+    result = run(**{'import': [False, True, True]})
+    assert [step['action'] for step in result['steps']] == ['would-create', 'created', 'preserve-existing']
+    post, = result['posts']
+    assert post['post_type'] == 'et_pb_layout' and post['post_name'] == 'bioco-record-trial-request'
+    assert post['post_title'] == 'BIOCO Probeabo-Anfrage'
+    assert list(result['terms'].values()) == [['layout_type', ['layout']]]
+
+
+def test_library_command_needs_an_administrator_and_leaves_no_partial_layout():
+    assert 'error' in run(**{'import': [True]}, admin=False)['steps'][0]
+    failed = run(**{'import': [True]}, term_failure=True)
+    assert 'error' in failed['steps'][0] and failed['posts'] == [] and failed['deleted'] == [1]
+
+
+@pytest.fixture(scope='module')
+def browser():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        instance = p.chromium.launch()
+        yield instance
+        instance.close()
+
+
+def open_page(browser, html, width=1280):
+    context = browser.new_context(viewport={'width': width, 'height': 900})
+    context.add_init_script('''window.traffic=[];window.answers=[];window.turnstile={
+        render:(el,options)=>{window.captcha=options;options.callback('fixture-token');return 1;},
+        reset:()=>window.captcha.callback('retry-token')};''')
+    page = context.new_page()
+    scripts = {'/runtime.js': CORE / 'assets/bioco-forms-lifecycle.js', '/native.js': CORE / 'form-composition/view.js'}
+    document = ('<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>'
+                + (CORE / 'form-composition/style.css').read_text() + '</style></head><body>' + html
+                + '<script src="/runtime.js"></script><script src="/native.js"></script></body></html>')
+
+    def route(request):
+        path = request.request.url.removeprefix(ORIGIN)
+        if path == '/':
+            request.fulfill(status=200, content_type='text/html', body=document)
+        elif path in scripts:
+            request.fulfill(status=200, content_type='text/javascript', body=scripts[path].read_text())
+        elif path == '/wp-json/bioco/v1/trial-request':
+            page.evaluate('(payload)=>window.traffic.push(payload)', request.request.post_data_json)
+            answer = page.evaluate('window.answers.shift()||{status:200,body:{success:true,receipt:"probeabo-x"}}')
+            request.fulfill(status=answer['status'], content_type='application/json', body=json.dumps(answer['body']))
+        else:
+            request.abort()
+    context.route('**/*', route)
+    page.goto(ORIGIN + '/')
+    return page, context
+
+
+def fill(page):
+    page.get_by_label('Name *').fill('Test Person')
+    page.get_by_label('E-Mail *').fill('test@example.test')
+    page.get_by_label('Telefon *').fill('056 123 45 67')
+    page.get_by_label('Gewünschtes Depot *').select_option('Müller & Co')
+    page.get_by_label('Gewünschter Start *').fill('2027-03-01')
+    page.get_by_label('Bemerkungen').fill('Gerne ab März')
+    page.get_by_label('Datenschutz').check()
+
+
+@pytest.mark.parametrize('width', [390, 1280])
+def test_visitor_sends_a_request_retries_safely_and_sees_no_promise(browser, rendered, width):
+    page, context = open_page(browser, rendered['public'], width)
+    try:
+        button = page.get_by_role('button', name='Unverbindlich anfragen')
+        button.click()
+        assert page.evaluate('window.traffic.length') == 0
+        fill(page)
+        page.evaluate('window.answers.push({status:400,body:{success:false,error:"Bitte prüfen",fieldErrors:{depot:"Depot fehlt"}}})')
+        button.click()
+        page.wait_for_function('window.traffic.length===1 && !document.querySelector("[type=submit]").disabled')
+        assert page.get_by_text('Bitte prüfen').is_visible() and page.get_by_text('Depot fehlt').is_visible()
+        assert page.get_by_label('Gewünschtes Depot *').input_value() == 'Müller & Co'
+        button.click()
+        page.wait_for_function('document.querySelector(".bioco-form-scope").dataset.biocoFormState==="success"')
+        first, second = page.evaluate('window.traffic')
+        assert re.fullmatch('[a-f0-9]{32}', first['submissionId'])
+        assert {k: v for k, v in first.items() if k != 'captchaToken'} == {k: v for k, v in second.items() if k != 'captchaToken'}
+        assert first == {'submissionId': first['submissionId'], 'name': 'Test Person', 'email': 'test@example.test',
+                         'phone': '056 123 45 67', 'depot': 'Müller & Co', 'start_date': '2027-03-01',
+                         'notes': 'Gerne ab März', 'privacy_accept': True, 'captchaToken': 'fixture-token'}
+        assert page.get_by_text('keine Zusage').is_visible() and button.is_hidden()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    finally:
+        context.close()
+
+
+def test_two_copies_use_separate_identities_and_past_dates_are_refused(browser, rendered):
+    page, context = open_page(browser, rendered['public'] + run()['public'].replace('bioco-native-', 'second-native-'))
+    try:
+        ids = page.locator('[name="submissionId"]').evaluate_all('(all)=>all.map(e=>e.value)')
+        assert len(ids) == len(set(ids)) == 2 and all(ids)
+        date = page.get_by_label('Gewünschter Start *').first
+        date.fill('2026-12-29')
+        assert date.evaluate('(e)=>e.validity.rangeUnderflow')
+        date.fill('2026-12-30')
+        assert date.evaluate('(e)=>e.validity.valid')
+    finally:
+        context.close()
+
+
+def test_form_without_depot_records_cannot_be_submitted(browser):
+    page, context = open_page(browser, run(depots=[])['public'])
+    try:
+        assert page.locator('[type="submit"]').is_disabled()
+        assert page.get_by_label('Name *').is_disabled()
+    finally:
+        context.close()

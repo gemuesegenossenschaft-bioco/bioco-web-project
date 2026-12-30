@@ -3,8 +3,8 @@
 Code deployment adds these parts. It does not replace saved pages. The fixed modules remain available until guarded adoption and hosted checks pass.
 
 1. Give an ordinary Divi section the CSS class `bioco-form-scope`.
-2. Insert one Formular-Verbindung module. Choose `contact`, `subscribe`, `visit-day`, `waiting-list`, `event-signup` or `membership` and save its instance messages.
-3. Add Formularfeld modules for the required identities shown in the controller's backend contract. Labels, help, placeholders and selection rows belong to each field. A backend identity fixes input type and required rules. Selection values must come from confirmed current content; there are no invented waiting-list defaults.
+2. Insert one Formular-Verbindung module. Choose `contact`, `subscribe`, `visit-day`, `waiting-list`, `event-signup`, `trial-request` or `membership` and save its instance messages.
+3. Add Formularfeld modules for the required identities shown in the controller's backend contract. Labels, help, placeholders and selection rows belong to each field. A backend identity fixes input type and required rules. Selection values must come from confirmed current content; there are no invented waiting-list defaults. The depot field of `trial-request` lists the current WordPress depot records and ignores saved selection rows; see `bioco-forms/TRIAL-REQUEST.md`.
 4. Arrange fields in native rows and columns. Use their Design controls for input, label and help. Ordinary native headings, text, images and buttons can be added anywhere.
 5. Add one submission Formular-Button. Its normal and pending labels and decoration are saved in Divi.
 6. Mark field and action rows `bioco-form-fields`. Native rows marked `bioco-form-state-success`, `bioco-form-state-error` or `bioco-form-state-pending` own the outcome layout. A saved error row takes precedence over the controller's plain message. An optional `error-details` action shows backend error detail inside that layout. Field errors still identify and describe the affected input.

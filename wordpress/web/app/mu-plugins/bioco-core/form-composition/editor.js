@@ -11,6 +11,11 @@
     var stored = attrs && attrs.options && attrs.options.innerContent && attrs.options.innerContent.desktop;
     return stored && Array.isArray(stored.value) ? stored.value : [];
   }
+  /** Catalog fields preview the current WordPress records, like the public form. */
+  function choicesFor(attrs, spec) {
+    if (!spec || !spec.catalog) return options(attrs);
+    return [{value: '', label: value(attrs, 'placeholder')}].concat((data().catalogs || {})[spec.catalog] || []);
+  }
   function data() {return window.BiocoFormCompositionData || {};}
   function safeLabel(html) {
     var doc = new DOMParser().parseFromString(html, 'text/html');
@@ -69,7 +74,7 @@
         if (radio) type = 'radio';
         child = React.createElement('div', {className: 'bioco-form-field'},
           React.createElement('label', richLabel ? {className: 'bioco-form-label', dangerouslySetInnerHTML: {__html: safeLabel(richLabel)}} : {className: 'bioco-form-label'}, richLabel ? undefined : label),
-          radio ? React.createElement('fieldset', null, options(props.attrs).map(function (option, index) {return React.createElement('label', {key:index}, React.createElement('input', {type:'radio', disabled:true, checked: option.value === value(props.attrs,'default_value'), readOnly:true}), option.label);})) : React.createElement(['textarea','select'].indexOf(type) >= 0 ? type : 'input', {type: ['textarea','select'].indexOf(type) >= 0 ? undefined : type, className: 'bioco-form-control', disabled: true, defaultValue: type === 'select' ? value(props.attrs,'default_value') : undefined, defaultChecked: type === 'checkbox' ? value(props.attrs,'checked') === 'on' : undefined, placeholder: value(props.attrs, 'placeholder')}, type === 'select' ? options(props.attrs).map(function (option, index) {return React.createElement('option', {key: index, value: option.value}, option.label);}) : null),
+          radio ? React.createElement('fieldset', null, options(props.attrs).map(function (option, index) {return React.createElement('label', {key:index}, React.createElement('input', {type:'radio', disabled:true, checked: option.value === value(props.attrs,'default_value'), readOnly:true}), option.label);})) : React.createElement(['textarea','select'].indexOf(type) >= 0 ? type : 'input', {type: ['textarea','select'].indexOf(type) >= 0 ? undefined : type, className: 'bioco-form-control', disabled: true, defaultValue: type === 'select' ? value(props.attrs,'default_value') : undefined, defaultChecked: type === 'checkbox' ? value(props.attrs,'checked') === 'on' : undefined, placeholder: value(props.attrs, 'placeholder')}, type === 'select' ? choicesFor(props.attrs, spec).map(function (option, index) {return React.createElement('option', {key: index, value: option.value}, option.label);}) : null),
           React.createElement('p', {className: 'bioco-form-help'}, value(props.attrs, 'help')));
       }
       return React.createElement(window.divi.module.ModuleContainer, {

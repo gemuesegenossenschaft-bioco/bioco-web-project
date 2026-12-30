@@ -64,6 +64,12 @@
       own(scope, '[data-native-form-control]').forEach(function (input) {input.disabled = true;});
     }
   }
+  /** One identity per visit: a retry repeats it, the backend then keeps a single record. */
+  function identify(form) {
+    var identity = form.querySelector('[name="submissionId"]');
+    if (!identity || identity.value) return;
+    identity.value = Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
+  }
   function connect(scope) {
     var forms = own(scope, 'form[data-native-controller]');
     if (forms.length !== 1 || !window.BiocoForms) return;
@@ -116,7 +122,7 @@
       submitButtonFor: function () {return buttons[0];},
       onState: stateFor,
       messageText: function (target, text, error) {return error && own(scope, '.bioco-form-state-error').length ? '' : text;},
-      onPrepare: type === 'membership' ? window.BiocoMembership.prepare : undefined,
+      onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {
         fieldErrors(target, json && json.fieldErrors);
         if (target.biocoShowFieldErrors) target.biocoShowFieldErrors(json && json.fieldErrors);

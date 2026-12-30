@@ -1,0 +1,223 @@
+"""#234 non-binding trial subscription requests: REST, storage, mail, administration.
+
+Keep/Replace/Remove map: tests/README.md. The real handler, depot catalog and
+storage code run; WordPress storage, mail and CAPTCHA are local fakes.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+
+PHP = r'''
+error_reporting(E_ALL);
+set_error_handler(function($severity,$message) {throw new ErrorException($message,0,$severity);});
+define('ABSPATH', __DIR__);
+$scenario = json_decode($argv[1], true);
+$options = ['bioco_form_messages'=>['shared'=>['captcha'=>'captcha','generic'=>'generic','missing_fields'=>'missing','required_field'=>'required','email'=>'email','privacy'=>'privacy']]];
+$mails=[]; $network=[]; $record_at_mail=null; $routes=[]; $hooks=[]; $menus=[];
+function add_action($name,$callback,...$args) {$GLOBALS['hooks'][$name][]=$callback;}
+function register_rest_route($namespace,$route,$args) {$GLOBALS['routes'][$namespace.$route]=$args;}
+function __($text,...$args) {return $text;}
+function get_option($key,$default=false) {return $GLOBALS['options'][$key] ?? $default;}
+function add_option($key,$value,$deprecated='',$autoload=true) {
+    if ($GLOBALS['scenario']['storage_failure'] ?? false) return false;
+    if (array_key_exists($key,$GLOBALS['options'])) return false;
+    if ($autoload !== false) throw new Exception('Personal data must not autoload');
+    $GLOBALS['options'][$key]=$value; return true;
+}
+function update_option($key,$value,$autoload=null) {$GLOBALS['options'][$key]=$value; return true;}
+function get_posts($args) {
+    return array_values(array_map(fn($d,$i)=>(object)['ID'=>$i,'post_title'=>$d['name']],
+        array_filter($GLOBALS['scenario']['depots'],fn($d)=>in_array($d['status'] ?? 'publish',(array)$args['post_status'],true)),
+        array_keys(array_filter($GLOBALS['scenario']['depots'],fn($d)=>in_array($d['status'] ?? 'publish',(array)$args['post_status'],true)))));
+}
+function metadata_exists($type,$id,$key) {return $key==='depot_public' && isset($GLOBALS['scenario']['depots'][$id]['public']);}
+function get_post_meta($id,$key,$single) {return $key==='depot_public' ? $GLOBALS['scenario']['depots'][$id]['public'] : '';}
+function home_url($path='') {return 'https://bioco.ch'.$path;}
+function wp_get_environment_type() {return 'production';}
+function wp_date($format) {return '2026-12-30';}
+function wp_json_encode(...$args) {return json_encode(...$args);}
+function sanitize_text_field($value) {return trim(preg_replace('/\s+/',' ',strip_tags($value)));}
+function sanitize_textarea_field($value) {return trim(strip_tags($value));}
+function sanitize_email($value) {return $value;}
+function is_email($value) {return filter_var($value,FILTER_VALIDATE_EMAIL);}
+function wp_unslash($value) {return $value;}
+function wp_remote_post($url,$args) {$GLOBALS['network'][]=[$url,$args['body']['response']]; return ['code'=>200,'body'=>json_encode(['success'=>$args['body']['response']==='valid-token'])];}
+function wp_remote_retrieve_response_code($r) {return $r['code'];}
+function wp_remote_retrieve_body($r) {return $r['body'];}
+function is_wp_error($v) {return false;}
+function records() {return array_filter($GLOBALS['options'],fn($key)=>str_starts_with($key,'bioco_trial_request_'),ARRAY_FILTER_USE_KEY);}
+function wp_mail($to,$subject,$body,$headers) {
+    $GLOBALS['mails'][]=compact('to','subject','body','headers');
+    $GLOBALS['record_at_mail']=array_values(records())[0] ?? null;
+    if ($GLOBALS['scenario']['mail']==='throw') throw new Exception('transport down');
+    return $GLOBALS['scenario']['mail']==='sent';
+}
+class WP_REST_Request {function __construct(public $data){} function get_json_params(){return $this->data;}}
+class WP_REST_Response {function __construct(public $data,public $status){}}
+function add_management_page(...$args) {$GLOBALS['menus'][]=$args;}
+function current_user_can($cap) {if($cap!=='manage_options')throw new Exception('wrong capability');return $GLOBALS['scenario']['admin'] ?? true;}
+function wp_die(...$args) {echo 'DENIED';}
+function esc_html($s) {return htmlspecialchars($s,ENT_QUOTES);}
+function esc_url($s) {return htmlspecialchars($s,ENT_QUOTES);}
+function admin_url($s) {return '/wp-admin/'.$s;}
+function maybe_unserialize($s) {return unserialize($s);}
+class DB {
+    public $options='prefix_options'; public $queries=0;
+    function prepare($sql,...$args) {return $args;}
+    function get_results($args) {
+        $this->queries++;
+        [$pattern,$offset]=$args; $rows=[];
+        foreach ($GLOBALS['options'] as $key=>$value) if (preg_match('/'.$pattern.'/',$key)) $rows[]=(object)['option_value'=>serialize($value)];
+        return array_slice(array_reverse($rows),$offset,50);
+    }
+}
+$wpdb=new DB;
+putenv('TURNSTILE_SECRET_KEY=mock'); putenv('NEXT_PUBLIC_TURNSTILE_SITE_KEY=mock'); putenv('BIOCO_FORMS_RECIPIENT');
+require 'wordpress/web/app/mu-plugins/bioco-content/catalog.php';
+require 'wordpress/web/app/mu-plugins/bioco-forms/bioco-forms.php';
+foreach ($hooks['rest_api_init'] as $callback) $callback();
+$route=$routes['bioco/v1/trial-request'];
+$responses=[];
+foreach ($scenario['items'] as $item) {$r=$route['callback'](new WP_REST_Request($item)); $responses[]=['status'=>$r->status,'data'=>$r->data];}
+foreach ($scenario['foreign'] ?? [] as $key=>$value) $options[$key]=$value;
+foreach ($hooks['admin_menu'] as $callback) if ((new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/trial-request.php')
+    || (new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/membership.php')) $callback();
+$pages=[];
+foreach ($menus as $menu) {ob_start(); $menu[4](); $pages[$menu[3]]=['title'=>$menu[1],'cap'=>$menu[2],'html'=>ob_get_clean()];}
+echo json_encode(['method'=>$route['methods'],'responses'=>$responses,'mails'=>$mails,'network'=>$network,'record_at_mail'=>$record_at_mail,'records'=>records(),'pages'=>$pages,'queries'=>$wpdb->queries]);
+'''
+
+DEPOTS = [{'name': 'Baden'}, {'name': 'Müller &amp; Co'}, {'name': 'Intern', 'public': ''},
+          {'name': 'Entwurf', 'status': 'draft'}]
+
+
+def valid(**changes):
+    return {'submissionId': 'a' * 32, 'name': 'Test Person', 'email': 'test@example.test', 'phone': '056 123 45 67',
+            'depot': 'Baden', 'start_date': '2027-03-01', 'notes': 'Ab März\noder später', 'privacy_accept': True,
+            'captchaToken': 'valid-token', **changes}
+
+
+def submit(*items, mail='sent', **scenario):
+    payload = {'items': items or [valid()], 'mail': mail, 'depots': DEPOTS, **scenario}
+    result = subprocess.run(['php', '-r', PHP, json.dumps(payload)], cwd=ROOT, text=True, capture_output=True)
+    assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+def test_request_is_stored_completely_before_the_team_is_notified():
+    result = submit()
+    assert result['method'] == 'POST'
+    answer = result['responses'][0]
+    assert answer['status'] == 200 and answer['data']['success'] is True and answer['data']['receipt']
+    record, = result['records'].values()
+    assert record['data'] == {k: v for k, v in valid().items() if k != 'captchaToken'}
+    assert record['notification'] == 'sent' and record['receipt'] == answer['data']['receipt']
+    assert result['record_at_mail']['data'] == record['data']
+    assert result['record_at_mail']['notification'] == 'pending'
+    mail, = result['mails']
+    assert mail['to'] == 'info@bioco.ch'
+    assert mail['subject'] == 'Probeabo-Anfrage (unverbindlich): Test Person'
+    assert 'Reply-To: test@example.test' in mail['headers']
+    for text in ('keine Buchung', 'Test Person', '056 123 45 67', 'Gewünschtes Depot: Baden',
+                 'Gewünschter Start: 01.03.2027', 'Ab März\noder später', record['receipt']):
+        assert text in mail['body']
+
+
+@pytest.mark.parametrize('mail', ['false', 'throw'])
+def test_mail_failure_keeps_the_request_and_marks_it_for_followup(mail):
+    result = submit(mail=mail)
+    assert result['responses'][0]['status'] == 200
+    record, = result['records'].values()
+    assert record['notification'] == 'failed' and record['data']['name'] == 'Test Person'
+    assert 'Mail: fehlgeschlagen' in result['pages']['bioco-trial-requests']['html']
+
+
+def test_retry_returns_the_same_receipt_without_second_record_or_mail():
+    result = submit(valid(), valid())
+    assert result['responses'][0] == result['responses'][1]
+    assert len(result['records']) == len(result['mails']) == 1
+
+
+def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported():
+    changed = submit(valid(), valid(depot='Müller & Co'))
+    assert [r['status'] for r in changed['responses']] == [200, 400]
+    assert next(iter(changed['records'].values()))['data']['depot'] == 'Baden'
+    failed = submit(storage_failure=True)
+    assert failed['responses'][0]['status'] == 502
+    assert failed['responses'][0]['data']['success'] is False
+    assert failed['mails'] == [] and failed['records'] == []
+
+
+@pytest.mark.parametrize('field,value', [
+    *[(field, value) for field in ('name', 'email', 'phone', 'depot', 'start_date') for value in (None, '', '  ', [], ['Baden'], 5, True)],
+    ('name', '<b></b>'), ('email', 'keine-adresse'),
+    ('depot', 'Erfundenes Depot'), ('depot', 'Intern'), ('depot', 'Entwurf'), ('depot', 'baden'), ('depot', 'Baden\n'),
+    ('start_date', '2027-02-30'), ('start_date', '2027-03'), ('start_date', '01.03.2027'), ('start_date', '2026-12-29'),
+    ('start_date', '2027-03-01\n'), ('start_date', '0000-00-00'),
+    ('notes', ['x']), ('notes', 5),
+    ('privacy_accept', False), ('privacy_accept', None), ('privacy_accept', 'false'), ('privacy_accept', 1),
+    ('submissionId', None), ('submissionId', ''), ('submissionId', 'zu-kurz'), ('submissionId', ['a' * 32]), ('submissionId', 'a' * 32 + '\n'),
+])
+def test_invalid_input_names_the_field_and_has_no_effect(field, value):
+    result = submit(valid(**{field: value}))
+    answer = result['responses'][0]
+    assert answer['status'] == 400 and answer['data']['success'] is False
+    assert list(answer['data']['fieldErrors']) == [field] and answer['data']['fieldErrors'][field]
+    assert result['records'] == [] and result['mails'] == []
+
+
+@pytest.mark.parametrize('field', ['name', 'email', 'phone', 'depot', 'start_date', 'privacy_accept', 'submissionId'])
+def test_missing_required_field_is_rejected(field):
+    data = valid()
+    del data[field]
+    result = submit(data)
+    assert result['responses'][0]['status'] == 400 and field in result['responses'][0]['data']['fieldErrors']
+    assert result['records'] == []
+
+
+def test_notes_are_optional_and_today_is_a_valid_start():
+    data = valid(start_date='2026-12-30')
+    del data['notes']
+    assert submit(data)['responses'][0]['status'] == 200
+
+
+@pytest.mark.parametrize('token', ['invalid', '', None, ['valid-token']])
+def test_captcha_is_checked_before_anything_else(token):
+    result = submit(valid(captchaToken=token, name=''))
+    assert result['responses'][0] == {'status': 400, 'data': {'success': False, 'error': 'captcha'}}
+    assert result['records'] == [] and result['mails'] == []
+    assert all(url == SITEVERIFY for url, _ in result['network'])
+
+
+def test_depot_names_match_what_the_browser_submits():
+    result = submit(valid(depot='Müller & Co'))
+    assert result['responses'][0]['status'] == 200
+    assert 'Gewünschtes Depot: Müller & Co' in result['mails'][0]['body']
+
+
+def test_without_depot_records_no_request_can_be_accepted():
+    result = submit(depots=[])
+    assert list(result['responses'][0]['data']['fieldErrors']) == ['depot']
+
+
+def test_admin_lists_requests_apart_from_memberships():
+    membership = {'status': 'accepted', 'adapter': 'local', 'receipt': 'local-membership', 'notification': 'sent',
+                  'created_at': '2026-12-30', 'data': {'comment': 'Ordentliches Abo'}}
+    result = submit(valid(notes='<script>alert(1)</script>Notiz & mehr'), foreign={'bioco_membership_' + 'b' * 64: membership})
+    trial, normal = result['pages']['bioco-trial-requests'], result['pages']['bioco-memberships']
+    assert trial['title'] == 'Probeabo-Anfragen' and trial['cap'] == 'manage_options'
+    assert 'Probeabo-Anfrage' in trial['html'] and 'Mail: gesendet' in trial['html']
+    assert 'Test Person' in trial['html'] and 'Notiz &amp; mehr' in trial['html'] and '<script>' not in trial['html']
+    assert 'accepted' not in trial['html']
+    assert 'Ordentliches Abo' not in trial['html'] and 'local-membership' not in trial['html']
+    assert 'Ordentliches Abo' in normal['html'] and 'Probeabo' not in normal['html'] and 'Test Person' not in normal['html']
+
+
+def test_admin_page_is_closed_to_other_roles():
+    result = submit(admin=False)
+    assert result['pages']['bioco-trial-requests']['html'] == 'DENIED' and result['queries'] == 0

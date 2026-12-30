@@ -62,6 +62,7 @@ require_once BIOCO_IMPORT_DIR . '/includes/depot-adoption.php';
 require_once BIOCO_IMPORT_DIR . '/includes/price-adoption.php';
 require_once BIOCO_IMPORT_DIR . '/includes/design-system.php';
 require_once BIOCO_IMPORT_DIR . '/includes/form-adoption.php';
+require_once BIOCO_IMPORT_DIR . '/includes/trial-request-layout.php';
 
 // WP-CLI is the only place this plugin registers a "command" — every include
 // above is plain functions, callable/unit-reviewable without a WP-CLI
