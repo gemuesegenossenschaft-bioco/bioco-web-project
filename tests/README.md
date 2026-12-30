@@ -131,6 +131,25 @@ Divi; hosted editor save/reopen and actual image rendering remain separate check
 Grouped by behaviour. Status `keep` (unchanged this pass), `trimmed` (redundant assertions removed,
 replacements documented), `replaced` (rewritten as behavioural tests), `new` (added this pass).
 
+### Ownership of visible elements
+
+| File | Status | Behaviour |
+| --- | --- | --- |
+| `test_wordpress_visible_elements.py` | new, required (#307) | Runs the deployed mu-plugin loader, all owned plugins and the `bioco-divi` theme against recording stand-ins for WordPress, ACF and Divi. Every module, block, shortcode, hook callback and theme template needs one owner in `visible_elements/owners.json`. Controlled violations run in temporary copies. |
+
+`visible_elements/__init__.py` explains the owner classes. A failure names the
+element and its file and line. To resolve it:
+
+- New element: build it as a Divi module and record it with owner `divi`.
+- New hook callback: record it as `not_visible` if visitors never see its result, or as `record` if it only supplies record values.
+- Removed or converted exception: delete or change its entry and lower `EXCEPTION_LIMIT`.
+
+New exceptions fail even with an issue and a date. The recorder models an anonymous
+request for an ordinary page. It does not see a registration that depends on another
+request state, such as a REST call or `is_singular('event')`. It also does not judge
+whether a `record` or `not_visible` entry is true, or what an existing callback prints.
+The inactive fallback theme `bioco` is not covered.
+
 ### Shell, navigation & chrome
 
 | File | Status | Behaviour |
