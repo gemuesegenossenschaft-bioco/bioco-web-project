@@ -60,7 +60,7 @@ while [ "$path" != / ]; do
   if [ -e "$path/wp-load.php" ]; then echo refused=inside-another-wordpress; exit 0; fi;
   path="$(dirname -- "$path")";
 done;
-private() { [ -d "$1" ] && [ -O "$1" ] && [ -z "$(find "$1" -maxdepth 0 -perm /077)" ]; };
+private() { [ -d "$1" ] && [ -O "$1" ] && [ "$(stat -c %a -- "$1")" = 700 ]; };
 for path in "$real" "$markers"; do
   if [ -e "$path" ] && ! private "$path"; then echo refused=not-owned-or-not-mode-700; exit 0; fi;
 done;
@@ -111,15 +111,21 @@ def leaves(value, path=()):
 
 def marker_commits(marker, mapping):
     """Return {field path: SHA} for the known commit fields only."""
-    values = dict(leaves(marker))
-    fields = {path: values[path] for path in COMMIT_FIELDS if path in values}
-    for path, value in fields.items():
+    fields = {}
+    for path in COMMIT_FIELDS:
+        if path[0] not in marker:
+            continue
+        # The writers store a full SHA or omit the field; no empty form exists.
+        value = marker
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
         if not isinstance(value, str) or not SHA.fullmatch(value):
             raise ValueError('Marker field is not a full commit ID: ' + field_name(path))
+        fields[path] = value
     if ('commit',) not in fields:
         raise ValueError('A valid accepted release marker is required.')
     known = set(mapping) | set(mapping.values())
-    for path, value in values.items():
+    for path, value in leaves(marker):
         # Rewriting it would guess its meaning; ignoring it would leave a dead ID behind.
         if path not in fields and isinstance(value, str) and value in known:
             raise ValueError('Unknown marker field holds a mapped commit ID: ' + field_name(path)
@@ -194,9 +200,9 @@ def prove_trees(marker, targets, installed, old_repository, installed_paths):
 
 def read_marker(target):
     """Return the exact stored option value (base64) and its decoded marker."""
-    payload = target.wp('eval ' + shlex.quote(READ_MARKER))
+    payload = target.wp('eval ' + shlex.quote(READ_MARKER), label='read release marker')
     value = json.loads(payload)
-    if not isinstance(value['marker'], dict):
+    if not isinstance(value, dict) or not isinstance(value.get('marker'), dict) or 'stored' not in value:
         raise ValueError('A valid accepted release marker is required.')
     return payload, value['stored'], value['marker']
 
@@ -220,7 +226,7 @@ def guard_backup(target, path, *, name=None, payload=None):
     script = BACKUP_GUARD + (BACKUP_SAVE if name else '')
     result = target.remote(' '.join(key + '=' + shlex.quote(value) + ';' for key, value in {
         'dir': path, 'root': target.root, 'content': target.content, 'name': name or ''}.items())
-        + script, input_text=payload)
+        + script, input_text=payload, label='save prior marker' if name else 'check backup directory')
     if result.startswith('refused='):
         raise ValueError('BIOCO_RELEASE_BACKUP_DIR was refused on the server: ' + result.removeprefix('refused='))
     if name and result != payload:
@@ -303,7 +309,7 @@ def main():
     # commit under the old ID and make every tree comparison pass.
     os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
     staging = staging_module()
-    target = staging.Installation(site)
+    target = staging.Installation(site, private=True)
     backup = backup_path(args.site, target.root)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     name = stamp + '-rebaseline-' + args.site + '-' + uuid.uuid4().hex[:8]

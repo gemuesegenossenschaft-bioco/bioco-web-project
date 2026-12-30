@@ -93,7 +93,17 @@ if mode == 'ssh':
                 if file.is_file():
                     print(hashlib.sha256(file.read_bytes()).hexdigest() + '  ' + file.relative_to(root).as_posix())
         raise SystemExit(0)
-    raise SystemExit(subprocess.call(['bash', '-c', command]))
+    status = subprocess.call(['bash', '-c', command])
+    # Lose the connection after the N-th matching command already sent output.
+    matching, _, number = os.environ.get('TEST_DISCONNECT_AFTER', '').rpartition('#')
+    if matching and matching in command:
+        calls = host / 'disconnect-calls'
+        count = int(calls.read_text()) + 1 if calls.exists() else 1
+        calls.write_text(str(count))
+        if str(count) == number:
+            print((host / 'marker.json').read_text(), file=sys.stderr)
+            status = 255
+    raise SystemExit(status)
 
 if mode == 'sql':
     sql = json.load(sys.stdin)['sql']
@@ -103,6 +113,7 @@ if mode == 'sql':
         # Publication must run inside the dedicated holder session.
         assert os.environ.get('BIOCO_TEST_LEASE_OWNER') == (host / 'holder').read_text()
         if os.environ.get('TEST_FAIL_MARKER'):
+            print(sql, file=sys.stderr)
             raise SystemExit(1)
         if os.environ.get('TEST_CHANGE_MARKER_BEFORE_UPDATE'):
             marker.write_text(json.dumps({'commit': 'b' * 40}))

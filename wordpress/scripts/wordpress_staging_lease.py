@@ -71,8 +71,12 @@ def staging_lease(ssh, name='staging'):
         lease.close()
 
 
-def run_guarded(argv, *, env, cwd, lease=None, input_text=None):
-    """Cancel the whole local transport tree on lost lease; never accept it."""
+def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=None):
+    """Cancel the whole local transport tree on lost lease; never accept it.
+
+    With private_label, remote output is never printed; a failure names only
+    that label and the exit status.
+    """
     if lease:
         lease.require()
     with (tempfile.TemporaryFile(mode='w+') as output,
@@ -102,6 +106,9 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None):
                 lease.require()
             output.seek(0)
             result = output.read()
+            if status and private_label:
+                raise RuntimeError(f'Remote step failed: {private_label} (exit status {status}); '
+                                   'its output is withheld because it can contain private data.')
             if status:
                 print(result, end='', flush=True)
                 raise RuntimeError('Release command failed: ' + str(argv[0]))
@@ -117,4 +124,5 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None):
             # Diagnostics belong in the release log, never in structured stdout
             # such as JSON inventories or the editorial fingerprint digest.
             errors.seek(0)
-            print(errors.read(), end='', file=sys.stderr, flush=True)
+            if not private_label:
+                print(errors.read(), end='', file=sys.stderr, flush=True)

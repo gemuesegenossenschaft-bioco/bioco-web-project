@@ -113,6 +113,7 @@ set `BIOCO_RELEASE_BACKUP_DIR` to a private directory outside WordPress. The sit
 - **Backup:** the prior marker goes to `<backup directory>/markers/` with mode 600. The server resolves
   symlinks first. Existing directories must be owned by the SSH user with mode 700 and lie outside every
   WordPress installation. Logs and receipts contain the changed IDs, not the marker or the backup path.
+  A failed remote step reports only its name and exit status.
 - **Writing:** apply holds the site's release lock. One SQL statement compares the exact stored value and
   writes. If the connection drops, the stored marker decides whether the write succeeded.
 - **Repeat:** a marker that already has the new IDs is reported as `rebaseline-already-done`.
