@@ -145,7 +145,8 @@ list. A failure names the element, its file and line, and the owner classes that
 - New hook callback: record it as `not_visible` if the page stays the same, or as `record` with a `reason` if it supplies values from a WordPress record. Callbacks on administration hooks are `not_visible`.
 - Changed closure: check that its owner is still right, then update `fingerprint`.
 - Unobserved call: register without the condition, or add the missing state or stand-in to `visible_elements`.
-- Call that cannot be traced: write the element name and the function name into the call. A loop over files or a fixed list may stay if `dynamic_sites` names its data source and a `reason`; it must then register exactly that set. A helper that receives the element as a parameter is always refused.
+- Theme helper file: it is no template if its top level only declares functions, classes and constants (plus the usual `ABSPATH` check). Move calls and output into functions.
+- Call that cannot be traced: write the element name and the callback into the call, one call per possible value. A variable is accepted only for a callback that is assigned once in the same function. A loop over files or a fixed list may stay if `dynamic_sites` names its data source and a `reason`; it must then register exactly that set. A helper that receives the element as a parameter is always refused.
 - Removed exception: delete its entry and lower `EXCEPTION_LIMIT`. If the element stays in the code with another owner, also add it to `reclassified` with `id`, `to`, `reason` and `issue`.
 - Renamed exception, for example after moving a file: this needs a new frozen list and digest, and the comparison with the base branch fails. Explain it in the PR.
 

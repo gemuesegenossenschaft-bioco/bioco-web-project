@@ -14,8 +14,8 @@
 
 namespace ET\Builder\Packages\ModuleLibrary {
     final class ModuleRegistration {
-        public static function register_module(string $folder, array $args = []): void {
-            \Visible_Element_Recorder::from_metadata('divi-module', $folder . '/module.json', $args['render_callback'] ?? null);
+        public static function register_module(string $metadata_folder, array $args = []): void {
+            \Visible_Element_Recorder::from_metadata('divi-module', $metadata_folder . '/module.json', $args['render_callback'] ?? null);
         }
     }
 }
@@ -28,7 +28,7 @@ namespace ET\Builder\VisualBuilder\Assets {
 
 namespace {
     error_reporting(0);
-    require __DIR__ . '/fingerprint.php';
+    require __DIR__ . '/tokens.php';
 
     /** The request is over: redirect or wp_die(). */
     final class Request_Ended extends Exception {}
@@ -144,6 +144,7 @@ namespace {
             foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($theme, FilesystemIterator::SKIP_DOTS)) as $file) {
                 $path = $file->getPathname();
                 if (!in_array($file->getExtension(), ['php', 'html'], true) || $path === $theme . '/functions.php') continue;
+                if ($file->getExtension() === 'php' && only_declares(file_get_contents($path))) continue;
                 self::add('template', substr($path, strlen(self::$app . '/themes/')), $path);
             }
         }
@@ -263,22 +264,24 @@ namespace {
     /** Neutral replacement for a WordPress or Divi function that registers nothing. */
     function stand_in(string $name): void {
         $body = 'return "";';
-        if (preg_match('/^(esc_|sanitize_|wp_kses|wp_strip|wp_slash$|wp_unslash$|maybe_|absint$|trailingslashit$)/', $name)) $body = 'return $args[0] ?? "";';
+        if (preg_match('/^(esc_|sanitize_|wp_kses|wp_strip|wp_slash$|wp_unslash$|maybe_|absint$|trailingslashit$)/', $name)) $body = 'return array_values($args)[0] ?? "";';
         elseif (preg_match('/^(is|has|in|did|doing)_/', $name)) $body = 'return state("active") ? true : "";';
         elseif (preg_match('/^(get_posts|get_terms|parse_blocks|wp_parse_args|shortcode_atts)$/', $name)) $body = 'return [];';
         eval('function ' . $name . '(...$args) { ' . $body . ' }');
     }
 
+    // Parameters are named as in WordPress, because owned code may pass them by name.
+
     // Registration calls: observed.
-    function add_filter($hook, $callback, $priority = 10, $args = 1) { Visible_Element_Recorder::hook($hook, $callback, $priority, $args); return true; }
-    function add_action($hook, $callback, $priority = 10, $args = 1) { Visible_Element_Recorder::hook($hook, $callback, $priority, $args); return true; }
+    function add_filter($hook_name, $callback, $priority = 10, $accepted_args = 1) { Visible_Element_Recorder::hook($hook_name, $callback, $priority, $accepted_args); return true; }
+    function add_action($hook_name, $callback, $priority = 10, $accepted_args = 1) { Visible_Element_Recorder::hook($hook_name, $callback, $priority, $accepted_args); return true; }
     function add_shortcode($tag, $callback) { Visible_Element_Recorder::add('shortcode', $tag, called_from(), $callback); }
-    function register_block_type($type, $args = []) {
-        if (is_dir($type)) $type .= '/block.json';
-        if (is_file($type)) Visible_Element_Recorder::from_metadata('block', $type, $args['render_callback'] ?? null);
-        else Visible_Element_Recorder::add('block', $type, called_from(), $args['render_callback'] ?? null);
+    function register_block_type($block_type, $args = []) {
+        if (is_dir($block_type)) $block_type .= '/block.json';
+        if (is_file($block_type)) Visible_Element_Recorder::from_metadata('block', $block_type, $args['render_callback'] ?? null);
+        else Visible_Element_Recorder::add('block', $block_type, called_from(), $args['render_callback'] ?? null);
     }
-    function register_block_type_from_metadata($type, $args = []) { register_block_type($type, $args); }
+    function register_block_type_from_metadata($file_or_folder, $args = []) { register_block_type($file_or_folder, $args); }
     function acf_register_block_type($block) { Visible_Element_Recorder::add('block', 'acf/' . $block['name'], called_from(), $block['render_callback'] ?? null); }
     function acf_register_block($block) { acf_register_block_type($block); }
     function called_from(): string {
@@ -295,7 +298,7 @@ namespace {
     function wp_doing_ajax() { return (bool) state('ajax'); }
     function et_core_is_fb_enabled() { return (bool) state('builder'); }
     function et_fb_is_enabled() { return (bool) state('builder'); }
-    function is_singular($types = '') { return state('singular') && ($types === '' || in_array(state('type'), (array) $types, true)); }
+    function is_singular($post_types = '') { return state('singular') && ($post_types === '' || in_array(state('type'), (array) $post_types, true)); }
     function is_single(...$args) { return is_singular() && state('type') !== 'page'; }
     function is_page(...$args) { return is_singular('page'); }
     function is_archive() { return (bool) state('archive'); }
@@ -308,7 +311,7 @@ namespace {
     function get_post_status($post = null) { return 'publish'; }
     function get_queried_object_id() { return state('singular') ? 1 : 0; }
     function get_the_ID() { return get_queried_object_id(); }
-    function get_post($post = null) { return state('singular') ? example_post() : null; }
+    function get_post($post = null, $output = 'OBJECT', $filter = 'raw') { return state('singular') ? example_post() : null; }
     function in_the_loop() { return (bool) state('singular'); }
     function is_main_query() { return true; }
     function example_post(): object {
@@ -332,7 +335,7 @@ namespace {
         public function get_route() { return '/divi/v1/loop/query-results'; }
         public function get_method() { return 'GET'; }
         public function get_params() { return ['query_type' => 'post_type', 'post_type' => 'bioco_vegetable', 'post_id' => 1]; }
-        public function get_param($name) { return $this->get_params()[$name] ?? null; }
+        public function get_param($key) { return $this->get_params()[$key] ?? null; }
     }
     final class WP_Error { public function __construct(...$args) {} }
 
@@ -342,17 +345,17 @@ namespace {
     function __return_true() { return true; }
     function __return_false() { return false; }
     function __return_empty_array() { return []; }
-    function apply_filters($hook, $value, ...$args) { return $value; }
+    function apply_filters($hook_name, $value, ...$args) { return $value; }
     function plugin_dir_url($file) { return 'https://example.test/plugins/'; }
     function plugins_url(...$args) { return 'https://example.test/plugins/'; }
     function content_url($path = '') { return 'https://example.test/' . $path; }
-    function home_url($path = '') { return 'https://example.test' . $path; }
+    function home_url($path = '', $scheme = null) { return 'https://example.test' . $path; }
     function get_template_directory_uri() { return 'https://example.test/themes/Divi'; }
     function get_stylesheet_directory() { return Visible_Element_Recorder::$app . '/themes/bioco-divi'; }
     function get_stylesheet_directory_uri() { return 'https://example.test/themes/bioco-divi'; }
-    function get_option($name, $default = false) { return $default ?: (state('active') ? '1' : $default); }
-    function get_transient($name) { return false; }
-    function wp_json_encode($value, $flags = 0) { return json_encode($value, $flags); }
+    function get_option($option, $default_value = false) { return $default_value ?: (state('active') ? '1' : $default_value); }
+    function get_transient($transient) { return false; }
+    function wp_json_encode($value, $flags = 0, $depth = 512) { return json_encode($value, $flags, $depth); }
     function wp_get_environment_type() { return 'local'; }
     function wp_die($message = '', ...$args) { if (is_string($message)) echo $message; throw new Request_Ended(); }
     function wp_redirect(...$args) { throw new Request_Ended(); }
@@ -366,7 +369,7 @@ namespace {
         'wp_safe_remote_get', 'wp_safe_remote_post', 'wp_safe_remote_head', 'wp_safe_remote_request',
         'download_url', 'media_sideload_image', 'media_handle_sideload', 'WP_Filesystem'] as $name) {
         // php://output is an ordinary response body, not a file.
-        $allowed = $name === 'fopen' ? 'if (str_starts_with((string) $args[0], "php://")) throw new Request_Ended(); ' : '';
+        $allowed = $name === 'fopen' ? 'if (str_starts_with((string) reset($args), "php://")) throw new Request_Ended(); ' : '';
         eval('function ' . $name . '(...$args) { ' . $allowed . 'forbid("' . $name . '()"); }');
     }
 
