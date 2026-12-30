@@ -1,5 +1,9 @@
 # Production cutover review
 
+> Record of the cutover on 9 October 2026. References to Next.js and ProcessWire
+> describe services on the server. Their code left this repository with #312;
+> the [root README](../README.md#früheres-system) names the last commit containing it.
+
 These helpers generate config and preserve recovered content. They do not connect
 to a server, deploy, seed content, alter staging releases, or change old root files.
 Production operations belong to the orchestrator.
@@ -149,9 +153,10 @@ writes the German team handoff after observing actual migration results.
 
 ## Retention and decommission gate
 
-WordPress has served production since 9 October 2026. Retain the Next server on
-port 49154, its watchdog, ProcessWire, the previous root routing file and private
-recovery backups for at least 30 days, through 8 November 2026. Extend retention
+WordPress has served production since 9 October 2026. The 30-day minimum retention
+ended on 8 November 2026, and #312 removed the former system's code from the
+repository. Server cleanup is separate: keep the Next server on port 49154, its
+watchdog, ProcessWire, the previous root routing file and private recovery backups
 while any gate below is open. This checklist does not authorize deletion.
 
 - [ ] Confirm current production registrations, editorial content and uploads are

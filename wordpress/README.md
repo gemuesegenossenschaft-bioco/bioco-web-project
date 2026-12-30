@@ -1,15 +1,15 @@
-# bioco WordPress (Bedrock) — `wordpress` branch → staging.bioco.ch
+# bioco WordPress — `wordpress` branch → staging.bioco.ch → bioco.ch
 
 > **Inbetriebnahme:** Schritt-für-Schritt-Anleitung für staging.bioco.ch inkl. Divi-Lizenz und manuellem Inhalts-Import: [`RUNBOOK-STAGING-DIVI.md`](RUNBOOK-STAGING-DIVI.md). Architektur-Umbau (Theme austauschbar): [`PORTING-THEME-SWAP.md`](PORTING-THEME-SWAP.md) + [`HARDCASES.md`](HARDCASES.md) (#101).
 
 
-Self-hosted WordPress rebuild of bioco.ch: **Bedrock** + theme-agnostic mu-plugins for blocks/ACF/
+Self-hosted WordPress site for bioco.ch: theme-agnostic mu-plugins for blocks/ACF/
 content/forms + a **Divi 5** presentation theme + **theme.json**-derived design tokens. Lives on the
-`wordpress` branch and deploys to **staging.bioco.ch**. Full plan: `../docs/prd-wordpress-migration.md`,
-epic **#73**, and **#101** (theme-agnostic restructure — see `PORTING-THEME-SWAP.md` /
+`wordpress` branch and deploys to **staging.bioco.ch**, then to production. Background: epic **#73**
+and **#101** (theme-agnostic restructure — see `PORTING-THEME-SWAP.md` /
 `HARDCASES.md`).
 
-> The `main` branch keeps the current Next.js + ProcessWire site untouched. Production cutover (`.htaccess` docroot flip) is a deliberate later step (W13) with instant rollback.
+> WordPress has served production since 9 October 2026 and is the only system in this repository. The [root README](../README.md#früheres-system) names the last commit with the former system.
 
 ## Layout
 ```
@@ -144,15 +144,9 @@ Softaculous `wp-content` path). `STAGING_SSH_PORT` is optional.
 Missing configuration fails the release; it never silently skips a step.
 
 ## Design tokens
-`web/app/themes/bioco/theme.json` mirrors the **current live** site values for pixel parity (post Phase-0 coherence, epic #72) and remains the canonical source of these values. Two value decisions are deliberately **deferred to design sign-off** (they change pixels): brand green (live `#2e7d32` vs logo `#39A933`) and the radius scale (`12/18/24` vs `6/12/18`). The real font is **DM Sans** (self-hosted `assets/fonts/dmsans-variable.woff2`), not Inter.
+`web/app/themes/bioco/theme.json` holds the site values taken over for pixel parity at the migration (epic #72) and remains the canonical source of these values. Two value decisions are deliberately **deferred to design sign-off** (they change pixels): brand green (live `#2e7d32` vs logo `#39A933`) and the radius scale (`12/18/24` vs `6/12/18`). The real font is **DM Sans** (self-hosted `assets/fonts/dmsans-variable.woff2`), not Inter.
 
 `web/app/mu-plugins/bioco-core/assets/bioco-tokens.css` duplicates these same values as static
 `--wp--*` CSS custom properties (#101, `HARDCASES.md` Hard Case 1) — required because Divi has no
 `theme.json` to generate them the way the block theme does. If a token value ever changes, update
 both files.
-
-## Status
-- [x] W2 Bedrock skeleton (this)
-- [x] W3 (start) block theme shell + theme.json tokens
-- [ ] W4 tracer bullet: Hero ACF block end-to-end + staging deploy proven
-- [ ] W5–W13 remaining blocks, content, forms, SEO, cutover (see #88–#100)
