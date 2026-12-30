@@ -204,6 +204,26 @@ final class Bioco_Divi_Foundation {
     }
 
     /**
+     * Stored rows behind timeline_preset_difference(), for the conditional page save.
+     * Divi reads through WordPress' option cache, so that cache must hold the same rows.
+     */
+    public static function timeline_preset_options(): array {
+        global $wpdb;
+        $options = [];
+        foreach (['et_divi_builder_global_presets_d5', 'et_divi_builder_global_presets_ng', 'et_divi_global_variables'] as $name) {
+            get_option($name);
+            $loaded = wp_load_alloptions();
+            $cached = $loaded[$name] ?? wp_cache_get($name, 'options');
+            $stored = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name));
+            if ($wpdb->last_error !== '') throw new RuntimeException('Cannot read the Divi presets.');
+            if ($stored !== (is_string($cached) ? $cached : null)) throw new RuntimeException('Divi presets were just saved, run the command again.');
+            $options[$name] = $stored;
+        }
+        if (!isset($options['et_divi_global_variables']) || count(array_filter($options, 'is_string')) < 2) throw new RuntimeException('Divi preset storage was not found.');
+        return $options;
+    }
+
+    /**
      * First preset whose effective values no longer match the seeded ones, or null.
      * Covers everything a saved timeline container inherits: its own presets, the
      * variables they use and Divi's default presets.
@@ -240,9 +260,10 @@ final class Bioco_Divi_Foundation {
             }
             return $groups;
         };
-        // Every row sets its own width, so the preset's width is never inherited.
-        $effective = static function(array $attrs, array $values) use ($resolve): array {
-            unset($attrs['module']['decoration']['sizing']['desktop']['value']['width'], $attrs['module']['decoration']['sizing']['desktop']['value']['maxWidth']);
+        // Rows set their own width, so the row preset's width is never inherited.
+        // The section does inherit one: it has no width of its own.
+        $effective = static function(array $attrs, array $values, string $module) use ($resolve): array {
+            if ($module === 'divi/row') unset($attrs['module']['decoration']['sizing']['desktop']['value']['width'], $attrs['module']['decoration']['sizing']['desktop']['value']['maxWidth']);
             return $resolve($attrs, $values);
         };
         $checked = [];
@@ -252,9 +273,9 @@ final class Bioco_Divi_Foundation {
             $checked[] = $id;
             $saved = $data[$preset['type']][$preset['type'] === 'module' ? $preset['moduleName'] : $preset['groupName']]['items'][$id] ?? null;
             if (!is_array($saved) || $refs($saved) !== $refs($preset)) return $preset['name'];
-            $expected = $effective($preset['attrs'] ?? [], $seeded);
+            $expected = $effective($preset['attrs'] ?? [], $seeded, $preset['moduleName']);
             // Divi keeps up to three copies; each one present must match, and one must exist.
-            $stores = array_filter(array_map(static fn($store) => $effective($saved[$store] ?? [], $live), ['attrs', 'styleAttrs', 'renderAttrs']));
+            $stores = array_filter(array_map(static fn($store) => $effective($saved[$store] ?? [], $live, $preset['moduleName']), ['attrs', 'styleAttrs', 'renderAttrs']));
             foreach ($stores ?: [[]] as $values) {
                 if ($values !== $expected) return $preset['name'];
             }

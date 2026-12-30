@@ -320,13 +320,20 @@ function bioco_import_timeline_layout_section(array $section): array {
 
 /**
  * Any trace of an imported timeline on this block itself: a class of any part, old or
- * current, the import's editor label or its column grid. Renaming one must not hide it.
+ * current, the import's label for the header, or its complete column grid on all devices.
+ * Renaming one must not hide it. A lone grid template or the plain word "Zeitleiste"
+ * is not enough: editors may use both elsewhere.
  */
 function bioco_import_timeline_layout_trace(array $block): bool {
     if (preg_match('/(?:^|\s)bioco-(?:divi-)?timeline(?:[-\s]|$)/', bioco_import_editorial_class($block))) return true;
     $module = $block['attrs']['module'] ?? [];
-    if (in_array($module['meta']['adminLabel']['desktop']['value'] ?? '', ['Zeitleiste', 'Zeitleiste Kopf'], true)) return true;
-    return ($module['decoration']['layout']['desktop']['value']['gridTemplateColumns'] ?? '') === '120px minmax(0, 1fr)';
+    if (($module['meta']['adminLabel']['desktop']['value'] ?? '') === 'Zeitleiste Kopf') return true;
+    if (($block['blockName'] ?? '') !== 'divi/row' || !is_array($module['decoration']['layout'] ?? null)) return false;
+    $grid = bioco_import_timeline_normalized($module['decoration']['layout']);
+    foreach (bioco_import_timeline_layouts('1040px') as $layout) {
+        if ($grid === bioco_import_timeline_normalized($layout['item']['layout'])) return true;
+    }
+    return false;
 }
 
 function bioco_import_timeline_layout_found(array $block): bool {

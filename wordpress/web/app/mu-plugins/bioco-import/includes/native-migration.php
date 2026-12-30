@@ -51,15 +51,25 @@ function bioco_import_native_content(string $content): array {
     return [$count ? serialize_blocks($blocks) : $content, $count];
 }
 
-/** Compare-and-swap works on staging's MyISAM tables as well as InnoDB. */
-function bioco_import_native_save($page, string $content): void {
+/**
+ * Compare-and-swap works on staging's MyISAM tables as well as InnoDB.
+ * $options lists stored option values (null: no such row) the content was computed
+ * from. They are compared in the same statement, so no save can slip in between.
+ */
+function bioco_import_native_save($page, string $content, array $options = []): void {
     global $wpdb;
+    $unchanged = '';
+    foreach ($options as $name => $value) {
+        $unchanged .= $value === null
+            ? $wpdb->prepare(" AND NOT EXISTS (SELECT 1 FROM {$wpdb->options} WHERE option_name = %s)", $name)
+            : $wpdb->prepare(" AND EXISTS (SELECT 1 FROM {$wpdb->options} WHERE option_name = %s AND BINARY option_value = BINARY %s)", $name, $value);
+    }
     // BINARY prevents a case/accent-insensitive database collation accepting an edit.
     $updated = $wpdb->query($wpdb->prepare(
         // Status and date also catch saves that leave the content alone, such as the trash.
         "UPDATE {$wpdb->posts} SET post_content = %s, post_modified = %s, post_modified_gmt = %s WHERE ID = %d AND BINARY post_content = BINARY %s AND post_status = %s AND post_modified = %s",
         $content, current_time('mysql'), current_time('mysql', true), $page->ID, $page->post_content, $page->post_status, $page->post_modified
-    ));
+    ) . $unchanged);
     if ($updated === false) throw new RuntimeException('Cannot save migrated page: ' . $page->post_name);
     if ($updated !== 1) throw new RuntimeException('Concurrent edit: ' . $page->post_name);
     clean_post_cache($page->ID);

@@ -282,7 +282,7 @@ def test_a_single_remaining_trace_stops_the_whole_page():
             values = block['attrs']['module'].get('advanced', {}).get('htmlAttributes', {}).get('desktop', {}).get('value', {})
             values.pop('class', None)
             layout = block['attrs']['module'].get('decoration', {}).get('layout', {}).get('desktop', {}).get('value', {})
-            layout.pop('gridTemplateColumns', None)
+            layout.pop('columnGap', None)
         return tree
 
     bare = strip(copy.deepcopy(SAVED))
@@ -294,10 +294,13 @@ def test_a_single_remaining_trace_stops_the_whole_page():
         if 'timeline' in css:
             traces.append({'advanced': {'htmlAttributes': {'desktop': {'value': {'class': css}}}}})
             traces.append({'advanced': {'htmlAttributes': {'desktop': {'value': {'class': 'x ' + css.replace('bioco-', 'bioco-divi-')}}}}})
-        if module.get('meta', {}).get('adminLabel', {}).get('desktop', {}).get('value', '').startswith('Zeitleiste'):
+        if module.get('meta', {}).get('adminLabel', {}).get('desktop', {}).get('value') == 'Zeitleiste Kopf':
             traces.append({'meta': module['meta']})
         if module.get('decoration', {}).get('layout', {}).get('desktop', {}).get('value', {}).get('gridTemplateColumns'):
-            traces.append({'decoration': {'layout': {'desktop': {'value': {'gridTemplateColumns': '120px minmax(0, 1fr)'}}}}})
+            for align in ('start', 'stretch'):
+                layout = copy.deepcopy(module['decoration']['layout'])
+                layout['desktop']['value']['alignItems'] = align
+                traces.append({'decoration': {'layout': layout}})
         for trace in traces:
             tree = copy.deepcopy(bare)
             merge(list(walk([tree]))[index]['attrs']['module'], copy.deepcopy(trace))
@@ -326,6 +329,19 @@ def test_divi_save_defaults_and_colors_are_not_layout_edits():
     assert controls(result['blocks'][0])['layout'] == {'desktop': {'value': {'display': 'block'}}}
 
 
+def test_ordinary_rows_with_a_similar_grid_or_label_are_left_alone():
+    page = _compose({'block': 'rich-text', 'values': {'text': '<p>Termine</p>'}})
+    page['attrs']['module']['meta'] = {'adminLabel': {'desktop': {'value': 'Zeitleiste'}}}
+    row = page['innerBlocks'][0]
+    merge(row['attrs'], {'module': {'decoration': {'layout': {'desktop': {'value': {
+        'display': 'grid', 'gridColumnWidths': 'manual', 'gridTemplateColumns': '120px minmax(0, 1fr)'}}}}}})
+    for blocks in ([page, SAVED], [SAVED, page]):
+        result = convert(blocks)
+        assert result['count'] == 1 and result['second'] == 0
+        assert result['blocks'][blocks.index(page)]['attrs'] == page['attrs']
+        assert result['blocks'][blocks.index(page)]['innerBlocks'][0]['attrs'] == row['attrs']
+
+
 EDITED = copy.deepcopy(SAVED)
 controls(EDITED['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
 
@@ -342,6 +358,8 @@ def divi():
 
 # The real command and the real save path. Only WordPress, Divi's storage and MySQL are
 # replaced: the prepared UPDATE runs against an SQLite row that another writer can change.
+# With BIOCO_TEST_MYSQL_SOCKET the same tests use a disposable MySQL or MariaDB server;
+# BIOCO_TEST_MYSQL_ENGINE selects InnoDB (default) or MyISAM.
 CLI = HARNESS.split('try {')[0] + r"""
 class WP_CLI {
     static function error($m) { throw new RuntimeException($m); }
@@ -359,33 +377,70 @@ class_alias('FakePresets', 'ET\\Builder\\Packages\\GlobalData\\GlobalPreset');
 class_alias('FakeData', 'ET\\Builder\\Packages\\GlobalData\\GlobalData');
 class FakeDatabase {
     public $posts = 'posts';
-    public $file;
+    public $options = 'options';
+    public $last_error = '';
+    private $sqlite;
+    private $process;
+    private $mysql;
+    function __construct() {
+        $socket = getenv('BIOCO_TEST_MYSQL_SOCKET');
+        if (!$socket) {
+            $code = <<<'PY'
+import json, sqlite3, sys
+db = sqlite3.connect(':memory:', isolation_level=None)
+for line in sys.stdin:
+    cursor = db.execute(json.loads(line))
+    print(json.dumps([cursor.rowcount, cursor.fetchall()]), flush=True)
+PY;
+            $this->process = proc_open(['python3', '-c', $code], [['pipe', 'r'], ['pipe', 'w']], $this->sqlite);
+            $this->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt)');
+            $this->run('CREATE TABLE options (option_name, option_value)');
+            return;
+        }
+        $this->mysql = new mysqli('localhost', 'root', '', '', 0, $socket);
+        $this->mysql->set_charset('utf8mb4');
+        $name = 'timeline_' . getmypid();
+        $engine = getenv('BIOCO_TEST_MYSQL_ENGINE') ?: 'InnoDB';
+        $this->run("CREATE DATABASE $name DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci");
+        $this->mysql->select_db($name);
+        $this->run("CREATE TABLE posts (ID bigint PRIMARY KEY, post_type varchar(20), post_name varchar(200), post_status varchar(20), post_content longtext, post_modified datetime, post_modified_gmt datetime) ENGINE=$engine");
+        $this->run("CREATE TABLE options (option_name varchar(191) UNIQUE, option_value longtext) ENGINE=$engine");
+        register_shutdown_function(fn() => $this->run("DROP DATABASE $name"));
+    }
     function prepare($sql, ...$args) {
         return preg_replace_callback('/%[sd]/', function ($m) use (&$args) {
-            $value = array_shift($args);
-            return $m[0] === '%d' ? (string) (int) $value : "'" . str_replace("'", "''", (string) $value) . "'";
+            $value = (string) array_shift($args);
+            if ($m[0] === '%d') return (string) (int) $value;
+            return "'" . ($this->mysql ? $this->mysql->real_escape_string($value) : str_replace("'", "''", $value)) . "'";
         }, $sql);
     }
     function run($sql) {
-        $code = 'import json,sqlite3,sys;d=sqlite3.connect(sys.argv[1]);c=d.execute(sys.stdin.read());r=c.fetchall();d.commit();print(json.dumps([c.rowcount,r]))';
-        $process = proc_open(['python3', '-c', $code, $this->file], [['pipe', 'r'], ['pipe', 'w']], $pipes);
-        fwrite($pipes[0], $sql); fclose($pipes[0]);
-        $result = json_decode(stream_get_contents($pipes[1]), true);
-        if (proc_close($process) !== 0) throw new RuntimeException('SQL failed');
+        if ($this->mysql) {
+            $result = $this->mysql->query($sql);
+            return [$this->mysql->affected_rows, $result instanceof mysqli_result ? $result->fetch_all() : []];
+        }
+        fwrite($this->sqlite[0], json_encode(str_replace('BINARY ', '', $sql)) . "\n");
+        $result = json_decode((string) fgets($this->sqlite[1]), true);
+        if (!is_array($result)) throw new RuntimeException('SQL failed');
         return $result;
     }
+    function get_var($sql) { return $this->run($sql)[1][0][0] ?? null; }
     function query($sql) {
         global $input;
         if ($input['race']) $this->run($input['race']);
-        return $this->run(str_replace('BINARY ', '', $sql))[0];
+        return $this->run($sql)[0];
     }
 }
 $wpdb = new FakeDatabase();
-$wpdb->file = tempnam(sys_get_temp_dir(), 'timeline');
-register_shutdown_function(fn() => unlink($wpdb->file));
-$wpdb->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt)');
 $before = serialize_blocks($input['blocks']);
 $wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00'));
+$options = ['et_divi_builder_global_presets_d5' => serialize($input['divi']['presets']), 'et_divi_global_variables' => serialize($input['divi']['variables'])];
+foreach ($options as $name => $value) $wpdb->run($wpdb->prepare('INSERT INTO options VALUES (%s, %s)', $name, $value));
+// WordPress loaded its option cache before the command started.
+if ($input['early']) $wpdb->run($input['early']);
+function get_option($name) { global $options; return isset($options[$name]) ? unserialize($options[$name]) : false; }
+function wp_load_alloptions() { global $options; return $options; }
+function wp_cache_get($name, $group) { return false; }
 $log = []; $revisions = [];
 function get_post($id) {
     global $wpdb;
@@ -407,8 +462,8 @@ echo json_encode(['log' => $log, 'error' => $error, 'saved' => $after->post_cont
 """
 
 
-def command(flags, blocks=(SAVED,), type='page', status='draft', race='', storage=None):
-    result = php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'divi': storage or divi()})
+def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None):
+    result = php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
     assert result['revision'] in (None, True)
     return {key: result[key] for key in ('log', 'error', 'saved')}
 
@@ -483,6 +538,9 @@ def missing_preset(which):
     edit_preset(SPACING, decoration(spacing={'padding': {'top': '72px'}}), ('styleAttrs',)),
     edit_preset(SPACING, decoration('phone', spacing={'padding': {'left': '4px'}})),
     edit_preset(SECTION, decoration(spacing={'margin': {'top': '9px'}})),
+    edit_preset(SECTION, decoration(sizing={'width': '50%'})),
+    edit_preset(SECTION, decoration(sizing={'maxWidth': '900px'}), ('styleAttrs',)),
+    edit_preset(SPACING, decoration(sizing={'width': '50%'})),
     edit_preset(SECTION, {'css': {'desktop': {'value': {'mainElement': 'margin:9px'}}}}),
     edit_preset(ROW, decoration('tablet', sizing={'width': '100%'})),
     edit_preset(ROW, decoration(spacing={'margin': {'top': '9px'}})),
@@ -519,7 +577,7 @@ def test_preset_changes_without_effect_on_the_timeline_do_not_stop_it(storage):
     "UPDATE posts SET post_status = 'trash'",
     "UPDATE posts SET post_status = 'publish'",
     "UPDATE posts SET post_modified = '2026-12-02 10:00:00'",
-    "UPDATE posts SET post_content = post_content || ' '",
+    "UPDATE posts SET post_content = REPLACE(post_content, 'Zeitleiste', 'zeitleiste')",
 ])
 def test_any_save_between_reading_and_writing_wins(race):
     result = command({'post': '34', 'apply': True}, race=race)
@@ -535,3 +593,31 @@ def test_a_header_column_with_its_own_width_and_css_is_refused():
     column['attrs']['css'] = {'phone': {'value': {'mainElement': 'min-width:600px'}}}
     result = command({'post': '34', 'apply': True}, (tree,))
     assert 'header column' in result['error'] and result['saved'] == []
+
+
+PRESET_SAVES = [
+    "UPDATE options SET option_value = REPLACE(option_value, '1789587050', '1789587051') WHERE option_name = 'et_divi_builder_global_presets_d5'",
+    "UPDATE options SET option_value = REPLACE(option_value, '48px', '72px') WHERE option_name = 'et_divi_global_variables'",
+    "UPDATE options SET option_value = REPLACE(option_value, 'BIOCO', 'bioco') WHERE option_name = 'et_divi_global_variables'",
+    "INSERT INTO options VALUES ('et_divi_builder_global_presets_ng', 'a:0:{}')",
+    "DELETE FROM options WHERE option_name = 'et_divi_builder_global_presets_d5'",
+]
+
+
+@pytest.mark.parametrize('save', PRESET_SAVES)
+def test_a_preset_save_between_check_and_write_wins(save):
+    result = command({'post': '34', 'apply': True}, race=save)
+    assert result == {'log': [], 'error': 'wir: Concurrent edit: wir', 'saved': []}
+
+
+@pytest.mark.parametrize('save', PRESET_SAVES)
+def test_a_preset_save_after_wordpress_loaded_its_options_is_noticed(save):
+    result = command({'post': '34', 'apply': True}, early=save)
+    assert 'presets were just saved' in result['error'] and result['saved'] == []
+
+
+def test_unknown_preset_storage_is_refused():
+    script = CLI.replace("$options = ['et_divi_builder_global_presets_d5' =>", "$options = ['other' =>")
+    payload = {'flags': {'post': '34', 'apply': True}, 'blocks': [SAVED], 'type': 'page', 'status': 'draft', 'race': '', 'early': '', 'divi': divi()}
+    result = php(script, payload)
+    assert 'storage was not found' in result['error'] and result['saved'] == []
