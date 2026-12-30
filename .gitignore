@@ -1,10 +1,23 @@
-# Lokale Konfigurationsdateien mit Zugangsdaten
-config.php
-config-dev.php
+# Lokale Reste des früheren Systems (#312). Bestehende Checkouts können sie noch
+# enthalten, auch mit Zugangsdaten. Sie dürfen nicht in dieses öffentliche Repository.
+/site/config.php
+/site/config-dev.php
+/site/assets/
+/site/vendor/
+/frontend/node_modules/
+/frontend/.next/
+/frontend/out/
+/frontend/build/
+/frontend/coverage/
+/frontend/output/
+/frontend/.env*.local
+/frontend/*.pem
+/frontend/*.tsbuildinfo
+/frontend/next-env.d.ts
 
 # Abhängigkeiten und Protokolle
 /vendor/
-node_modules/
+/node_modules/
 npm-debug.log
 
 # Python test artifacts
