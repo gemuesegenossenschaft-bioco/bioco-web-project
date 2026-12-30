@@ -19,7 +19,8 @@ defaults:
 jobs:
   tests:
     name: WordPress tests
-    runs-on: ubuntu-latest
+    # Playwright 1.58.0 unterstützt Ubuntu 26.04 nicht; Pin aufheben, sobald Playwright angehoben ist.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       BIOCO_APACHE_TESTS: "1"
@@ -80,7 +81,7 @@ jobs:
 
   lint:
     name: WordPress PHP and shell lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -122,7 +123,7 @@ jobs:
 
   conformance:
     name: WordPress generation and conformance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
