@@ -475,7 +475,7 @@ python3 -m pytest -q tests/operators/wordpress_numeric_tokens.py
 ```
 
 To reproduce the dropped numeric defaults with the same installed APIs, add
-`BIOCO_NUMERIC_SOURCE_REF=63914c0428e0cd5ba8edd1db1356d5f056a9a31d`.
+`BIOCO_NUMERIC_SOURCE_REF=5a34b71dad55afd94afe5bd49c3c521b2bc3c732`.
 Both cases must fail on empty radius values before the fix. Local adoption tests
 verify payload and preservation contracts; they do not prove Divi CSS rendering.
 
