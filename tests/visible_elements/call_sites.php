@@ -240,13 +240,13 @@ foreach ($files as $path) {
             && functions_in($value)[0]['end'] === count($value) - 1;
 
     // Only an unconditional global function replaces a WordPress function of the
-    // same name. A method, a nested or a namespaced function does not.
+    // same name. So skip everything in braces and between `if (...):` and `endif`.
+    // PHP allows no declaration as the body of an `if` without either.
     if (!in_array(T_NAMESPACE, array_column($tokens, 0), true)) {
-        $depth = 0;
-        foreach ($tokens as $i => [$type, $text]) {
-            if ($text === '{' || $text === '${') $depth++;
-            elseif ($text === '}') $depth--;
-            elseif ($depth === 0 && $type === T_FUNCTION && ($tokens[$i + 1][0] ?? null) === T_STRING) $owned[strtolower($tokens[$i + 1][1])] = true;
+        for ($i = 0; isset($tokens[$i]); $i++) {
+            if (in_array($tokens[$i][1], ['{', '${'], true)) $i = closing($tokens, $i);
+            elseif ($tokens[$i][0] === T_FUNCTION && ($tokens[$i + 1][0] ?? null) === T_STRING) $owned[strtolower($tokens[$i + 1][1])] = true;
+            else $i = alternative_end($tokens, $i) ?? $i;
         }
     }
 

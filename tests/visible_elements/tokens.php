@@ -23,10 +23,23 @@ function closing(array $tokens, int $open): int {
     return count($tokens) - 1;
 }
 
+/** Index of the endif, endforeach etc. if `if (...):` or a relative starts at $start, otherwise null. */
+function alternative_end(array $tokens, int $start): ?int {
+    $ends = [T_IF => T_ENDIF, T_WHILE => T_ENDWHILE, T_FOR => T_ENDFOR, T_FOREACH => T_ENDFOREACH,
+        T_SWITCH => T_ENDSWITCH, T_DECLARE => T_ENDDECLARE];
+    $end = $ends[$tokens[$start][0] ?? 0] ?? null;
+    if ($end === null || ($tokens[$start + 1][1] ?? '') !== '(') return null;
+    $i = closing($tokens, $start + 1) + 1;
+    if (($tokens[$i][1] ?? '') !== ':') return null;
+    while (isset($tokens[$i]) && $tokens[$i][0] !== $end) $i = (alternative_end($tokens, $i) ?? $i) + 1;
+    return $i;
+}
+
 /** Index of the semicolon or closing brace that ends the statement at $start. */
 function statement_end(array $tokens, int $start): int {
     for ($i = $start; isset($tokens[$i]) && $tokens[$i][1] !== ';'; $i++) {
         if ($tokens[$i][1] === '{') return closing($tokens, $i);
+        $i = alternative_end($tokens, $i) ?? $i;
         if (in_array($tokens[$i][1], ['(', '[', '#['], true)) $i = closing($tokens, $i);
     }
     return $i;

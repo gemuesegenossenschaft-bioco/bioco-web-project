@@ -510,7 +510,19 @@ def test_registry_class_is_found_in_any_spelling(tree, one_state):
     "final class Promo_Tool { public function register_widget() {} }",
     "if (!function_exists('register_widget')) { function register_widget() {} }",
     "function bioco_declares() { function register_widget() {} }",
-], ids=["method", "conditional", "nested"])
+    # Without braces PHP allows a declaration only between a colon and an end keyword.
+    "if (false): function register_widget() {} endif;",
+    "if (true): elseif (false): function register_widget() {} endif;",
+    "if (true): else: function register_widget() {} endif;",
+    "if (false): if (true): endif; function register_widget() {} endif;",
+    "while (false): function register_widget() {} endwhile;",
+    "for (; false;): function register_widget() {} endfor;",
+    "foreach ([] as $x): function register_widget() {} endforeach;",
+    "switch (1): case 2: function register_widget() {} endswitch;",
+    "if (false): declare(ticks=1): function register_widget() {} enddeclare; endif;",
+    "declare(ticks=1): function register_widget() {} enddeclare;",
+], ids=["method", "conditional", "nested", "if", "elseif", "else", "after-inner-if", "while", "for", "foreach", "switch",
+        "declare-in-if", "declare"])
 def test_other_declaration_does_not_excuse_an_unknown_registration(tree, one_state, declaration):
     path = tree / THEME / "functions.php"
     _append(path, declaration)
@@ -519,14 +531,22 @@ def test_other_declaration_does_not_excuse_an_unknown_registration(tree, one_sta
     assert any(f"register_widget in themes/bioco-divi/functions.php:{line} wurde in keinem" in text for text in found), found
 
 
-def test_namespaced_function_does_not_excuse_an_unknown_registration(tree, one_state):
-    (tree / THEME / "tool.php").write_text("<?php\nnamespace Promo;\nfunction register_widget() {}\n")
+@pytest.mark.parametrize("code", [
+    "namespace Promo; function register_widget() {}", "namespace Promo { function register_widget() {} }",
+], ids=["statement", "block"])
+def test_namespaced_function_does_not_excuse_an_unknown_registration(tree, one_state, code):
+    (tree / THEME / "tool.php").write_text(f"<?php\n{code}\n")
     line = _append(tree / THEME / "functions.php", "if (isset($_GET['promo'])) register_widget('Promo_Widget');")
     assert any(f"register_widget in themes/bioco-divi/functions.php:{line} " in text for text in violations(tree))
 
 
 def test_owned_function_with_a_registration_like_name_is_accepted(tree):
-    _append(tree / THEME / "functions.php", "function add_bioco_note() {} if (isset($_GET['promo'])) add_bioco_note();")
+    _append(tree / THEME / "functions.php", """
+if (true): $x = 1; endif;
+if (true) { $x = 2; }
+#[Deprecated]
+function add_bioco_note() {}
+if (isset($_GET['promo'])) add_bioco_note();""")
     assert violations(tree) == []
 
 
@@ -559,6 +579,21 @@ def test_changed_code_around_a_loop_needs_a_new_review(tree):
              "foreach (getenv('X') ? ['header', 'footer', 'body'] : ['header', 'footer'] as $slot) {")
     found = violations(tree)
     assert len(found) == 2 and all("umgebende Code wurde geändert" in text for text in found), found
+
+
+def test_fingerprint_covers_the_head_of_a_loop_without_braces(tree):
+    """Otherwise its data source could change without a new review."""
+    path = tree / THEME / "functions.php"
+    code = "foreach (['a'] as $tag): $x = 1; add_shortcode($tag, '__return_true'); endforeach;"
+
+    def fingerprint():
+        sites = visible_elements._observe(tree)[1]
+        return next(site["fingerprint"] for site in sites if site["file"].endswith("functions.php") and site["type"] == "dynamic")
+
+    _append(path, code)
+    before = fingerprint()
+    _replace(path, "foreach (['a'] as", "foreach (getenv('X') ? ['b'] : ['a'] as")
+    assert fingerprint() != before
 
 
 def test_reviewed_sites_need_a_reason_and_must_exist(record):
