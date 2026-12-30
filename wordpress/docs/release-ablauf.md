@@ -29,3 +29,5 @@ Beide Befehle vergleichen vor und nach dem Release einen Fingerabdruck der redak
 - [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach jedem Staging-Release eine Freigabe anbieten
 - [#346](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/346): Stand der Seite im Dashboard anzeigen
 - [#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320): Staging-Baseline automatisch nachführen
+- [#349](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/349): Abgebrochenes Produktions-Release automatisch zurücksetzen
+- [#350](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/350): Inhalte von bioco.ch auf Knopfdruck nach Staging kopieren
