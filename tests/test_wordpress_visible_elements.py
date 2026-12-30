@@ -32,6 +32,12 @@ def tree(tmp_path):
 
 
 @pytest.fixture
+def one_state(monkeypatch):
+    """For planted code that behaves the same in every state. Saves 12 PHP processes."""
+    monkeypatch.setattr(visible_elements, "STATES", {"Seite, anonym": visible_elements.STATES["Seite, anonym"]})
+
+
+@pytest.fixture
 def record():
     return copy.deepcopy(load_record())
 
@@ -69,7 +75,7 @@ def test_unchanged_copy_is_clean_so_the_cases_below_fail_for_their_own_reason(tr
 
 # --- New registrations -----------------------------------------------------
 
-def test_new_shortcode_fails_with_name_and_location(tree):
+def test_new_shortcode_fails_with_name_and_location(tree, one_state):
     path = tree / CORE / "includes/design-system.php"
     line = _append(path, "add_action('init', function () { add_shortcode('bioco_promo', fn() => '<h2>Neu</h2>'); });")
     found = violations(tree)
@@ -90,7 +96,7 @@ def test_new_content_filter_fails_with_name_and_location(tree, callback, name):
         assert any(f"hook:the_content:{name}" in text and location in text for text in found), found
 
 
-def test_content_filter_registered_during_the_request_fails(tree):
+def test_content_filter_registered_during_the_request_fails(tree, one_state):
     _append(tree / THEME / "functions.php",
             "add_action('wp', function () { add_filter('the_content', 'bioco_late_section'); });")
     assert any("hook:the_content:bioco_late_section" in text for text in violations(tree))
@@ -112,13 +118,13 @@ def test_new_acf_block_without_divi_module_fails_with_name_and_location(tree):
     assert "block:bioco/promo" in found[0] and "bioco-core/blocks/promo/block.json" in found[0]
 
 
-def test_new_acf_block_registered_in_php_fails(tree):
+def test_new_acf_block_registered_in_php_fails(tree, one_state):
     _append(tree / CORE / "includes/helpers.php",
             "add_action('acf/init', function () { acf_register_block_type(['name' => 'promo']); });")
     assert any("block:acf/promo" in text for text in violations(tree))
 
 
-def test_new_divi_module_and_template_file_fail(tree):
+def test_new_divi_module_and_template_file_fail(tree, one_state):
     module = tree / CORE / "native-modules/promo"
     module.mkdir()
     (module / "module.json").write_text('{"name": "bioco-divi/promo"}')
@@ -131,7 +137,7 @@ def test_new_divi_module_and_template_file_fail(tree):
     assert "template:bioco-divi/page.php" in found
 
 
-def test_plugin_added_to_the_deployed_loader_is_observed(tree):
+def test_plugin_added_to_the_deployed_loader_is_observed(tree, one_state):
     plugin = tree / "web/app/mu-plugins/bioco-promo"
     plugin.mkdir()
     (plugin / "bioco-promo.php").write_text("<?php add_shortcode('bioco_promo', fn() => 'Neu');")
@@ -142,13 +148,13 @@ def test_plugin_added_to_the_deployed_loader_is_observed(tree):
     assert any("shortcode:bioco_promo" in text for text in violations(tree))
 
 
-def test_unknown_registration_function_fails_with_location(tree):
+def test_unknown_registration_function_fails_with_location(tree, one_state):
     line = _append(tree / THEME / "functions.php", "add_action('init', fn() => register_widget('Bioco_Promo'));")
     found = violations(tree)
     assert any(f"register_widget in themes/bioco-divi/functions.php:{line}" in text for text in found), found
 
 
-def test_output_while_loading_stops_the_check(tree):
+def test_output_while_loading_stops_the_check(tree, one_state):
     _append(tree / THEME / "functions.php", "echo '<p>Neu</p>';")
     with pytest.raises(RuntimeError, match="prints while it is being loaded"):
         violations(tree)
@@ -159,14 +165,14 @@ def test_output_while_loading_stops_the_check(tree):
 BODY = "if ($id && $enabled) echo '<main id=\"bioco-main-content\">';"
 
 
-def test_filter_added_inside_an_existing_divi_callback_fails(tree):
+def test_filter_added_inside_an_existing_divi_callback_fails(tree, one_state):
     line = _replace(tree / CORE / "includes/design-system.php", BODY,
                     f"add_filter('the_content', fn($html) => $html . '<h2>Neu</h2>'); {BODY}")
     found = violations(tree)
     assert any("hook:the_content:closure(" in text and f"design-system.php:{line}" in text for text in found), found
 
 
-def test_filter_added_inside_any_new_callback_fails(tree):
+def test_filter_added_inside_any_new_callback_fails(tree, one_state):
     hooks = ["get_header", "render_block_data", "et_theme_builder_template_before_header",
              "divi_module_wrapper_render", "some_hook_nobody_knows"]
     for hook in hooks:
@@ -210,18 +216,13 @@ def test_registration_call_that_no_state_reaches_fails_with_location(tree):
         assert f"{function} in themes/bioco-divi/functions.php:{line} wurde in keinem Zustand beobachtet" in found, code
 
 
-def test_second_call_on_the_same_line_cannot_hide(tree):
+def test_second_call_on_the_same_line_cannot_hide(tree, one_state):
     line = _append(tree / THEME / "functions.php",
                    "add_filter('body_class', '__return_empty_array'); if (getenv('X')) add_filter('the_content', 'x');")
     assert any(f"2-mal in themes/bioco-divi/functions.php:{line}" in text for text in violations(tree))
 
 
 # --- Side effects of the observed code --------------------------------------
-
-@pytest.fixture
-def one_state(monkeypatch):
-    """Loading happens in every state, so one is enough here."""
-    monkeypatch.setattr(visible_elements, "STATES", {"Seite, anonym": visible_elements.STATES["Seite, anonym"]})
 
 
 @pytest.mark.parametrize("code,expected", [
