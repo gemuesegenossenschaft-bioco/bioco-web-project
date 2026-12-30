@@ -29,10 +29,10 @@ SOURCES = {
 @contextmanager
 def stubborn_writer(tmp_path):
     """Yield a script that ignores SIGTERM and keeps writing, and a check that it stopped."""
-    script, beats, pid = (tmp_path / name for name in ('stubborn.sh', 'stubborn-beats', 'stubborn-pid'))
-    # Bounded, so that a failed cleanup cannot leave it running.
-    script.write_text(f'trap "" TERM\necho $$ > {pid}\n'
-                      f'for i in $(seq 200); do echo beat >> {beats}; sleep 0.05; done\n')
+    script, beats, started, stop = (tmp_path / ('stubborn-' + name) for name in ('sh', 'beats', 'started', 'stop'))
+    # Bounded and stopped by a file: its PID may already belong to another process.
+    script.write_text(f'trap "" TERM INT\n: > {started}\n'
+                      f'for i in $(seq 200); do [ -e {stop} ] && exit; echo beat >> {beats}; sleep 0.05; done\n')
 
     def assert_stopped():
         assert beats.stat().st_size > 0
@@ -41,15 +41,12 @@ def stubborn_writer(tmp_path):
         time.sleep(0.4)
         assert beats.stat().st_size == before, 'a cancelled worker still writes'
         # Both fixtures lose the lease within 0.5 s of its start; a grace period would add 3 s.
-        assert beats.stat().st_mtime - pid.stat().st_mtime < 2, 'the worker kept writing after the lost lease'
+        assert beats.stat().st_mtime - started.stat().st_mtime < 2, 'the worker kept writing after the lost lease'
 
     try:
         yield script, assert_stopped
     finally:
-        try:
-            os.kill(int(pid.read_text()), signal.SIGKILL)
-        except (FileNotFoundError, ProcessLookupError):
-            pass
+        stop.touch()
 
 
 def command(args, cwd):
@@ -90,7 +87,8 @@ def fixture(tmp_path):
         path = script.parent / name
         path.write_text('#!/bin/sh\n'
             'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
-            + ('if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & sleep 0.3; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
+            + ('if [ "${BIOCO_TEST_STUBBORN_LEADER:-0}" = 1 ]; then exec bash "$BIOCO_TEST_STUBBORN_WRITER"; fi\n'
+               'if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & sleep 0.3; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
                'if [ "${BIOCO_TEST_INVALID_STDERR:-0}" = 1 ]; then printf "rsync: \\377\\n"; printf "rsync: \\377\\n" >&2; fi\n'
                'echo "rollback=${BIOCO_RELEASE_ROLLBACK:-0}" >> "$BIOCO_TEST_EVENTS"\n'
                'if [ "${BIOCO_RELEASE_ROLLBACK:-0}" = 1 ]; then cp "$BIOCO_TEST_BASELINE" "$BIOCO_TEST_PROD_MANIFEST"; else cp "$BIOCO_TEST_CANDIDATE" "$BIOCO_TEST_PROD_MANIFEST"; fi\n' if name == 'deploy-wp-code.sh' else ''))
@@ -304,6 +302,35 @@ def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
         assert result.returncode == 1, result.stdout
         assert 'Production server lease was lost.' in result.stderr
         assert_stopped()
+
+
+def test_lease_lost_during_the_grace_period_ends_the_worker_at_once(tmp_path):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    before = marker.read_text()
+    beats, lose_lease = tmp_path / 'stubborn-beats', Path(str(events) + '.sync-started')
+    with stubborn_writer(tmp_path) as (writer, _):
+        env.update(BIOCO_TEST_STUBBORN_LEADER='1', BIOCO_TEST_STUBBORN_WRITER=str(writer))
+        process = subprocess.Popen(
+            [str(script), '--commit=' + candidate, '--expected-baseline=' + baseline,
+             '--review-evidence=' + str(review), '--apply'], env=env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True,
+            # A shell that runs the tests in the background ignores SIGINT for its children.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+        try:
+            deadline = time.monotonic() + 20
+            while not beats.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            process.send_signal(signal.SIGINT)
+            time.sleep(0.5)
+            assert process.poll() is None, 'the worker got no grace period while the lease was held'
+            lose_lease.touch()
+            stderr = process.communicate(timeout=20)[1]
+        finally:
+            process.kill()
+            process.wait()
+        assert process.returncode != 0 and 'KeyboardInterrupt' in stderr
+        assert beats.stat().st_mtime - lose_lease.stat().st_mtime < 1
+        assert marker.read_text() == before
 
 
 @pytest.mark.parametrize('rollback', [False, True])

@@ -1,5 +1,5 @@
 """Keep a server lease (staging by default) alive and publish through its locked session."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 import selectors
 import shlex
@@ -72,22 +72,30 @@ def staging_lease(ssh, name='staging'):
         lease.close()
 
 
-def has_exited(process):
-    """Observe the leader without reaping it: until then its PID and group number stay reserved."""
+def leader_state(process):
+    """Return 'running', 'succeeded' or 'failed' without reaping the leader.
+
+    Until it is reaped, its PID and group number stay reserved.
+    """
     if hasattr(os, 'waitid'):
-        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-    # macOS offers os.waitid only since Python 3.13.
-    return subprocess.run(['ps', '-o', 'stat=', '-p', str(process.pid)],
-                          capture_output=True, text=True).stdout.strip().startswith('Z')
+        state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        exited, clean = state is not None, state and (state.si_code, state.si_status) == (os.CLD_EXITED, 0)
+    else:
+        # macOS offers os.waitid only since Python 3.13. Its ps knows the exit status of a zombie.
+        fields = subprocess.run(['ps', '-o', 'stat=', '-o', 'xstat=', '-p', str(process.pid)],
+                                capture_output=True, text=True).stdout.split() or ['']
+        exited, clean = fields[0].startswith('Z'), fields[1:] == ['0']
+    return 'running' if not exited else 'succeeded' if clean else 'failed'
 
 
 def wait_for_exit(process, *, lease=None, timeout=float('inf')):
     deadline, delay = time.monotonic() + timeout, 0.001
-    while not has_exited(process) and time.monotonic() < deadline:
+    while (state := leader_state(process)) == 'running' and time.monotonic() < deadline:
         if lease:
             lease.require()
         time.sleep(delay)
         delay = min(delay * 2, 0.05)
+    return state
 
 
 def signal_group(process, number):
@@ -124,18 +132,22 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=No
                                     pass_fds=(lease.process.stdin.fileno(),) if lease else ())
         try:
             try:
-                wait_for_exit(process, lease=lease)
+                state = wait_for_exit(process, lease=lease)
                 if lease:
                     lease.require()
             except BaseException:
-                # Without the lease another release may start: no grace period.
-                if not lease or lease.process.poll() is None:
+                state = 'failed'
+                # Without the lease another release may start: no grace period, or its early end.
+                with suppress(RuntimeError):
+                    if lease:
+                        lease.require()
                     signal_group(process, signal.SIGTERM)
-                    wait_for_exit(process, timeout=3)
+                    wait_for_exit(process, lease=lease, timeout=3)
                 raise
             finally:
-                # No member outlives the command, also after a success.
-                signal_group(process, signal.SIGKILL)
+                # A success may leave a shared SSH connection behind; a failure leaves no writer.
+                if state != 'succeeded':
+                    signal_group(process, signal.SIGKILL)
                 status = process.wait()
             if status and private_label:
                 raise RuntimeError(f'Remote step failed: {private_label} (exit status {status}); '

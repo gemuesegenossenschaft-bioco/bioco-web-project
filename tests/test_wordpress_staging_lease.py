@@ -6,6 +6,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -228,9 +229,10 @@ def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
 
 @pytest.mark.parametrize('waitid', [True, False])
 @pytest.mark.parametrize('status', [0, 3])
-def test_worker_group_is_never_signalled_after_its_leader_was_reaped(tmp_path, waitid, status):
+def test_only_a_failed_command_ends_its_group_and_never_after_reaping(tmp_path, waitid, status):
+    # A successful ssh may leave a shared connection (ControlPersist) behind for other sessions.
     # A reaped leader frees its PID, so a later signal could reach an unrelated group.
-    # macOS offers os.waitid only since Python 3.13; the second case runs without it.
+    # macOS offers os.waitid only since Python 3.13; its ps then reports the exit status.
     script = """
 import os, sys
 sys.path.insert(0, 'wordpress/scripts')
@@ -246,26 +248,41 @@ def checked(pid, number):
     print('signal')
     killpg(pid, number)
 os.killpg = checked
+command = '(: > "$1/up"; exec cat) < "$1/stop" > "$1/alive" & while [ ! -e "$1/up" ]; do sleep 0.01; done; exit $2'
 try:
-    print(module.run_guarded(['sh', '-c', 'sleep 30 & echo child=$!; exit ' + sys.argv[2]],
-                             env=dict(os.environ), cwd='.'))
+    module.run_guarded(['sh', '-c', command, 'sh', *sys.argv[2:]], env=dict(os.environ), cwd='.')
 except RuntimeError as error:
     print(error)
 """
-    result = subprocess.run([sys.executable, '-c', script, str(waitid), str(status)], cwd=ROOT,
-                            text=True, capture_output=True, timeout=20)
-    assert result.returncode == 0, result.stderr
-    child = int(result.stdout.split('child=')[1].split()[0])
+    # Stand-in for the macOS ps: its xstat column is the wait status that Linux keeps in /proc.
+    (tmp_path / 'ps').write_text(f"""#!{sys.executable}
+import sys
+assert sys.argv[1:-1] == ['-o', 'stat=', '-o', 'xstat=', '-p']
+fields = open('/proc/' + sys.argv[-1] + '/stat').read().rsplit(')', 1)[1].split()
+print(fields[0], format(int(fields[-1]), 'x'))
+""")
+    (tmp_path / 'ps').chmod(0o755)
+    # The child is observed and stopped through FIFOs, never through a PID.
+    for name in ('stop', 'alive'):
+        os.mkfifo(tmp_path / name)
+    stop = os.open(tmp_path / 'stop', os.O_RDWR)
+    alive = os.open(tmp_path / 'alive', os.O_RDONLY | os.O_NONBLOCK)
     try:
+        result = subprocess.run([sys.executable, '-c', script, str(waitid), str(tmp_path), str(status)], cwd=ROOT,
+                                env=os.environ | {'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']},
+                                text=True, capture_output=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / 'up').exists()
         assert 'signal-after-reaping' not in result.stdout
-        assert 'signal\n' in result.stdout
-        assert ('Release command failed: sh' in result.stdout) == bool(status)
-        deadline = time.monotonic() + 2
-        while Path(f'/proc/{child}').exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert not Path(f'/proc/{child}').exists(), 'a background child outlived the command'
+        if status:
+            assert 'Release command failed: sh' in result.stdout
+            assert select.select([alive], [], [], 5)[0] and os.read(alive, 1) == b'', 'a child outlived the failure'
+        else:
+            assert result.stdout == ''
+            assert not select.select([alive], [], [], 0.3)[0], 'a successful command lost its background child'
     finally:
-        subprocess.run(['kill', '-9', str(child)], capture_output=True)
+        os.close(stop)
+        os.close(alive)
 
 
 def test_undecodable_sync_output_is_logged_without_failing_the_release(tmp_path):
