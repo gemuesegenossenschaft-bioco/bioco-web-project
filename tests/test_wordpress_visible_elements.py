@@ -419,6 +419,42 @@ def test_named_arguments_are_recorded_and_checked(tree, record, observed_once):
     assert len(found) == len(new) + 1 and all("hat keinen Eigentümer" in text for text in found), found
 
 
+def test_other_named_arguments_cannot_replace_the_name_or_callback(tree, one_state):
+    """`priority` and unknown names must neither excuse nor accuse the call."""
+    switch = "$hook = isset($_GET['promo']) ? 'the_title' : 'the_content'; "
+    choice = "$cb = isset($_GET['promo']) ? 'bioco_new' : 'bioco_same'; "
+    dynamic = [
+        switch + "add_filter(hook_name: $hook, callback: 'bioco_same', priority: 5);",
+        switch + "add_filter(priority: 5, hook_name: $hook, callback: 'bioco_same');",
+        switch + "add_filter($hook, 'bioco_same', priority: 5);",
+        switch + "add_filter($hook, callback: 'bioco_same', accepted_args: 1);",
+        switch + "add_filter($hook, 'bioco_same', unknown: 'the_title');",
+        switch + "add_filter(hook_name: $hook, callback: 'bioco_same', list: 'the_title');",
+        choice + "add_filter('the_title', callback: $cb, priority: 5);",
+        choice + "add_filter(callback: $cb, hook_name: 'the_title', unknown: 'bioco_same');",
+        switch + "add_shortcode(tag: $hook, callback: 'bioco_same', unknown: 'promo');",
+        switch + "register_block_type(block_type: $hook, unknown: 'bioco/promo');",
+        switch + "add_shortcode('promo', fn() => $hook . (function ($hook) { return $hook; })(1));",
+    ]
+    static = [
+        "$priority = getenv('X') ?: 5; add_filter(hook_name: 'the_title', callback: 'bioco_a', priority: $priority);",
+        "$priority = getenv('X') ?: 5; add_filter('the_title', 'bioco_b', priority: $priority);",
+        "$count = getenv('X') ?: 1; add_filter('the_title', callback: 'bioco_c', accepted_args: $count);",
+        "$args = ['title' => getenv('X')]; register_block_type(args: $args, block_type: 'bioco/promo');",
+    ]
+    # No conditions: these calls run, so each needs an owner and nothing else.
+    lines = [_append(tree / THEME / "functions.php", f"add_action('init', function () {{ {code} }});") for code in static + dynamic]
+    # PHP itself rejects an unknown name. The scanner must still read the rest.
+    unknown = _append(tree / THEME / "functions.php",
+                      "function bioco_never() { add_filter('the_title', 'bioco_d', unknown: getenv('X')); }")
+    found = violations(tree)
+    untraceable = {line for line in lines if any(f"functions.php:{line} ist nicht nachvollziehbar" in text for text in found)}
+    assert untraceable == set(lines[len(static):]), found
+    for line, name in zip(lines, ("hook:the_title:bioco_a", "hook:the_title:bioco_b", "hook:the_title:bioco_c", "block:bioco/promo")):
+        assert any(text.startswith(f"{name} (themes/bioco-divi/functions.php:{line}) hat keinen Eigentümer") for text in found), found
+    assert any(f"functions.php:{unknown} wurde in keinem Zustand beobachtet" in text for text in found), found
+
+
 def test_function_name_that_cannot_be_read_fails_with_location(tree, one_state):
     calls = [
         "function promo_1($f) { $f('promo', fn() => 'Neu'); }",

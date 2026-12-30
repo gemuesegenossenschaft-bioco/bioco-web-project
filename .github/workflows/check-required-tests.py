@@ -38,6 +38,7 @@ MANDATORY_TESTS = {
         'test_callback_reassigned_behind_a_condition_fails': (),
         'test_callback_with_one_possible_value_is_accepted': (),
         'test_named_arguments_are_recorded_and_checked': (),
+        'test_other_named_arguments_cannot_replace_the_name_or_callback': (),
         'test_function_name_that_cannot_be_read_fails_with_location': (),
         'test_php_in_a_file_with_another_extension_fails': (),
         'test_ordinary_local_closures_and_callable_parameters_are_accepted': (),

@@ -63,8 +63,11 @@ function call_arguments(array $tokens, int $open): array {
 function ordered_arguments(array $arguments, array $names): array {
     $ordered = [];
     foreach ($arguments as $position => $argument) {
-        if (($argument[0][0] ?? null) === T_STRING && ($argument[1][1] ?? '') === ':') {
+        // Even a keyword can name an argument, so the colon decides.
+        if (($argument[1][1] ?? '') === ':') {
             $position = array_search($argument[0][1], $names, true);
+            // `priority` and the like. As an array key, false would mean 0.
+            if ($position === false) continue;
             $argument = array_slice($argument, 2);
         }
         $ordered[$position] = $argument;
@@ -124,9 +127,16 @@ function is_self_contained(array $tokens): bool {
     if (in_array('$this', variables($tokens), true)) return false;
     $inner = functions_in($tokens);
     if ($inner && $inner[0]['start'] === 0 && $inner[0]['end'] === count($tokens) - 1) {
-        if ($tokens[0][0] === T_FN) return !array_diff(variables($tokens), ...array_column($inner, 'parameters'));
+        if ($tokens[0][0] === T_FN) {
+            // Every variable must be a parameter of a function around it.
+            foreach ($tokens as $i => [$type, $text]) {
+                $known = array_merge(...array_column(array_filter($inner, static fn($function) => $function['start'] <= $i && $i <= $function['end']), 'parameters'));
+                if ($type === T_VARIABLE && !in_array($text, $known, true)) return false;
+            }
+            return true;
+        }
         $body = array_search('{', array_column($tokens, 1), true);
-        return !in_array(T_USE, array_column(array_slice($tokens, 0, $body), 0), true);
+        return $body !== false && !in_array(T_USE, array_column(array_slice($tokens, 0, $body), 0), true);
     }
     // ['Name', 'method'] or [Name::class, 'method']. static::class depends on the caller.
     if (($tokens[0][1] ?? '') !== '[' || closing($tokens, 0) !== count($tokens) - 1) return false;
