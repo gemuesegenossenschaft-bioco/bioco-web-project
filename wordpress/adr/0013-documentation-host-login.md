@@ -11,9 +11,13 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
   bioco.ch are not there, so they cannot answer. Nothing changes in the routing of production.
   An alias of the main document root was rejected: an `.htaccess` in a subdirectory overrides the
   rules above it, and other applications answer before WordPress.
-- **Closed unless complete.** The front controller answers 503 if its `config.php`, WordPress,
-  the plugin or a valid `BIOCO_DOCS_HOST` is missing, or if WordPress fails. The copy from the
-  repository has no `config.php` and is therefore closed.
+- **Closed unless complete.** The front controller answers 503 if the path of WordPress, WordPress
+  itself, the plugin or a valid `BIOCO_DOCS_HOST` is missing. The path is in a text file above the
+  document root. It is read, never run, and no address leads to it.
+- **Closed until the documentation answers.** WordPress can end a request itself: installation,
+  maintenance, database error, fatal error, another plugin. Until the documentation takes over,
+  the front controller drops all output, and a shutdown function turns such an end into the same
+  503 without any header of WordPress.
 - **Way in and name belong together.** The front controller sets `BIOCO_DOCS_ENTRY`,
   `BIOCO_DOCS_HOST` in `wp-config.php` names the host. A request for that name through the main
   document root gets 404 from WordPress. A request for another name through the front controller
@@ -39,7 +43,10 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
   `DELETE` succeeds for one request only, also in MyISAM. A wrong browser uses it up too. As a
   posted field it appears in no address, log or referrer.
 - **One state cookie for each login that has begun**, so every tab arrives at its own page. A
-  browser keeps five, for one hour. The oldest gives way.
+  cookie lasts one hour. Five is the number to which each new login cleans up, not a hard limit:
+  logins begun at the same moment do not see each other and can exceed it until the next one.
+  Fixed slots would let them overwrite each other. The server keeps nothing for a begun login.
+  It stores codes only for accounts that are logged in, each valid for 60 seconds.
 - **Redirects** start with a fixed host. Only a path is taken from the request.
 - **The cookie of the own host** contains account, session token and an HMAC with its own
   purpose. It is no cookie of WordPress, and there is no second session: every request checks
@@ -59,14 +66,17 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
 
 - `WP_HOME` and `WP_SITEURL` must be fixed values and must not follow the requested host. `ABSPATH`
   and `siteurl` are the same through both ways, as the file storage of #356 requires.
+- A `Content-Security-Policy` for bioco.ch must allow the docs host in `form-action`. Otherwise the
+  browser blocks the handover, with the button too. If it only blocks inline scripts, the button
+  still works.
 - Both hosts must belong to the same domain. Otherwise browsers withhold the state cookie from the
   posted form, and every login ends in a message.
 - PHP of the own host needs the version and the account of the main site and must be allowed to
   read its directory.
 - The front controller is copied by hand and is not part of a code release. A change to it must
   be copied again.
-- If the name led to the document root of bioco.ch, WordPress would refuse it, but files and other
-  applications there would answer. It must therefore never be an alias of that directory.
+- If the name led to the document root of bioco.ch, WordPress would refuse it, but files, other
+  applications and page caches there (`advanced-cache.php`, LiteSpeed) would answer first. It must therefore never be an alias of that directory.
 - The files for certificate checks under `/.well-known/` stay reachable, also while closed.
 - A code that nobody redeems stays as a row until the next handover removes it. The row names the
   session token. Without the keys in `wp-config.php` that token opens nothing.

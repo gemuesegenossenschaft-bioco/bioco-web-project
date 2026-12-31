@@ -178,6 +178,22 @@ def test_every_tab_gets_its_own_page(site, pages):
     assert browser.docs('/giessplan/').status == 200 and not browser.states()
 
 
+def test_logins_begun_at_the_same_moment_all_arrive_and_are_cleaned_up_later(site, pages):
+    """No answer has set its cookie before the next request leaves, so no request sees the others."""
+    browser = site.client('subscriber')
+    answers = []
+    for _ in range(8):
+        started = Browser(site)
+        answers.append(started.docs('/strategie/'))
+        for cookie in started.jar:
+            browser.jar.set_cookie(cookie)
+    assert len(browser.states()) == 8
+    assert browser.redeem(handover(browser.get(answers[7].location))[1]['code']).location == site.docs + '/strategie/'
+    browser.jar.clear(DOCS, '/', SESSION)
+    browser.docs('/giessplan/')
+    assert len(browser.states()) == 5
+
+
 def test_the_number_of_open_logins_is_bounded(site, pages):
     browser = site.client('subscriber')
     first = browser.docs('/giessplan/')
@@ -349,7 +365,7 @@ def closed(response):
 
 def test_the_docs_host_is_closed_until_everything_is_in_place(site, pages):
     paths = ('/', '/giessplan/', '/wp-login.php', '/robots.txt', '/?p=1', '/feed/')
-    netloc, config = urlsplit(site.docs).netloc, site.entry / 'config.php'
+    netloc, config = urlsplit(site.docs).netloc, site.config
     admin = site.client('administrator')
 
     def all_closed():
@@ -358,8 +374,7 @@ def test_the_docs_host_is_closed_until_everything_is_in_place(site, pages):
     try:
         config.unlink()  # as copied from the repository
         assert all_closed()
-        for content in ('', '<?php return;', '<?php return [];', "<?php return '';", "<?php return 'wordpress';", "<?php return '/gibt/es/nicht';",
-                        f"<?php return '{site.root.parent}';", '<?php kaputt(', "<?php throw new Exception('x');"):
+        for content in ('', 'wordpress', '/', '/gibt/es/nicht', str(site.root.parent), f'{site.root}\n{site.root}', '\0'):
             config.write_text(content)
             assert all_closed(), content
         site.open_entry()
@@ -394,14 +409,48 @@ def test_the_docs_host_is_closed_until_everything_is_in_place(site, pages):
     assert admin.open_docs('/giessplan/').status == 200
 
 
-def test_a_missing_database_shows_nothing(site, pages):
+EARLY_ENDS = {
+    'unreachable database': {'DB_NAME': 'gibt_es_nicht'},
+    'empty database': {'DB_NAME': 'LEER'},
+    'maintenance': ('.maintenance', '<?php $upgrading = time();'),
+    'fatal error': ('wp-content/mu-plugins/ende.php', "<?php echo 'Fremd'; ini_set('memory_limit', '64M'); str_repeat('x', 1 << 30);"),
+    'exit': ('wp-content/mu-plugins/ende.php', "<?php header('Location: https://bioco.test/'); setcookie('fremd', '1'); echo 'Fremd'; while (ob_get_level()) if (!@ob_end_flush()) break; exit;"),
+    'exit of a later plugin': ('wp-content/mu-plugins/ende.php', "<?php add_action('init', function () { header('X-Fremd: 1'); wp_redirect('https://bioco.test/'); exit('Fremd'); });"),
+}
+
+
+@pytest.mark.parametrize('case', EARLY_ENDS)
+def test_wordpress_ending_early_leaves_the_host_closed(site, pages, case):
+    """Before the documentation answers, nothing of WordPress may get out."""
+    netloc, change = urlsplit(site.docs).netloc, EARLY_ENDS[case]
+    empty = site.database + '_leer'
+    site.sql(f'CREATE DATABASE {empty}', database='')
     try:
-        site.set_docs_host(urlsplit(site.docs).netloc, DB_NAME='gibt_es_nicht')
-        answer = site.client().docs('/')
-        assert answer.status in (500, 503) and not answer.location and 'gibt_es_nicht' not in answer.text
-        assert 'no-store' in answer.headers['Cache-Control'] and 'noindex' in answer.headers['X-Robots-Tag']
+        if isinstance(change, dict):
+            site.set_docs_host(netloc, DB_NAME=change['DB_NAME'].replace('LEER', empty))
+        else:
+            (site.root / change[0]).write_text(change[1])
+        for path in ('/', '/giessplan/'):
+            answer = site.client().docs(path)
+            assert closed(answer) and 'Diese Adresse ist zurzeit geschlossen.' in answer.text
+            assert 'Fremd' not in answer.text and answer.headers.get('X-Fremd') is None
     finally:
-        site.set_docs_host(urlsplit(site.docs).netloc)
+        if not isinstance(change, dict):
+            (site.root / change[0]).unlink()
+        site.set_docs_host(netloc)
+        site.sql(f'DROP DATABASE {empty}', database='')
+    assert site.client().docs('/').status == 302
+
+
+def test_a_broken_path_file_is_never_shown(site, pages):
+    for content in (str(site.root) + "'; ?>", f"return '{site.root}';", f"<?php return '{site.root}';", f'Pfad: {site.root}', '/' + 'x' * 9000):
+        site.config.write_text(content)
+        answer = site.client().docs('/')
+        assert closed(answer) and str(site.root) not in answer.text, content
+    site.config.write_text(f'{site.root}/\r\n')  # as an editor may save it
+    assert site.client().docs('/').status == 302
+    site.open_entry()
+    assert not (site.entry / 'config.php').exists() and site.entry not in site.config.parents
 
 
 def test_the_docs_name_never_opens_the_main_site(site, pages):
@@ -488,8 +537,7 @@ def test_editing_stays_on_the_main_site(site, pages):
 
 def test_the_main_site_keeps_a_way_to_read(site, pages):
     """Also while the docs host is broken, or DNS does not lead to it yet."""
-    config = (site.entry / 'config.php')
-    config.unlink()
+    site.config.unlink()
     try:
         visitor = site.client()
         ask = visitor.get('/dokumentation/giessplan/')

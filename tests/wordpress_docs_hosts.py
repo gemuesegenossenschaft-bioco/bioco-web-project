@@ -110,6 +110,7 @@ class TwoHosts(Site):
         super().__init__(directory)
         self.entry = self.root.parent / 'docs-host'
         shutil.copytree(WORDPRESS / 'deploy/docs-host', self.entry)
+        self.config = self.root.parent / 'bioco-docs-wordpress.txt'
         self.docs_port, self.docs_process = free_port(), None
         self.proxy = TLSProxy(self.root.parent, {MAIN: self.port, DOCS: self.docs_port})
         self.base = f'https://{MAIN}:{self.proxy.port}'
@@ -141,7 +142,7 @@ class TwoHosts(Site):
         raise AssertionError('PHP server of the documentation did not start')
 
     def open_entry(self, path=None):
-        (self.entry / 'config.php').write_text(f"<?php return '{path or self.root}';\n")
+        self.config.write_text(f'{path or self.root}\n')
 
     def set_docs_host(self, value, **constants):
         """None leaves the constant out."""

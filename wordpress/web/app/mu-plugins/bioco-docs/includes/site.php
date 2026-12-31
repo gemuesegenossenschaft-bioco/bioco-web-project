@@ -89,6 +89,8 @@ function bioco_docs_former_address(string $slug): ?string {
 }
 
 function bioco_docs_headers(): void {
+    // Front controller of the own host: from here on the documentation answers.
+    if (function_exists('bioco_docs_open')) bioco_docs_open();
     // Page cache plugins read this constant, LiteSpeed reads its own header.
     if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE', true);
     nocache_headers();

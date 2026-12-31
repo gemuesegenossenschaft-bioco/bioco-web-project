@@ -14,7 +14,10 @@ if (!defined('ABSPATH')) exit;
 
 const BIOCO_DOCS_CODE_KEY = 'bioco_docs_code_';
 const BIOCO_DOCS_CODE_SECONDS = 60;
-/** Logins that one browser may have open, for example several tabs. The oldest ones give way. */
+/**
+ * Logins that stay open in one browser, for example in several tabs. Each new login removes the
+ * oldest ones beyond that. Logins begun at the same moment can exceed it until the next one.
+ */
 const BIOCO_DOCS_OPEN_LOGINS = 5;
 
 /** Called by bioco_docs_answer(). Returns if the request goes on to the reading view. */

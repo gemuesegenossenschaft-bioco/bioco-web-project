@@ -79,7 +79,7 @@ def test_a_file_opens_after_the_login_and_closes_with_the_logout(site, picture):
 
 
 def test_the_main_site_shows_files_while_the_docs_host_is_closed(site, picture):
-    (site.entry / 'config.php').unlink()
+    site.config.unlink()
     try:
         reader = site.client('subscriber')
         assert reader.docs(picture.removeprefix('/dokumentation')).status == 503
