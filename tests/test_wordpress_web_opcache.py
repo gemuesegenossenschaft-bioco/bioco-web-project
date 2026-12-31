@@ -69,7 +69,8 @@ if url.endswith('/wp-json/wp/v2/users'):
     sys.exit(0)
 name = re.fullmatch(r'https://staging\.example\.test/wp-content/(bioco-opcache-[a-f0-9]{32}\.php)', url)
 probes = [path for path in Path(os.environ['BIOCO_WP_CONTENT']).iterdir()
-          if re.fullmatch(r'bioco-opcache-[a-f0-9]{32}\.php', path.name) and path.is_file() and not path.is_symlink()]
+          if re.fullmatch(r'bioco-opcache-[a-f0-9]{32}\.php', path.name) and path.is_file() and not path.is_symlink()
+          and 'biocoOpcacheToken' in path.read_text()]
 assert name and [probe.name for probe in probes] == [name[1]]
 # Without its token the uploaded probe refuses to run.
 code = "register_shutdown_function(function(){echo json_encode(['status'=>http_response_code()]);}); include $argv[1];"
@@ -238,6 +239,13 @@ def test_helper_first_removes_only_abandoned_probes(tmp_path):
         file.parent.mkdir(exist_ok=True)
         file.write_text('<?php')
     link.symlink_to(content / 'index.php')
+    # Older than its token of 5 minutes. A younger one can belong to a release that runs now.
+    for file in abandoned + kept + [directory]:
+        os.utime(file, (time.time() - 420,) * 2)
+    fresh = content / f'bioco-opcache-{"e" * 32}.php'
+    fresh.write_text('<?php')
+    os.utime(fresh, (time.time() - 290,) * 2)
+    kept.append(fresh)
     run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
     assert [file for file in abandoned if file.exists()] == []
@@ -248,7 +256,9 @@ def test_helper_first_removes_only_abandoned_probes(tmp_path):
 
 def test_helper_stops_when_abandoned_probes_cannot_be_removed(tmp_path):
     env, content, state = fake_transport(tmp_path, [SUCCESS])
-    (content / f'bioco-opcache-{"d" * 32}.php').write_text('<?php')
+    abandoned = content / f'bioco-opcache-{"d" * 32}.php'
+    abandoned.write_text('<?php')
+    os.utime(abandoned, (time.time() - 420,) * 2)
     content.chmod(0o555)
     run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
     assert run.returncode == 1

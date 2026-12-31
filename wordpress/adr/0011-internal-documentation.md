@@ -92,7 +92,7 @@ does not name the plugin. A rollback to such a commit removes the directory, bec
 older deploy tool does not know it. It first refuses symlinks, special files and unreviewed files there. Pages, trash and versions stay in the database, and
 pages stay private.
 
-**If a rollback refuses,** the marker still names the candidate. The output tells how far it got:
+**If a rollback by hand refuses,** the marker still names the candidate. The output tells how far it got:
 
 - Without the line `step=rollback-code-sync`, the check of the installed files refused. This
   attempt has changed nothing.
@@ -116,7 +116,22 @@ The message may name only the plugin directory or no path at all. To recover in 
 3. Run the same rollback again. The rollback is complete only when it prints
    `rollback-complete`: then the verification has passed and the marker names the older commit.
 
-Releases and rollbacks do not touch the file storage. Without the plugin its addresses give
+**The automatic rollback** of a failed release ([ADR 0006](0006-production-code-promotion.md))
+refuses the same entries and its last lines name the installed code, the marker and this way to
+recover. Three things differ:
+
+- The marker usually still names the older commit, because the failed release had not written its own.
+- After `Rollback refuses to remove` it still resets the caches and runs the verification, so the
+  older code is live. It counts as failed all the same.
+- Step 3 is a new command, `--rollback`, and needs its own approval. If moving the entry already
+  restored the older code, it only resets the caches, runs the verification and prints
+  `rollback-already-baseline checks=passed` instead of `rollback-complete`. The recovery is then
+  complete too. An empty `bioco-docs` directory can stay and does no harm.
+
+Releases and rollbacks do not touch the file storage. It never lies in, above or below the web
+root or `wp-content`, also after resolving links. Installing code and removing a later plugin
+only write and delete owned directories below `wp-content`. The database backup goes to
+`BIOCO_PROD_BACKUP_DIR`, which the operator chooses; it must not lie in the file storage. Without the plugin its addresses give
 nothing, and the files are there again after the next release.
 
 `wp bioco verify --runtime` fails if a page is stored as public. Production promotion requires

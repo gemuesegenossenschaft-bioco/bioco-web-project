@@ -25,6 +25,14 @@ def require_programs():
         raise ValueError('Missing local programs: ' + ', '.join(missing) + '.')
 
 
+class UnreviewedCode(ValueError):
+    """A person must look at the installed files before any command changes them."""
+
+
+class DamagedMarker(ValueError):
+    """The option exists and was read, but it names no commit."""
+
+
 class Installation:
     """One WordPress installation behind SSH, bound to a fixed public identity.
 
@@ -69,14 +77,21 @@ class Installation:
 
     def marker(self, *, bootstrap=False):
         """Read the accepted marker; bootstrap also accepts one without a commit, or none (None)."""
-        missing = " 2>/dev/null || printf 'null\\n'" if bootstrap else ''
-        value = json.loads(self.wp('option get bioco_release_marker --format=json' + missing,
-                                   label='read release marker'))
-        if bootstrap and (value is None or isinstance(value, dict) and value.get('commit') is None):
+        # WP-CLI also fails when it cannot read, and its list can then be empty without an error.
+        # Only a list with siteurl, which always exists, but without the marker proves that it is
+        # absent. Otherwise the read has failed. The word is no JSON, so no stored value looks like it.
+        missing = (' 2>/dev/null || { names=$(wp option list --field=option_name) '
+                   '&& echo "$names" | grep -qx siteurl '
+                   '&& ! echo "$names" | grep -qx bioco_release_marker && echo absent; }') if bootstrap else ''
+        text = self.wp('option get bioco_release_marker --format=json' + missing, label='read release marker')
+        if bootstrap and text == 'absent':
+            return None
+        value = json.loads(text)
+        if bootstrap and isinstance(value, dict) and value.get('commit') is None:
             return value
         if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
                 or not SHA.fullmatch(value['commit'])):
-            raise ValueError('A valid accepted release marker is required.')
+            raise DamagedMarker('A valid accepted release marker is required.')
         return value
 
     def publish_marker(self, marker):
@@ -88,8 +103,8 @@ class Installation:
 
     def manifest(self):
         prefix = 'cd ' + shlex.quote(self.content) + '; find ' + installed_sources()
-        if self.remote(prefix + ' -type l -print', label='installed code'):
-            raise ValueError('Symlink in installed owned code.')
+        if self.remote(prefix + ' ! -type f ! -type d -print', label='installed code'):
+            raise UnreviewedCode('Symlink or special file in installed owned code.')
         found = {}
         for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
             match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
