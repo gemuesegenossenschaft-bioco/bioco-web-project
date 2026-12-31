@@ -302,7 +302,7 @@ def test_one_identity_per_page_view_and_nothing_kept_in_the_browser(browser, ren
         result = submit(*[dict(payload, captchaToken='valid-token') for payload in (lost, repeated)])
         assert [r['status'] for r in result['responses']] == [200, 200]
         assert result['responses'][1]['data'] == dict(result['responses'][0]['data'], duplicate=True)
-        assert len(result['records']) == len(result['mails']) == 1
+        assert len([r for r in result['records'].values() if 'data' in r]) == len(result['mails']) == 1
     finally:
         context.close()
 
@@ -316,9 +316,13 @@ def test_conflict_text_is_a_saved_divi_field(rendered):
 
 @pytest.mark.parametrize('answer,state', [('{status:400,body:{success:false,error:"Allgemein",conflict:true}}', 'error'),
                                           ('{status:200,body:{success:true,receipt:"x",duplicate:true}}', 'success')])
-@pytest.mark.parametrize('layout', ['starter', 'no rows', 'hidden', 'visibility', 'opacity', 'other text'])
+@pytest.mark.parametrize('layout', ['starter', 'in field row', 'in field column', 'in error row', 'no rows', 'hidden', 'visibility', 'opacity', 'other text'])
 def test_already_received_always_appears_in_the_status_area(browser, rendered, answer, state, layout):
-    page, context = open_page(browser, rendered['public'])
+    # Divi lets editors move the connection, so this happens before the form scripts run.
+    move = '''<script>{const box=document.querySelector('.bioco-native-controller'),row=document.querySelector('.bioco-form-%s');
+        const column=document.createElement('div'); row.prepend(column); (%s?column:row).prepend(box);}</script>'''
+    target = {'in field row': ('fields', 'false'), 'in field column': ('fields', 'true'), 'in error row': ('state-error', 'false')}.get(layout)
+    page, context = open_page(browser, rendered['public'] + (move % target if target else ''))
     try:
         page.evaluate('''(layout)=>document.querySelectorAll('.bioco-form-state-error,.bioco-form-state-success').forEach((row)=>{
             if (layout==='no rows') row.remove();

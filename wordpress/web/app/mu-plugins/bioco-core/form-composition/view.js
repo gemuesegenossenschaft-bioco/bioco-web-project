@@ -124,11 +124,17 @@
     controls.forEach(function (input) {input.setAttribute('form', id);});
     form.biocoFormScope = scope;
     scope.addEventListener('input', function (event) {if (event.target.form === form) syncValues(form);});
+    // Rows are hidden by state. A connection saved inside one of them must not take the status area along.
+    var status = form.parentNode.querySelector('.form-message');
+    own(scope, '.bioco-form-fields, .bioco-form-state-success, .bioco-form-state-error, .bioco-form-state-pending').forEach(function (row) {
+      if (status && row.contains(status)) row.before(status);
+    });
     stateFor(form, 'idle');
     window.BiocoForms.mount({
       scope: '.bioco-form-scope', form: '#' + id,
       configFor: configFor,
       submitButtonFor: function () {return buttons[0];},
+      messageBoxFor: function () {return status;},
       onState: stateFor,
       errorText: function (json) {return errorText(form, json);},
       messageText: function (target, text, error) {

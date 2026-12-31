@@ -130,8 +130,9 @@ class DB {
     function prepare($sql,...$args) {return ['sql'=>$sql,'args'=>$args];}
     function get_results($q) {
         $this->queries++;
-        [$pattern,$offset]=$q['args']; $rows=[];
-        foreach ($GLOBALS['options'] as $key=>$value) if (preg_match('/'.$pattern.'/',$key)) $rows[]=(object)['option_value'=>serialize($value)];
+        [$pattern,$like,$offset]=$q['args']; $rows=[];
+        $part=trim(stripslashes($like),'%');
+        foreach ($GLOBALS['options'] as $key=>$value) if (preg_match('/'.$pattern.'/',$key) && str_contains(serialize($value),$part)) $rows[]=(object)['option_value'=>serialize($value)];
         return array_slice(array_reverse($rows),$offset,50);
     }
 }
@@ -142,7 +143,7 @@ require 'wordpress/web/app/mu-plugins/bioco-forms/bioco-forms.php';
 foreach ($hooks['rest_api_init'] as $callback) $callback();
 $route=$routes['bioco/v1/trial-request'];
 $responses=[];
-foreach ($scenario['items'] as $index=>$item) {if ($index && isset($scenario['later'])) {$today=$scenario['later']['today'] ?? null; $scenario['depots']=$scenario['later']['depots'] ?? $scenario['depots'];
+foreach ($scenario['items'] as $index=>$item) {if ($index && isset($scenario['later'])) {$today=$scenario['later']['today'] ?? null; if (isset($scenario['later']['rival'])) $scenario['rival']=$scenario['later']['rival']; $scenario['depots']=$scenario['later']['depots'] ?? $scenario['depots'];
     foreach (array_keys(records()) as $key) $options[$key]['created_at']=gmdate('c',strtotime($options[$key]['created_at'])-(int)($scenario['later']['seconds'] ?? 0));} $r=$route['callback'](new WP_REST_Request($item)); $responses[]=['status'=>$r->status,'data'=>$r->data];}
 foreach ($scenario['foreign'] ?? [] as $key=>$value) $options[$key]=$value;
 foreach ($hooks['admin_menu'] as $callback) if ((new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/trial-request.php')
@@ -225,7 +226,7 @@ def test_retry_succeeds_after_the_depot_list_or_the_day_changed(later):
         assert [r['status'] for r in changed['responses']] == [200, 400] and len(changed['records']) == len(changed['mails']) == 1
         assert changed['responses'][1]['data']['conflict'] is True
         assert list(changed['responses'][1]['data']['fieldErrors']) == ['submissionId']
-    new = submit(valid(), valid(submissionId='c' * 32), later=later)
+    new = submit(valid(), valid(submissionId='c' * 32, notes='Neu'), later=later)
     assert new['responses'][1]['status'] == 400 and 'conflict' not in new['responses'][1]['data']
 
 
@@ -328,6 +329,10 @@ def test_simultaneous_different_request_is_a_conflict_and_keeps_the_first():
     assert result['mails'] == []
 
 
+def requests(result):
+    return [record for record in result['records'].values() if 'data' in record]
+
+
 SAME = {'email': 'TEST@Example.test', 'name': '  Test   Person ', 'phone': '056/123-45.67', 'notes': 'Ab März oder später '}
 
 
@@ -337,8 +342,8 @@ def test_same_request_from_another_page_view_answers_with_the_first_reference(ch
     first, *others = [r['data'] for r in result['responses']]
     assert [r['status'] for r in result['responses']] == [200] * 3
     assert 'duplicate' not in first and others == [dict(first, duplicate=True)] * 2
-    assert len(result['records']) == len(result['mails']) == 1
-    record, = result['records'].values()
+    record, = requests(result)
+    assert len(result['mails']) == 1
     assert record['data']['submissionId'] == 'a' * 32 and record['data']['email'] == 'test@example.test'
     assert result['locks'] == [] and result['retries'] == 5
 
@@ -354,11 +359,56 @@ def test_any_other_detail_makes_a_new_request(changes):
     assert len(result['records']) == len(result['mails']) == 2
 
 
+@pytest.mark.parametrize('changes', [
+    {'email': 'andere@example.test'}, {'name': 'Andere Person'}, {'phone': '056 123 45 68'}, {'depot': 'Müller & Co'},
+    {'start_date': '2027-03-02'}, {'notes': 'Ab April'},
+])
+def test_an_identity_answered_as_duplicate_stays_bound_to_that_request(changes):
+    # The second page view never saw its answer and sends again, unchanged or edited.
+    second = valid(submissionId='b' * 32)
+    result = submit(valid(), second, second, dict(second, **changes))
+    first, duplicate, repeated, changed = result['responses']
+    assert duplicate == repeated and duplicate['data'] == dict(first['data'], duplicate=True)
+    assert changed['status'] == 400 and changed['data']['conflict'] is True
+    assert len(requests(result)) == len(result['mails']) == 1
+    # The binding holds no personal data and does not show up for the team.
+    binding, = [record for record in result['records'].values() if 'data' not in record]
+    assert 'Test Person' not in json.dumps(binding) and 'example.test' not in json.dumps(binding)
+    assert result['pages']['bioco-trial-requests']['html'].count('<details>') == 1
+    late = submit(valid(), second, second, later={'seconds': 50000})
+    assert [r['status'] for r in late['responses']] == [200] * 3 and len(requests(late)) == 1
+
+
+def test_an_identity_used_twice_at_the_same_time_is_bound_only_once():
+    second = valid(submissionId='b' * 32)
+    # The edited retry is stored while the duplicate with the same identity waits for its lock.
+    result = submit(valid(), second, later={'rival': dict(second, notes='Geändert')})
+    assert result['responses'][1]['status'] == 400 and result['responses'][1]['data']['conflict'] is True
+    assert len(requests(result)) == len(result['mails']) == 2 and len(result['records']) == 2
+
+
+@pytest.mark.parametrize('later', [
+    {'today': '2027-03-02'}, {'depots': []}, {'depots': [{'name': 'Umbenannt'}]}, {'depots': [{'name': 'Baden', 'status': 'draft'}]},
+    {'depots': [{'name': 'Baden', 'public': ''}]}, {'depots': [{'name': 'Baden', 'password': 'geheim'}], 'today': '2027-03-02'},
+])
+def test_same_request_is_recognized_after_midnight_or_a_depot_change(later):
+    result = submit(valid(), valid(submissionId='b' * 32), later=later)
+    assert result['responses'][1] == {'status': 200, 'data': dict(result['responses'][0]['data'], duplicate=True)}
+    assert len(requests(result)) == len(result['mails']) == 1
+    # Anything else still has to meet the current rules.
+    for changes in ({'notes': 'Anders'}, {'name': ''}, {'privacy_accept': False}):
+        other = submit(valid(), valid(submissionId='b' * 32, **changes), later=later)
+        assert other['responses'][1]['status'] == 400 and other['responses'][1]['data']['fieldErrors']
+        assert len(other['records']) == len(other['mails']) == 1
+    old = submit(valid(), valid(submissionId='b' * 32), later=dict(later, seconds=86401))
+    assert old['responses'][1]['status'] == 400 and len(old['records']) == 1
+
+
 @pytest.mark.parametrize('seconds,records', [(86400 - 60, 1), (86400 + 1, 2)])
 def test_same_request_counts_as_new_after_one_day(seconds, records):
     result = submit(valid(), valid(submissionId='b' * 32), later={'seconds': seconds})
     assert [r['status'] for r in result['responses']] == [200, 200]
-    assert len(result['records']) == len(result['mails']) == records
+    assert len(requests(result)) == len(result['mails']) == records
     # The identity of one page view stays valid without a time limit.
     assert len(submit(valid(), valid(), later={'seconds': seconds})['records']) == 1
 
@@ -367,7 +417,7 @@ def test_simultaneous_same_requests_from_two_page_views_store_and_mail_once():
     # The other page view stores and mails while this request waits for the lock.
     result = submit(valid(), rival=valid(submissionId='b' * 32, **SAME))
     assert result['responses'][0]['data'] == dict(result['rival'], duplicate=True)
-    assert len(result['records']) == len(result['mails']) == 1
+    assert len(requests(result)) == len(result['mails']) == 1
     other = submit(valid(), rival=valid(submissionId='b' * 32, notes='Andere Angaben'))
     assert len(other['records']) == len(other['mails']) == 2
 

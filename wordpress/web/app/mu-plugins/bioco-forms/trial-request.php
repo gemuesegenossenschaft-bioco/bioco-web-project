@@ -73,11 +73,14 @@ function bioco_forms_handle_trial_request(WP_REST_Request $request) {
     $id = hash('sha256', $data['submissionId']);
     // A stored request answers first: the depot list and the date may have changed since.
     $record = isset($errors['submissionId']) ? null : bioco_forms_submission_existing(BIOCO_TRIAL_REQUEST_KEY . $id, $data);
-    if (!$record && $errors) {
+    // The same request from another page view also counts after midnight or a change of the depot list.
+    if (!$record && !array_diff(array_keys($errors), ['depot', 'start_date'])) {
+        $record = bioco_forms_submission_accept_once(BIOCO_TRIAL_REQUEST_KEY, $id, $data, 'probeabo-' . $id, bioco_forms_trial_request_content($data), !$errors);
+    }
+    if (!$record) {
         return new WP_REST_Response(['success' => false, 'error' => $GLOBALS['bioco_forms_missing_fields_error'], 'fieldErrors' => $errors], 400);
     }
 
-    $record ??= bioco_forms_submission_accept_once(BIOCO_TRIAL_REQUEST_KEY, $id, $data, 'probeabo-' . $id, bioco_forms_trial_request_content($data));
     if ($record['status'] !== 'accepted') {
         // `conflict`, like `duplicate` below, lets the form say that the original request is stored; its text is saved in Divi.
         return new WP_REST_Response([

@@ -45,8 +45,9 @@ function bioco_forms_submission_accept(string $key, array $data, string $receipt
  * Like accept(), but another key with the same content within one day answers with the first receipt.
  * $content is a keyed hash, because it reaches the lock name and a query. The database lets one request
  * per content look and store at a time, and frees the lock by itself when a request ends or fails.
+ * Without $new, only a recent request with that content counts; null if there is none.
  */
-function bioco_forms_submission_accept_once(string $prefix, string $id, array $data, string $receipt, string $content): array {
+function bioco_forms_submission_accept_once(string $prefix, string $id, array $data, string $receipt, string $content, bool $new = true): ?array {
     global $wpdb;
     $lock = 'bioco_' . substr($content, 0, 48);
     if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock, 5)) !== '1') return ['status' => 'unavailable'];
@@ -60,7 +61,14 @@ function bioco_forms_submission_accept_once(string $prefix, string $id, array $d
         ));
         if ($wpdb->last_error !== '') return ['status' => 'unavailable'];
         $record = $stored === null ? [] : maybe_unserialize($stored);
-        if ($record && strtotime($record['created_at']) > time() - 86400) return $record + ['replayed' => true, 'duplicate' => true];
+        if ($record && strtotime($record['created_at']) > time() - 86400) {
+            // This key now belongs to the first request, so an edited retry is a conflict. No personal data here.
+            $same = ['status' => 'accepted', 'adapter' => 'local', 'receipt' => $record['receipt'], 'duplicate' => true,
+                'fingerprint' => bioco_forms_submission_fingerprint($data), 'created_at' => gmdate('c')];
+            if (bioco_forms_submission_insert($prefix . $id, $same)) return $same + ['replayed' => true];
+            return bioco_forms_submission_existing($prefix . $id, $data) ?? ['status' => 'unavailable'];
+        }
+        if (!$new) return null;
         return bioco_forms_submission_accept($prefix . $id, $data, $receipt, ['content' => $content]);
     } finally {
         $wpdb->reconnect_retries = $retries;
@@ -105,13 +113,14 @@ function bioco_forms_submission_admin(array $page, string $key_prefix, callable 
     global $wpdb;
     $paged = max(1, (int) ($_GET['paged'] ?? 1));
     $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT option_value FROM {$wpdb->options} WHERE option_name REGEXP %s ORDER BY option_id DESC LIMIT 50 OFFSET %d",
-        '^' . $key_prefix . '[a-f0-9]{64}$', ($paged - 1) * 50
+        "SELECT option_value FROM {$wpdb->options} WHERE option_name REGEXP %s AND option_value LIKE %s ORDER BY option_id DESC LIMIT 50 OFFSET %d",
+        // Keys of recognized duplicates carry no data.
+        '^' . $key_prefix . '[a-f0-9]{64}$', '%' . $wpdb->esc_like(serialize('data') . 'a:') . '%', ($paged - 1) * 50
     ));
     echo '<div class="wrap"><h1>' . esc_html($page['title']) . '</h1><p>' . esc_html($page['intro']) . '</p>';
     foreach ($rows as $row) {
         $record = maybe_unserialize($row->option_value);
-        if (!is_array($record) || ($record['adapter'] ?? '') !== 'local') continue;
+        if (!is_array($record) || ($record['adapter'] ?? '') !== 'local' || !isset($record['data'])) continue;
         echo '<details><summary>' . esc_html($summary($record)) . '</summary><pre>' . esc_html($details($record)) . '</pre></details>';
     }
     echo '<p><a href="' . esc_url(admin_url('tools.php?page=' . $page['slug'] . '&paged=' . ($paged + 1))) . '">' . esc_html($page['more']) . '</a></p></div>';
