@@ -80,25 +80,24 @@
     var copies = document.querySelectorAll('form[data-native-controller][data-form="trial-request"]');
     return ['bioco-form-pending', window.location.pathname, form.getAttribute('data-bioco-page'), Array.from(copies).indexOf(form)].join(':');
   }
-  /** The history entry survives a reload without any storage, so it decides. The storage also covers a later visit in this tab. */
+  /**
+   * The storage knows the latest request in this tab, the history entry also survives a reload without any storage.
+   * Both hold `<time>:<id>`, and the newer one decides: either may be out of date.
+   */
   function pendingRead(form) {
     var key = pendingKey(form);
-    var id = (window.history.state || {})[key];
-    if (id === undefined) {
-      try { id = window.sessionStorage.getItem(key); } catch (error) { /* Blocked storage. */ }
-    }
-    return /^[a-f0-9]{32}$/.test(id) ? id : '';
+    var markers = [(window.history.state || {})[key]];
+    try { markers.push(window.sessionStorage.getItem(key)); } catch (error) { /* Blocked storage. */ }
+    var latest = markers.filter(function (marker) {return /^\d{13}:([a-f0-9]{32})?$/.test(marker);}).sort().pop();
+    return latest ? latest.slice(14) : '';
   }
   /** An empty id marks the request as answered. A browser that remembers nothing still sends the request. */
   function pendingWrite(form, id) {
     var key = pendingKey(form);
     var entry = {};
-    entry[key] = id;
+    entry[key] = Date.now() + ':' + id;
     try { window.history.replaceState(Object.assign({}, window.history.state, entry), ''); } catch (error) { /* Refused. */ }
-    try {
-      if (id) window.sessionStorage.setItem(key, id);
-      else window.sessionStorage.removeItem(key);
-    } catch (error) { /* Blocked or full. */ }
+    try { window.sessionStorage.setItem(key, entry[key]); } catch (error) { /* Blocked or full. */ }
   }
   /** A retry repeats the identity, the backend then keeps a single record. */
   function identify(form) {

@@ -297,7 +297,8 @@ def test_reload_after_a_lost_answer_keeps_the_identity_until_success(browser, re
         page.reload()
         assert page.locator('[name="submissionId"]').first.input_value() not in ('', first)
         # Nothing personal is kept in the browser.
-        assert page.evaluate('JSON.stringify(sessionStorage)') == '{}'
+        stored = page.evaluate('JSON.stringify(sessionStorage)')
+        assert first not in stored and 'Test' not in stored and '056' not in stored
     finally:
         context.close()
 
@@ -401,6 +402,59 @@ def test_the_history_entry_decides_when_the_storage_changes_before_the_reload(br
         page.reload()
         fill(page)
         assert send(page, 1, 'success') == first
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('revisit', ['/?again', '/'])
+@pytest.mark.parametrize('older', ['success', 'conflict', 'pending', 'none'])
+def test_the_latest_request_in_the_tab_wins_over_an_older_history_entry(browser, rendered, older, revisit):
+    answers = {'success': '{status:200,body:{success:true,receipt:"x"}}', 'conflict': '{status:400,body:{success:false,conflict:true}}',
+               'pending': '{status:502,body:{success:false}}'}
+    page, context = open_page(browser, '', pages={'/': rendered['public'], '/?again': rendered['public']})
+    try:
+        fill(page)
+        first = None
+        if older != 'none':
+            page.evaluate('window.answers.push(' + answers[older] + ')')
+            first = send(page, 1, 'success' if older == 'success' else 'error')
+        # Another page in between makes the same URL a new history entry as well.
+        page.goto(ORIGIN + '/?between')
+        page.goto(ORIGIN + revisit)
+        fill(page)
+        page.evaluate('window.answers.push(' + answers['pending'] + ')')
+        second = send(page, 1, 'error')
+        # An unanswered request is still the same request on the next visit.
+        assert (second == first) is (older == 'pending')
+        # Back to the very first entry.
+        page.evaluate('history.go(-2)')
+        page.wait_for_function('location.search==="" && document.querySelector("[name=submissionId]")')
+        page.reload()
+        fill(page)
+        assert send(page, 1, 'success') == second
+    finally:
+        context.close()
+
+
+def test_a_new_request_replaces_an_older_unanswered_one_in_the_history(browser, rendered):
+    page, context = open_page(browser, '', pages={'/': rendered['public'], '/?again': rendered['public']})
+    try:
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        page.goto(ORIGIN + '/?again')
+        fill(page)
+        # The retry gets its answer, then the same tab sends another request that stays unanswered.
+        assert send(page, 1, 'success') == first
+        page.reload()
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        second = send(page, 1, 'error')
+        assert second != first
+        page.go_back()
+        page.reload()
+        fill(page)
+        assert send(page, 1, 'success') == second
     finally:
         context.close()
 
