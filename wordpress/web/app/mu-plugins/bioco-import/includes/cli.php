@@ -35,7 +35,7 @@ class Bioco_Import_CLI_Command {
      */
     public function editor_routing_guard($args, $assoc_args) {
         try {
-            if (wp_get_environment_type() !== 'staging') throw new RuntimeException('Editor routing guard is a staging release step.');
+            if (!function_exists('bioco_environment_is_declared_staging') || !bioco_environment_is_declared_staging()) throw new RuntimeException('Editor routing guard is a staging release step.');
             $report = bioco_import_install_editor_guard(ABSPATH, (string) ($assoc_args['backup'] ?? ''), !empty($assoc_args['apply']));
             WP_CLI::success(wp_json_encode($report));
         } catch (Throwable $error) { WP_CLI::error($error->getMessage()); }

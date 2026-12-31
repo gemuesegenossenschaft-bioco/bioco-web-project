@@ -1,5 +1,5 @@
 """Keep a server lease (staging by default) alive and publish through its locked session."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 import selectors
 import shlex
@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
 class ServerLease:
@@ -71,16 +72,52 @@ def staging_lease(ssh, name='staging'):
         lease.close()
 
 
-def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=None):
+def leader_state(process):
+    """Return 'running', 'succeeded' or 'failed' without reaping the leader.
+
+    Until it is reaped, its PID and group number stay reserved.
+    """
+    if hasattr(os, 'waitid'):
+        state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        exited, clean = state is not None, state and (state.si_code, state.si_status) == (os.CLD_EXITED, 0)
+    else:
+        # macOS offers os.waitid only since Python 3.13. Its ps knows the exit status of a zombie.
+        fields = subprocess.run(['ps', '-o', 'stat=', '-o', 'xstat=', '-p', str(process.pid)],
+                                capture_output=True, text=True).stdout.split() or ['']
+        exited, clean = fields[0].startswith('Z'), fields[1:] == ['0']
+    return 'running' if not exited else 'succeeded' if clean else 'failed'
+
+
+def wait_for_exit(process, *, lease=None, timeout=float('inf')):
+    deadline, delay = time.monotonic() + timeout, 0.001
+    while (state := leader_state(process)) == 'running' and time.monotonic() < deadline:
+        if lease:
+            lease.require()
+        time.sleep(delay)
+        delay = min(delay * 2, 0.05)
+    return state
+
+
+def signal_group(process, number):
+    """Only for a leader that was not reaped; afterwards the number may name a foreign group."""
+    try:
+        os.killpg(process.pid, number)
+    except (ProcessLookupError, PermissionError):  # macOS reports a group of zombies as EPERM.
+        pass
+
+
+def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=None, diagnostic=False):
     """Cancel the whole local transport tree on lost lease; never accept it.
 
     With private_label, remote output is never printed; a failure names only
-    that label and the exit status.
+    that label and the exit status. The result is decoded strictly, because
+    callers compare it; with diagnostic it is only log text, and an undecodable
+    byte is escaped instead of failing a step that already changed the server.
     """
     if lease:
         lease.require()
-    with (tempfile.TemporaryFile(mode='w+') as output,
-          tempfile.TemporaryFile(mode='w+') as errors,
+    with (tempfile.TemporaryFile(mode='w+', errors='backslashreplace' if diagnostic else 'strict') as output,
+          tempfile.TemporaryFile(mode='w+', errors='backslashreplace') as errors,
           tempfile.TemporaryFile(mode='w+') as source):
         # A file supplies EOF without blocking the lease monitor on a full pipe.
         if input_text is not None:
@@ -94,33 +131,36 @@ def run_guarded(argv, *, env, cwd, lease=None, input_text=None, private_label=No
                                     # coordinator is killed without cleanup.
                                     pass_fds=(lease.process.stdin.fileno(),) if lease else ())
         try:
-            while True:
+            try:
+                state = wait_for_exit(process, lease=lease)
                 if lease:
                     lease.require()
-                try:
-                    status = process.wait(timeout=0.1)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            if lease:
-                lease.require()
-            output.seek(0)
-            result = output.read()
+            except BaseException:
+                state = 'failed'
+                # Without the lease another release may start: no grace period, or its early end.
+                with suppress(RuntimeError):
+                    if lease:
+                        lease.require()
+                    signal_group(process, signal.SIGTERM)
+                    wait_for_exit(process, lease=lease, timeout=3)
+                raise
+            finally:
+                # A success may leave a shared SSH connection behind; a failure leaves no writer.
+                if state != 'succeeded':
+                    signal_group(process, signal.SIGKILL)
+                status = process.wait()
             if status and private_label:
                 raise RuntimeError(f'Remote step failed: {private_label} (exit status {status}); '
                                    'its output is withheld because it can contain private data.')
+            if status:
+                output.reconfigure(errors='backslashreplace')
+            output.seek(0)
+            result = output.read()
             if status:
                 print(result, end='', flush=True)
                 raise RuntimeError('Release command failed: ' + str(argv[0]))
             return result
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
             # Diagnostics belong in the release log, never in structured stdout
             # such as JSON inventories or the editorial fingerprint digest.
             errors.seek(0)

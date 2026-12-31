@@ -8,6 +8,14 @@ The public site already serves WordPress. This route promotes owned code after a
 2. Copy the staging script into a production script. Fixed identities are clear, but the two preflight, sync, cache, and smoke implementations would drift.
 3. Use a fixed production entry point and reuse the existing preflight, owned-code sync, web-cache reset, and route smoke commands. The wrapper adds promotion evidence, separate credentials, byte-level manifests, and a remote lease. This is the chosen design. The staging entry point remains unchanged.
 
+## Shared release module (#342)
+
+Both entry points use one implementation for the SSH connection, identity, marker, installed manifest and editorial fingerprint (`wordpress_installation.py`), source identity (`wordpress_release.py`) and the server lease (`wordpress_staging_lease.py`). Each entry point still fixes its own site and names its own credential variables. `Installation` has no default credential set, so a missing production variable stops the command and never selects another target.
+
+Production therefore follows two staging rules. A symlink in installed owned code stops the command, also for rollback. While the lease is held, every remote call and local step is cancelled as soon as the lease is lost, and the marker is written through the locked session itself (see ADR 0009).
+
+Manifests come from Git objects. Production still syncs the checkout, so the command first requires the checkout bytes to equal the candidate's Git objects. The production manifest leaves out the names that `deploy-wp-code.sh` never copies (such as `*.log` and `.env`), so an accepted baseline that contains them stays available for rollback. An owned `.gitignore` is refused, because rsync would apply its rules during the sync. New candidates must still pass the stricter staging package rules.
+
 ## Operator contract
 
 `release-wordpress-production.py` accepts full `--commit` and `--expected-baseline` SHAs, `--review-evidence=/private/path.json`, and optional `--apply`. It checks out the candidate at `HEAD` and the known `origin/wordpress` tip. Its production URL is fixed to `https://bioco.ch`; staging is fixed to `https://staging.bioco.ch`. The production and staging SSH settings are separate (`BIOCO_PROD_{HOST,USER,CONTENT,SSH_PORT}` and `BIOCO_STAGE_{HOST,USER,CONTENT,SSH_PORT}`). Apply additionally requires `BIOCO_PROD_BACKUP_DIR` outside the WordPress directory.
