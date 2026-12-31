@@ -12,7 +12,8 @@ add_action('wp_dashboard_setup', 'bioco_environment_dashboard_setup');
 
 function bioco_environment_dashboard_setup(): void {
     if (current_user_can('edit_pages')) {
-        wp_add_dashboard_widget('bioco_environment_dashboard', 'Stand der Seite', 'bioco_environment_dashboard');
+        wp_add_dashboard_widget('bioco_environment_dashboard', 'Stand der Seite', 'bioco_environment_dashboard',
+            null, null, 'normal', 'high');
     }
 }
 
