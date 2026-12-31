@@ -193,6 +193,7 @@ def test_divi_loads_the_shared_shell_with_fallback_theme_absent(
 define('ABSPATH', __DIR__);
 $GLOBALS['fixtures'] = ['enqueued' => [], 'actions' => [], 'doing_it_wrong' => []];
 function add_filter($hook, $callback, $priority = 10) { return true; }
+function is_user_logged_in() { return false; }
 function add_action($hook, $callback, $priority = 10) {
     $GLOBALS['fixtures']['actions'][$hook][] = [(int) $priority, $callback];
     return true;

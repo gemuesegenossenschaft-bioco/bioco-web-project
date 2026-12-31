@@ -3,7 +3,6 @@
 import argparse
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timezone
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,94 +10,20 @@ import re
 import shlex
 import subprocess
 import sys
-import tarfile
 import tempfile
 import uuid
 
-from wordpress_release import ROOT, OWNED, SHA, digest, git, owned_files
+from wordpress_installation import Installation, Tee, require_programs
+from wordpress_release import ROOT, SHA, digest, git, installed_paths, owned_files, package_module
 from wordpress_staging_lease import run_guarded, staging_lease
 
 
 SITE = 'https://staging.bioco.ch'
 
 
-def package_module():
-    spec = importlib.util.spec_from_file_location('release_package', ROOT / 'wordpress/scripts/release-wordpress-package.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def installed_paths(files):
-    result = {}
-    for path, entry in files.items():
-        for source, target in OWNED.items():
-            if path == source or path.startswith(source + '/'):
-                result[target + path[len(source):]] = entry['sha256']
-                break
-    return dict(sorted(result.items()))
-
-
-class Installation:
-    """One WordPress installation behind SSH, bound to a fixed public identity."""
-
-    def __init__(self, site, *, private=False):
-        self.site = site
-        self.private = private
-        host, user = (os.environ.get('BIOCO_WP_' + key, '') for key in ('HOST', 'USER'))
-        self.content = os.environ.get('BIOCO_WP_CONTENT', '')
-        port = os.environ.get('BIOCO_WP_SSH_PORT', '22')
-        if (not all(re.fullmatch(r'[A-Za-z0-9._-]+', value) and not value.startswith('-') for value in (host, user))
-                or not re.fullmatch(r'/[A-Za-z0-9._/-]+/wp-content', self.content)
-                or '..' in Path(self.content).parts
-                or not re.fullmatch(r'[0-9]{1,5}', port) or not 1 <= int(port) <= 65535):
-            raise ValueError('Unsafe release target or SSH port.')
-        self.root = self.content.removesuffix('/wp-content')
-        self.ssh = [os.environ.get('BIOCO_RELEASE_SSH_BIN', 'ssh'), '-p', port,
-                    '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', user + '@' + host]
-        self.env = dict(os.environ)
-        self.lease = None
-
-    def remote(self, command, *, input_text=None, label='remote command'):
-        return run_guarded(self.ssh + ['set -eu; ' + command], env=self.env, cwd=ROOT,
-                           lease=self.lease, input_text=input_text,
-                           private_label=label if self.private else None).strip()
-
-    def wp(self, command, *, label='WP-CLI command'):
-        return self.remote('cd ' + shlex.quote(self.root) + '; wp ' + command, label=label)
-
-    def identity(self):
-        values = self.wp('option get siteurl; wp option get home', label='site identity').splitlines()
-        if len(values) != 2 or any(value.rstrip('/') != self.site for value in values):
-            raise ValueError('Remote WordPress does not match the fixed site identity ' + self.site + '.')
-
-    def raw_marker(self):
-        return self.wp('option get bioco_release_marker --format=json')
-
-    def marker(self):
-        value = json.loads(self.raw_marker())
-        if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
-                or not SHA.fullmatch(value['commit'])):
-            raise ValueError('A valid accepted release marker is required.')
-        return value
-
-    def manifest(self):
-        sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
-        prefix = 'cd ' + shlex.quote(self.content) + '; find ' + ' '.join(shlex.quote(path) for path in sources)
-        if self.remote(prefix + ' -type l -print', label='installed code'):
-            raise ValueError('Symlink in installed owned code.')
-        found = {}
-        for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
-            match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
-            if not match or match[2] in found:
-                raise ValueError('Invalid installed code manifest.')
-            found[match[2]] = match[1]
-        return dict(sorted(found.items()))
-
-
 class Staging(Installation):
     def __init__(self, args):
-        super().__init__(SITE)
+        super().__init__(SITE, credentials='BIOCO_WP_')
         self.args = args
         resolve = os.environ.get('BIOCO_RELEASE_RESOLVE', '')
         self.env = os.environ | {'BIOCO_RELEASE_REPO_ROOT': str(ROOT), 'BIOCO_RELEASE_URL': SITE,
@@ -123,17 +48,11 @@ class Staging(Installation):
                 'plugins': sorted(({'name': p['name'], 'version': p['version'], 'status': p['status']}
                     for p in plugins if p['status'] not in ('must-use', 'dropin')), key=lambda p: p['name'])}
 
-    def fingerprint(self):
-        code = (ROOT / 'wordpress/scripts/editorial-fingerprint.php').read_text().removeprefix('<?php')
-        value = self.wp('eval ' + shlex.quote(code))
-        if not re.fullmatch(r'[0-9a-f]{64}', value):
-            raise ValueError('Invalid editorial fingerprint.')
-        return value
-
     def step(self, name, argv):
         self.evidence['step'] = name
         print('step=' + name + ' status=running', flush=True)
-        print(run_guarded(argv, env=self.env, cwd=ROOT, lease=self.lease), end='', flush=True)
+        print(run_guarded(argv, env=self.env, cwd=ROOT, lease=self.lease,
+                          diagnostic=True), end='', flush=True)
         self.evidence.setdefault('gates', {})[name] = 'passed'
 
     def persist_receipt(self):
@@ -197,16 +116,9 @@ class Staging(Installation):
                 or Path(backup).is_relative_to(Path(self.root))):
             raise ValueError('Backup path must be private and outside WordPress.')
         self.env['BIOCO_RELEASE_BACKUP_DIR'] = backup
-        extracted = temporary / 'source'
-        extracted.mkdir()
         # verify() checked every member against Git. The private directory is
         # not caller supplied and is never shared between concurrent releases.
-        with tarfile.open(directory / 'package.tar.gz') as archive:
-            archive.extractall(extracted, filter='data')
-        deploy = extracted / 'wordpress/scripts/deploy-wp-code.sh'
-        deploy.parent.mkdir(parents=True)
-        deploy.write_bytes(git('show', self.args.commit + ':wordpress/scripts/deploy-wp-code.sh', binary=True))
-        deploy.chmod(0o700)
+        deploy = package.extract(self.args.commit, directory, temporary / 'source')
         self.env.update(BIOCO_RELEASE_DEPLOY_SCRIPT=str(deploy), BIOCO_RELEASE_PREFLIGHT_COMMAND='/usr/bin/true',
                         BIOCO_RELEASE_TIMESTAMP=self.evidence['timestamp'],
                         BIOCO_RELEASE_LOG_DIR=str(temporary / 'worker-logs'))
@@ -224,7 +136,7 @@ class Staging(Installation):
             self.persist_receipt()
             before = self.fingerprint()
             if repeat:
-                self.wp('bioco verify --runtime')
+                self.wp('bioco verify --runtime', diagnostic=True)
                 self.step('smoke', [os.environ.get('BIOCO_RELEASE_RENDER_GATE', str(ROOT / 'tests/wordpress-staging-render-gate.sh'))])
             else:
                 self.step('code-and-runtime', ['bash', str(ROOT / 'wordpress/scripts/stage-wordpress-code.sh'),
@@ -247,28 +159,10 @@ class Staging(Installation):
                 marker['backup'] = backup.rstrip('/') + '/' + self.evidence['timestamp'] + '-' + self.args.commit + '.sql'
                 marker['receipt'] = self.receipt_path
                 self.evidence['step'] = 'release-marker'
-                command = 'set -eu; cd ' + shlex.quote(self.root) + '; wp option update bioco_release_marker ' \
-                    + shlex.quote(json.dumps(marker, separators=(',', ':'))) + ' --format=json >/dev/null'
-                lease.publish(command)
-                if self.marker() != marker:
-                    raise ValueError('Published staging marker was not retained.')
+                self.publish_marker(marker)
             self.evidence['status'] = 'success'
             self.persist_receipt()
             print(('release-already-staged' if repeat else 'release-complete') + ' commit=' + self.args.commit)
-
-
-class Tee:
-    def __init__(self, stream, log):
-        self.stream, self.log = stream, log
-
-    def write(self, text):
-        self.stream.write(text)
-        self.log.write(text)
-        self.flush()
-
-    def flush(self):
-        self.stream.flush()
-        self.log.flush()
 
 
 def main():
@@ -282,6 +176,8 @@ def main():
         raise ValueError('Release requires the fixed staging identity ' + SITE)
     if not SHA.fullmatch(args.commit) or not SHA.fullmatch(args.expected_baseline):
         raise ValueError('Candidate and expected baseline must be full lowercase Git SHAs.')
+    # Outside the failure handling below, which reads the installed code over SSH.
+    require_programs()
     stage = Staging(args)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     stage.evidence['timestamp'] = stamp

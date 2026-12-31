@@ -462,6 +462,7 @@ def _run_core_enqueue_hook(hook_name: str) -> dict:
         "$GLOBALS['BIOCO_ACTIONS'] = [];\n"
         "$GLOBALS['BIOCO_INLINE_STYLES'] = [];\n"
         "function add_filter($hook, $callback, $priority = 10) { return true; }\n"
+        "function is_user_logged_in() { return false; }\n"
         "function add_action($hook, $callback, $priority = 10) {\n"
         "    $GLOBALS['BIOCO_ACTIONS'][$hook][] = [(int) $priority, $callback];\n"
         "    return true;\n"

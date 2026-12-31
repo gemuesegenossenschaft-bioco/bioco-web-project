@@ -32,7 +32,7 @@ Options:
   --help          Show this help.
 
 Safety:
-  Only the four bioco mu-plugin directories, the two bioco theme directories,
+  Only the five bioco mu-plugin directories, the two bioco theme directories,
   the top-level bioco loader, and the importer content-seed directory are
   transferred. WordPress core, uploads, regular plugins, Divi, and foreign
   themes are never synced or deleted.
@@ -149,6 +149,7 @@ local_sources=(
   "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-core"
   "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-content"
   "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-forms"
+  "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-docs"
   "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-import"
   "${WORDPRESS_DIR}/web/app/themes/bioco"
   "${WORDPRESS_DIR}/web/app/themes/bioco-divi"
@@ -220,6 +221,7 @@ sync_owned_dir() {
     "${wp_content}/mu-plugins/bioco-core"|\
     "${wp_content}/mu-plugins/bioco-content"|\
     "${wp_content}/mu-plugins/bioco-forms"|\
+    "${wp_content}/mu-plugins/bioco-docs"|\
     "${wp_content}/mu-plugins/bioco-import"|\
     "${wp_content}/mu-plugins/bioco-import/content-seed"|\
     "${wp_content}/themes/bioco"|\
@@ -244,6 +246,7 @@ sync_file() {
 sync_owned_dir "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-core" "${wp_content}/mu-plugins/bioco-core"
 sync_owned_dir "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-content" "${wp_content}/mu-plugins/bioco-content"
 sync_owned_dir "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-forms" "${wp_content}/mu-plugins/bioco-forms"
+sync_owned_dir "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-docs" "${wp_content}/mu-plugins/bioco-docs"
 sync_owned_dir "${WORDPRESS_DIR}/web/app/mu-plugins/bioco-import" "${wp_content}/mu-plugins/bioco-import"
 sync_owned_dir "${WORDPRESS_DIR}/web/app/themes/bioco" "${wp_content}/themes/bioco"
 sync_owned_dir "${WORDPRESS_DIR}/web/app/themes/bioco-divi" "${wp_content}/themes/bioco-divi"
@@ -291,6 +294,7 @@ verify_remote_file "mu-plugin loader is present" "${wp_content}/mu-plugins/bioco
 verify_remote_file "bioco-core main file is present" "${wp_content}/mu-plugins/bioco-core/bioco-core.php"
 verify_remote_file "bioco-content main file is present" "${wp_content}/mu-plugins/bioco-content/bioco-content.php"
 verify_remote_file "bioco-forms main file is present" "${wp_content}/mu-plugins/bioco-forms/bioco-forms.php"
+verify_remote_file "bioco-docs main file is present" "${wp_content}/mu-plugins/bioco-docs/bioco-docs.php"
 verify_remote_file "bioco-import main file is present" "${wp_content}/mu-plugins/bioco-import/bioco-import.php"
 
 local_seed_count="$(find "${WORDPRESS_DIR}/content-seed" -maxdepth 1 -type f -name '*.json' | wc -l | tr -d '[:space:]')"

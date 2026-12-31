@@ -387,4 +387,9 @@ function bioco_import_run_runtime_verify(array $seeds, array &$report) {
     foreach ($seeds as $seed) {
         bioco_import_verify_runtime_page($seed, $report);
     }
+    // The plugin answers for itself. The deploy step already fails if it is missing.
+    if (!function_exists('bioco_docs_exposure')) return;
+    foreach (bioco_docs_exposure() as $detail) {
+        bioco_import_report_row($report, 'dokumentation', '', '', 'runtime-corrupt', $detail);
+    }
 }

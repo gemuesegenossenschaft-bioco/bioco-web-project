@@ -25,6 +25,7 @@ wordpress/
 │       │   ├── bioco-core/      # theme-agnostic blocks + ACF + shared helpers + block CSS (#101)
 │       │   ├── bioco-content/   # CPTs (event, bioco_group)
 │       │   ├── bioco-forms/     # form REST handlers, Turnstile, DOI, mail
+│       │   ├── bioco-docs/      # internal documentation at /dokumentation/, login required (ADR 0011)
 │       │   └── bioco-import/    # JSON seeds -> section plan -> native Divi blocks
 │       └── themes/
 │           ├── bioco/           # fallback/reference block theme (theme.json token source only)
@@ -64,6 +65,8 @@ cp .env.example .env   # fill DB + salts (https://roots.io/salts.html)
 ```
 
 ## Deploy to staging
+How code moves from staging to production (German): [`docs/release-ablauf.md`](docs/release-ablauf.md).
+
 The single entry point is `scripts/release-wordpress-staging.sh`; follow
 `RUNBOOK-SOFTACULOUS.md`. Local runs and `.github/workflows/deploy-wordpress-staging.yml` invoke the
 same implementation. Dry-run is the default; `--apply` performs database backup, owned-code sync,

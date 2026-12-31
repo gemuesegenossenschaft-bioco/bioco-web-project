@@ -170,6 +170,24 @@ def verify(commit, directory):
     return receipt
 
 
+def extract(commit, directory, source):
+    """Unpack a package that verify() accepted into the new private directory source.
+
+    Returns the deploy script of the same commit, placed next to the package files.
+    """
+    source.mkdir()
+    # The archive stores no file times. Keeping its zero would freeze the asset
+    # versions made from filemtime() and, with timestamp validation, bypass OPcache.
+    with tarfile.open(directory / 'package.tar.gz') as archive:
+        archive.extractall(source, filter=lambda member, path:
+                           tarfile.data_filter(member, path).replace(mtime=None))
+    deploy = source / 'wordpress/scripts/deploy-wp-code.sh'
+    deploy.parent.mkdir(parents=True)
+    deploy.write_bytes(git('show', commit + ':wordpress/scripts/deploy-wp-code.sh', binary=True))
+    deploy.chmod(0o700)
+    return deploy
+
+
 def github(endpoint, *, binary=False):
     response = subprocess.run([os.environ.get('BIOCO_PACKAGE_GH_BIN', 'gh'), 'api',
                                'repos/' + REPOSITORY + '/' + endpoint],

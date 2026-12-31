@@ -8,8 +8,9 @@ Common metadata:
 
 - Source: https://staging.bioco.ch (Divi theme 5.11.0, ET_BUILDER_VERSION 5.11.0)
 - Captured: 2026-09-16 22:09-22:12 UTC
-- Repository commit at capture: 5fa3519dd4ad01fb5ba9eb82ec3fa6e97c7c6326
-  (deployed to staging as release marker 5fa3519dd4ad01fb5ba9eb82ec3fa6e97c7c6326)
+- Repository commit at capture: 9f6224ae7711c93124bdeecce2b5ee36a4a8c338
+  (ID after the history rewrite in #232; the staging release marker then held the
+  commit's previous ID)
 - Capturing operator: OpenCode Zen (opencode/glm-5.3-flash) release run
 - Secret scan: inspected for api_key / et_license / license / token / password /
   secret markers before commit; none found. `et_google_api_settings` in the theme

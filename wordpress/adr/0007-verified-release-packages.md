@@ -1,6 +1,6 @@
 # Verified WordPress release packages
 
-Scope: #280, part of #226 and delivery plan #278. This decision adds package creation and evidence verification. Staging consumption is #281; concurrent editing is blocked by #282. Existing release commands retain their full preflight and editorial guards.
+Scope: #280, part of #226 and delivery plan #278. This decision adds package creation and evidence verification. Staging consumption is #281, production consumption #343 ([ADR 0006](0006-production-code-promotion.md)); concurrent editing is blocked by #282. The release commands retain their editorial guards.
 
 ## Choice
 

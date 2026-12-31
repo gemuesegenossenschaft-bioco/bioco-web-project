@@ -1,0 +1,39 @@
+:root { --green: #1b5e20; --bg: #f5f1e8; --text: #1a1a1a; --muted: #4a4a4a; --line: #d5d2c8; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: var(--text); font: 1rem/1.6 system-ui, sans-serif; }
+a { color: var(--green); }
+a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #ff8c00; outline-offset: 2px; }
+.skip { position: absolute; left: -999rem; }
+.skip:focus { left: 1rem; top: 1rem; background: #fff; padding: .5rem; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .75rem 1rem; background: var(--bg); border-bottom: 1px solid var(--line); }
+header .home { font-weight: 700; text-decoration: none; }
+header form { display: flex; gap: .5rem; align-items: center; flex: 1 1 16rem; min-width: 0; max-width: 32rem; }
+header input { flex: 1 1 0; width: 0; min-width: 0; }
+input, button { font: inherit; padding: .4rem .6rem; border: 1px solid var(--muted); border-radius: 4px; background: #fff; }
+button { background: var(--green); border-color: var(--green); color: #fff; }
+main { padding: 1rem; min-width: 0; }
+main h1, main h2, main h3 { line-height: 1.25; scroll-margin-top: 1rem; }
+.meta, small { color: var(--muted); }
+.actions { display: flex; gap: 1.25rem; }
+.actions .edit { font-weight: 700; }
+.notice { background: #fff4e0; border-left: 4px solid #ff8c00; padding: .5rem .75rem; }
+.toc { border: 1px solid var(--line); padding: .75rem 1rem; }
+.toc ul { margin: .25rem 0 0; padding-left: 1.25rem; }
+article { overflow-wrap: break-word; }
+article img { max-width: 100%; height: auto; }
+article pre { overflow-x: auto; background: var(--bg); padding: .75rem; }
+article figure { margin: 1rem 0; overflow-x: auto; }
+article table { border-collapse: collapse; }
+article td, article th { border: 1px solid var(--line); padding: .4rem .6rem; text-align: left; vertical-align: top; }
+#seiten { padding: 1rem; background: var(--bg); }
+#seiten ul { list-style: none; margin: 0 0 1rem; padding: 0; }
+#seiten li a { display: block; padding: .35rem .5rem; text-decoration: none; }
+#seiten a[aria-current] { font-weight: 700; background: #fff; }
+#seiten summary { font-weight: 700; cursor: pointer; padding: .25rem 0; }
+@media (min-width: 60rem) {
+    .to-nav { display: none; }
+    .layout { display: grid; grid-template-columns: 17rem minmax(0, 52rem); min-height: 90vh; }
+    #seiten { grid-column: 1; grid-row: 1; }
+    main { grid-column: 2; grid-row: 1; padding: 1rem 2rem; }
+}
+@media print { header, #seiten, .actions, .toc { display: none; } }
