@@ -236,6 +236,16 @@ def test_failed_check_after_the_rollback_does_not_skip_the_others(release):
     assert release.code() == release.before and release.marker() == release.previous
 
 
+def test_deploy_tool_failure_after_the_last_file_still_resets_the_caches(release):
+    release.on('before-smoke-1', 'exit 1')
+    release.on('after-sync-18', 'exit 1')
+    result = release.run()
+    assert result.returncode == 1 and 'Automatischer Rollback: gescheitert: code: ' in result.stderr
+    assert 'Der Code stimmt' in result.stderr
+    assert {'cache-2', 'web-cache-2', 'runtime-2', 'smoke-2'} <= set(release.log())
+    assert release.code() == release.before and release.marker() == release.previous
+
+
 @pytest.mark.parametrize('kind', ['file', 'symlink'])
 def test_rollback_leaves_unreviewed_code_to_a_person(release, kind):
     foreign = Path(release.env['BIOCO_PROD_CONTENT']) / 'themes/bioco/foreign.php'

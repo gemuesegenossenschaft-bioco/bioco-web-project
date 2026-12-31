@@ -239,7 +239,14 @@ class AutomaticRollback:
                    if not self.interrupted_transfer(path)]
         if unknown:
             fail('Rollback refuses code outside the candidate/baseline manifests: ' + ', '.join(unknown[:5]) + '.')
-        restore_code(prod, self.script, self.baseline, self.candidate)
+        try:
+            restore_code(prod, self.script, self.baseline, self.candidate)
+        except Exception as problem:
+            prod.lease.require()
+            problems.append('code: ' + str(problem))
+            if prod.manifest() != self.baseline:
+                return
+            # Only a check of the deploy tool failed. The restored code still needs its caches reset.
         # Run all of them: a failed marker or object cache must not skip the web cache reset.
         for name, check in [('release marker', lambda: self.restore_marker(previous)),
                             *checks(prod, 'rollback-'), ('final code', self.verify_code)]:

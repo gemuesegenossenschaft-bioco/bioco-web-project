@@ -610,7 +610,8 @@ def test_marker_is_published_through_the_locked_session(tmp_path, rollback):
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
     assert result.returncode == 0, result.stderr + result.stdout
     updates = [line for line in events.read_text().splitlines() if 'wp option update' in line]
-    assert len(updates) == 2 and all(line.startswith('lease:') for line in updates)
+    # A failed promotion also tries to record its automatic rollback.
+    assert len(updates) == (2 if rollback else 3) and all(line.startswith('lease:') for line in updates)
     assert json.loads(marker.read_text())['commit'] == (baseline if rollback else candidate)
 
 
