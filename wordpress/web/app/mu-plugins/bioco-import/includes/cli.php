@@ -248,6 +248,14 @@ class Bioco_Import_CLI_Command {
      * Variablen-Modi bemerkt der Befehl nicht. Auf einer schon umgestellten Seite
      * wird nur der Cache geleert.
      *
+     * ## RÜCKWEG
+     *
+     * --apply nennt die Nummer der Revision mit dem alten Stand. WordPress kann den
+     * Knopf «Wiederherstellen» für genau diese Revision sperren. Dann nicht eine ältere
+     * wählen, sondern:
+     *
+     *     wp eval 'wp_restore_post_revision(<Revision>);' --user=<Administrator>
+     *
      * @subcommand timeline-layout
      * @when after_wp_load
      */
