@@ -49,7 +49,9 @@ require $file;
 # The documentation stores files in the home directory of the hosting account. PHP runs
 # here without the original function, so that the parent of the site can play that part.
 PHP = ['php', '-d', 'disable_functions=posix_getpwuid']
-ACCOUNT_HOME = "function posix_getpwuid($id) { return ['dir' => 'HOME']; }\n"
+# A test may also start plain PHP. It then has no storage, so it cannot write to a real home.
+ACCOUNT_HOME = ("if (function_exists('posix_getpwuid')) { define('BIOCO_DOCS_FILES_DIR', 'HOME'); }"
+                " else { function posix_getpwuid($id) { return ['dir' => 'HOME']; } }\n")
 
 INSTALL = r'''<?php
 define('WP_INSTALLING', true);
