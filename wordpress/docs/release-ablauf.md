@@ -17,15 +17,32 @@ Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`]
 
 - **Paket:** Produktion installiert das CI-Paket, das auf Staging lief. Der Befehl lädt es herunter, prüft es wie Staging und vergleicht die Prüfsumme mit dem Staging-Marker. Fehlt das Paket, ist es abgelaufen oder weicht die Prüfsumme ab, bricht er vor dem ersten Schreibzugriff ab. GitHub bewahrt Pakete 30 Tage auf.
 - **Marker:** Nach dem Release stehen in WordPress unter anderem Commit, Zeitpunkt, Paket-Prüfsumme und Validierungs-ID.
-- **Rollback:** `--rollback` stellt den akzeptierten Code aus Git wieder her. Dafür braucht es kein Paket, `--package-run-id` entfällt. Ein eigenes Plugin, das dieser Stand noch nicht enthält, wird dabei entfernt ([ADR 0011](../adr/0011-internal-documentation.md)). Auch hier schreibt erst `--apply`.
+- **Automatischer Rollback:** Scheitert der Release, nachdem die Installation begonnen hat, stellt derselbe Lauf den vorherigen Code wieder her ([Einzelheiten](#wenn-ein-produktions-release-scheitert)). Die Freigabe eines Releases schliesst diesen Rollback auf die gezeigte Baseline ein. Die Vorschau nennt sie als `automatic_rollback_to`.
+- **Rollback von Hand:** Er braucht eine eigene Freigabe. `--rollback` stellt den akzeptierten Code aus Git wieder her. Dafür braucht es kein Paket, `--package-run-id` entfällt. Ein eigenes Plugin, das dieser Stand noch nicht enthält, wird dabei entfernt ([ADR 0011](../adr/0011-internal-documentation.md)). Auch hier schreibt erst `--apply`.
 
 Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflows/deploy-wordpress-production.yml). Er wird von Hand auf dem Branch `wordpress` gestartet und kann `--containment-evidence` nicht übergeben. Er ist noch nie gelaufen, und seine GitHub-Umgebung hat noch keine Secrets. Über GitHub lässt sich Produktion deshalb heute nicht aktualisieren ([#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344)).
 
 ## Während eines Releases nicht speichern
 
-Beide Befehle vergleichen vor und nach der Installation einen Fingerabdruck ausgewählter redaktioneller Daten. Erkennen sie eine Änderung, gilt der Release als gescheitert: Der bisherige Release-Marker bleibt stehen, der neue Code kann aber schon installiert sein. Vor dem nächsten Versuch muss jemand den Stand prüfen.
+Beide Befehle vergleichen vor und nach der Installation einen Fingerabdruck ausgewählter redaktioneller Daten. Erkennen sie eine Änderung, gilt der Release als gescheitert. Die gespeicherte Änderung bleibt erhalten.
+
+- **Produktion:** Der Lauf stellt den vorherigen Code wieder her. Wer auch während des Rollbacks speichert, hält ihn nicht auf.
+- **Staging:** Der bisherige Release-Marker bleibt stehen, der neue Code kann aber schon installiert sein. Vor dem nächsten Versuch muss jemand den Stand prüfen.
 
 Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderung kann also auch unbemerkt bleiben.
+
+## Wenn ein Produktions-Release scheitert
+
+Der Lauf endet immer rot, auch nach einem gelungenen Rollback. Die letzten Zeilen nennen den Fehler, das Ergebnis des Rollbacks, den installierten Code, den Release-Marker und den nächsten Schritt.
+
+- **Rollback abgeschlossen:** Der vorherige Code läuft wieder. Cache, Laufzeitprüfung und Smoke-Test sind bestanden. Der Marker nennt wieder den vorherigen Commit, dazu in `rolled_back_from` den gescheiterten und in `timestamp` den Zeitpunkt. Von diesem Stand aus ist ein neuer Release möglich.
+- **Rollback gescheitert:** bioco.ch sofort prüfen. Installierten Code und Marker nennt die Meldung. Stimmt der Code nicht, braucht es einen Rollback von Hand mit eigener Freigabe.
+- **Sperre verloren:** Der Lauf schreibt nichts mehr und meldet nur den Stand. Zuerst klären, ob ein anderer Release läuft.
+- **Fremde Dateien im eigenen Code:** Der Lauf löscht sie nicht. Der Rollback scheitert und nennt sie.
+
+Der Rollback ändert nur eigenen Code und den Release-Marker. Texte, Anmeldungen und Bestellungen bleiben unberührt, eine Datenbank-Sicherung spielt er nie ein. Ist er nicht möglich, bricht der Befehl schon vor dem ersten Schreibzugriff ab.
+
+Ein Abbruch von Hand löst denselben Rollback aus, mit Ctrl-C, SIGTERM oder beim Schliessen des Terminals. Weitere solche Signale halten ihn nicht auf. Grenze: Bricht jemand den Workflow in GitHub ab oder läuft seine Zeit ab, beendet GitHub den Befehl nach rund 10 Sekunden. Das reicht für einen Rollback meist nicht. Dasselbe gilt für `kill -9` oder einen Absturz des Rechners. Danach kann gemischter Code installiert sein, und es braucht den Rollback von Hand. Einen laufenden Produktions-Release darum nicht abbrechen.
 
 ## Geplant, noch nicht vorhanden
 
@@ -35,5 +52,4 @@ Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderu
 - [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach einem Staging-Release mit geändertem ausgeliefertem Code eine Freigabe anbieten
 - [#346](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/346): Stand der Seite im Dashboard anzeigen
 - [#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320): Staging-Baseline automatisch nachführen
-- [#349](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/349): Abgebrochenes Produktions-Release automatisch zurücksetzen
 - [#350](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/350): Inhalte von bioco.ch auf Knopfdruck nach Staging kopieren
