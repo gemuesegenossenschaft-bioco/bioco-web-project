@@ -363,7 +363,7 @@ def real_sync_fixture(tmp_path):
     script, env, *_, review, _, _ = fixture(tmp_path)
     repo = script.parents[2]
     shutil.copy2(ROOT / 'wordpress/scripts/deploy-wp-code.sh', script.parent / 'deploy-wp-code.sh')
-    for plugin in ('core', 'content', 'forms', 'import'):
+    for plugin in ('core', 'content', 'forms', 'docs', 'import'):
         (repo / f'wordpress/web/app/mu-plugins/bioco-{plugin}/bioco-{plugin}.php').write_text('<?php\n')
     # Copied by the sync, although new releases may not contain it.
     (repo / CORE / 'accepted.sql').write_text('$Format:%H$\n')

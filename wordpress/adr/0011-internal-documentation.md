@@ -45,7 +45,7 @@ host (#358) follow.
 `bioco-docs` is an owned directory in package, sync, verification and OPcache reset. Commits
 from before #355 lack it: `may_be_absent()` accepts that only while the loader of that commit
 does not name the plugin. A rollback to such a commit removes the directory, because the
-older deploy tool does not know it. Pages, trash and versions stay in the database, and
+older deploy tool does not know it. It first refuses symlinks and unreviewed files there. Pages, trash and versions stay in the database, and
 pages stay private.
 
 `wp bioco verify --runtime` fails if a page is stored as public. Production promotion requires

@@ -109,6 +109,11 @@ for last; do :; done
 case "$*" in
   *stage.test*) export BIOCO_TEST_HOST={stage_host} ;;
   *) export BIOCO_TEST_HOST={prod_host} TEST_SITE_URL=https://bioco.ch
+     # Each test may act right before a command, while the rollback holds its lease.
+     case "$last" in
+       *" -type l "*) if [ -f {prod_host}/holder ] && [ -x {tmp_path}/before-check ]; then {tmp_path}/before-check; fi ;;
+       *"rm -rf -- "*) if [ -x {tmp_path}/before-removal ]; then {tmp_path}/before-removal; fi ;;
+     esac
      case "$last" in *"wp option update"*) export BIOCO_TEST_LEASE_OWNER="$(cat {prod_host}/holder)" ;; esac ;;
 esac
 exec {bins}/ssh "$@"
@@ -159,6 +164,35 @@ def test_production_first_release_and_rollback_leave_exactly_the_baseline(produc
     assert installed(host) == before
     assert not (host / 'site/wp-content/mu-plugins/bioco-docs').exists()
     assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+
+@pytest.mark.parametrize('command, message', [
+    ('ln -s {outside} {docs}/link', 'Symlink in installed owned code'),
+    ('echo changed > {docs}/bioco-docs.php', 'refuses to remove unreviewed files')], ids=['symlink', 'changed-file'])
+def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(production, tmp_path, command, message):
+    """It appears after the older code is back, just before the directory would go."""
+    promote, host, _, candidate = production
+    assert promote('--apply').returncode == 0
+    docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
+    hook = tmp_path / 'before-check'
+    hook.write_text(f'#!/bin/sh\ngrep -q bioco-docs {loader} || {command.format(outside=tmp_path, docs=docs)}\n')
+    hook.chmod(0o755)
+    result = promote('--rollback', '--apply')
+    assert result.returncode != 0 and message in result.stderr, result.stderr
+    assert (docs / 'bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+
+
+def test_lost_lease_cancels_the_removal_of_a_later_plugin(production, tmp_path):
+    promote, host, _, candidate = production
+    assert promote('--apply').returncode == 0
+    hook = tmp_path / 'before-removal'
+    hook.write_text(f'#!/bin/sh\nkill -9 "$(cat {host}/holder)"\nsleep 5\n')
+    hook.chmod(0o755)
+    result = promote('--rollback', '--apply')
+    assert result.returncode != 0 and 'Production server lease was lost.' in result.stderr, result.stderr
+    assert (host / 'site/wp-content/mu-plugins/bioco-docs/bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
 
 
 def test_production_requires_the_documentation_check(production, tmp_path):
