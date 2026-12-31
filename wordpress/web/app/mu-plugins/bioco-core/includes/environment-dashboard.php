@@ -47,7 +47,8 @@ function bioco_environment_dashboard(): void {
     printf('<p class="bioco-environment bioco-environment--%s"><strong>%s</strong> <span>%s</span></p>',
         esc_attr($badge['environment']), esc_html($badge['label']), esc_html($badge['hint']));
     if ($release['rolled_back']) {
-        echo '<div class="notice notice-warning inline"><p>Die Seite wurde auf einen früheren Stand zurückgesetzt.</p></div>';
+        printf('<div class="notice notice-warning inline"><p>%s</p></div>',
+            esc_html('Die Seite wurde auf einen früheren Stand zurückgesetzt.'));
     }
     $rows = [
         $release['rolled_back'] ? 'Zurückgesetzt am' : 'Letztes Release' =>
@@ -61,5 +62,5 @@ function bioco_environment_dashboard(): void {
     if ($release['rolled_back'] === null) $rows['Zurückgesetzt'] = $unknown;
     echo '<table class="widefat striped"><tbody>';
     foreach ($rows as $label => $value) printf('<tr><th scope="row">%s</th><td>%s</td></tr>', esc_html($label), $value);
-    echo '</tbody></table><p class="description">Abgebrochene Releases erscheinen hier nicht.</p>';
+    printf('</tbody></table><p class="description">%s</p>', esc_html('Abgebrochene Releases erscheinen hier nicht.'));
 }
