@@ -1,4 +1,4 @@
-"""Import of Markdown pages with their Git history into a real WordPress (#357)."""
+"""Import of Markdown pages with their Git history into a real WordPress (#357). See tests/README.md."""
 from html import unescape
 import json
 import re
@@ -350,8 +350,41 @@ def test_bundle_is_removed_after_import_and_on_request(site, source):
     assert stored_bundles(site) == 0
     html = preview(admin, source.build())
     assert stored_bundles(site) == 1
-    assert admin.request('POST', SCREEN, {'schritt': 'verwerfen', '_wpnonce': field(html, '_wpnonce')}).status == 302
+    assert admin.request('POST', SCREEN, {'schritt': 'verwerfen', '_wpnonce': field(html, '_wpnonce'), 'pruefsumme': field(html, 'pruefsumme')}).status == 302
     assert stored_bundles(site) == 0
+
+
+def test_import_removes_only_its_own_bundle(site, source, tmp_path):
+    """While it runs, another tab uploads the next bundle."""
+    admin = site.client('administrator')
+    html = preview(admin, source.build())
+    other = json.dumps(source.build() | {'x': 1})
+    (tmp_path / 'b.json').write_text(other)
+    hook = site.content / 'mu-plugins/zz-tab.php'
+    hook.write_text(f"""<?php add_filter('wp_insert_post_data', function ($n) {{ static $once = false;
+        if (!$once && isset($_POST['pruefsumme'])) {{ $once = true;
+            // As the other request does it, without the cache of this one.
+            $json = file_get_contents('{tmp_path}/b.json'); $name = '_transient_bioco_docs_import_' . get_current_user_id();
+            $GLOBALS['wpdb']->update('wp_options', ['option_value' => serialize(['sum' => hash('sha256', $json), 'data' => base64_encode(gzcompress($json))])], ['option_name' => $name]);
+        }} return $n; }});""")
+    try:
+        data = {'pruefsumme': field(html, 'pruefsumme'), '_wpnonce': re.findall(r'name="_wpnonce" value="(\w+)"', html)[0]}
+        assert admin.request('POST', SCREEN, data | {'schritt': 'import'}).status == 302
+    finally:
+        hook.unlink()
+    shown = admin.get(SCREEN).text
+    assert '3 neu' in shown and stored_bundles(site) == 1, re.findall('notice.*', shown)
+    assert 'bioco_docs_import_expire' in site.sql("SELECT option_value v FROM wp_options WHERE option_name = 'cron'")[0]['v']
+    html = admin.get(SCREEN).text
+    assert field(html, 'pruefsumme') != data['pruefsumme']
+    # The page of the first tab discards only what it shows.
+    assert admin.request('POST', SCREEN, data | {'schritt': 'verwerfen'}).status == 302 and stored_bundles(site) == 1
+    assert admin.request('POST', SCREEN, data | {'schritt': 'verwerfen', 'pruefsumme': field(html, 'pruefsumme')}).status == 302 and stored_bundles(site) == 0
+
+
+def test_form_names_the_limit_that_applies(site):
+    for size, shown in (('64M', '10 MB'), ('4M', '4 MB')):
+        assert f'höchstens {shown}' in site.php(f"""add_filter('upload_size_limit', fn() => wp_convert_hr_to_bytes('{size}')); require_once ABSPATH . 'wp-admin/includes/template.php'; bioco_docs_import_form();""").replace('\u00a0', ' ').replace('&nbsp;', ' ')
 
 
 def changed(bundle, **values):
@@ -372,6 +405,7 @@ def changed(bundle, **values):
     lambda b: changed(b, unresolved=['x'] * 1001), lambda b: changed(b, content='<!-- wp:paragraph --><p>' + 'a' * 1_100_000 + '</p><!-- /wp:paragraph -->'),
     lambda b: b | {'pages': [b['pages'][0] | {'slug': f's{n}', 'key': f's{n}'} for n in range(201)]},
     lambda b: changed(b, versions=b['pages'][1]['versions'][:1] * 501), lambda b: changed(b, key=b['pages'][1]['key']),
+    lambda b: changed(b, successor=b['pages'][0]['slug']),
 ])
 def test_unusable_bundles_are_refused_with_a_reason(site, source, break_it):
     admin = site.client('administrator')
@@ -795,7 +829,7 @@ def test_save_ends_when_the_database_drops_its_connection(site, source, tmp_path
 def test_altered_version_never_counts_as_complete(site, source, change):
     first = json.loads(site.php(import_code(source, change)))[1]
     found = site.sql(f"""SELECT r.post_content c, r.post_date_gmt d FROM wp_posts r JOIN wp_posts p ON p.ID = r.post_parent
-        JOIN wp_postmeta m ON m.post_id = r.ID AND m.meta_key = '_bioco_doc_version_complete' WHERE p.post_name LIKE '{source.tag}-%'""")
+        WHERE r.post_type = 'revision' AND r.post_status = 'inherit' AND p.post_name LIKE '{source.tag}-%'""")
     assert not [row for row in found if 'FREMD' in row['c'] or row['d'].endswith(':01')]
     again = json.loads(site.php(import_code(source)))[1]
     assert (first, again) in [('neu', 'unverändert'), ('fehler', 'neu')]
@@ -872,6 +906,50 @@ def test_edit_between_interruption_and_repetition_is_kept(site, source):
     assert site.client('editor').rest('POST', f'{ROUTE}/{page}', {'content': '<!-- wp:paragraph --><p>Von Hand</p><!-- /wp:paragraph -->'}).status == 200
     assert actions(preview(admin, source.build()))['giessplan'] == 'konflikt'
     assert 'Von Hand' in admin.get(f'/dokumentation/{source.tag}-giessplan/').text
+
+
+def test_edit_that_returns_to_the_old_value_is_a_conflict(site, source):
+    admin, editor = site.client('administrator'), site.client('editor')
+    apply(admin, source.build())
+    page = page_id(site, source, 'giessplan')
+    old = editor.rest('GET', f'{ROUTE}/{page}?context=edit').json()['content']['raw']
+    next_edition(source)
+    assert interrupted(site, source, 4) == 'UNTERBROCHEN'
+    assert editor.rest('POST', f'{ROUTE}/{page}', {'content': old}).status == 200
+    before = rows_of(site, [page])
+    assert actions(apply(admin, source.build()))['giessplan'] == 'konflikt' and rows_of(site, [page]) == before
+    # The same without an interruption: twice changed is not unchanged.
+    page = page_id(site, source, 'regeln')
+    for section in ('Anders', 'Garten'):
+        assert editor.rest('POST', f'{ROUTE}/{page}', {'meta': {'_bioco_doc_section': section}}).status == 200
+    assert actions(preview(admin, source.build()))['regeln'] == 'konflikt'
+
+
+@pytest.mark.parametrize('kind', ['neu', 'aktualisiert'])
+def test_incomplete_version_is_never_offered(site, source, kind):
+    if kind == 'aktualisiert':
+        apply(site.client('administrator'), source.build())
+        next_edition(source)
+    found = 0
+    for writes in range(6, 60, 3):
+        interrupted(site, source, writes)
+        offered = json.loads(site.php(f"""$out = [];
+            foreach ($wpdb->get_col("SELECT p.ID FROM wp_posts p JOIN wp_postmeta m ON m.post_id = p.ID AND m.meta_key = '_bioco_doc_source' WHERE m.meta_value LIKE '{source.tag}:%'") as $id)
+                foreach (wp_get_post_revisions($id) as $r) $out[] = array_keys(get_metadata('post', $r->ID));
+            echo json_encode($out);"""))
+        found += len(offered)
+        for keys in offered:
+            assert {'_bioco_doc_section', '_bioco_doc_order', '_bioco_doc_archived', '_bioco_doc_successor', '_bioco_doc_version_status'} <= set(keys)
+    assert found
+
+
+def test_cleanup_removes_incomplete_versions_only(site, source):
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, 'giessplan')
+    before = versions(site, page)
+    left = site.php(f"""$id = _wp_put_post_revision({page}); $wpdb->update($wpdb->posts, ['post_status' => 'auto-draft', 'post_date' => '2025-01-01 00:00:00'], ['ID' => $id]);
+        require_once ABSPATH . 'wp-admin/includes/post.php'; clean_post_cache($id); wp_delete_auto_drafts(); echo $wpdb->get_var("SELECT COUNT(*) FROM wp_posts WHERE ID = $id");""")
+    assert left == '0' and versions(site, page) == before
 
 
 def test_command_line_previews_by_default_and_needs_an_administrator(site, source):

@@ -54,7 +54,7 @@ Markdown erscheint als Text, ausser `<br>`. Die erste Überschrift wird zum Tite
 
 **Im Browser:** als Administrator «Dokumentation > Import» öffnen, Paket wählen, Vorschau prüfen,
 dann importieren. Nach dem Import wird das Paket entfernt, ohne Import nach rund einer Stunde.
-Erlaubt sind 10 MB und 200 Seiten. Wer während des Imports speichert, wartet kurz.
+Erlaubt sind 200 Seiten und 10 MB, oder weniger, wenn der Server eine kleinere Grenze hat. Wer während des Imports speichert, wartet kurz.
 
 **Mit WP-CLI:** zuerst ohne `--apply` für die Vorschau. Die Datei ausserhalb des
 Web-Verzeichnisses ablegen und danach löschen.

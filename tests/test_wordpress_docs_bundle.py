@@ -6,6 +6,8 @@ import pytest
 
 from docs_import_source import Source
 
+TOP = 'seitenanfang'
+
 
 @pytest.fixture
 def source(tmp_path):
@@ -144,6 +146,7 @@ def test_uncommitted_change_of_a_page_with_history_stops(source):
     ('source = "beispiel"', 'source = "beispiel"\ndocs_dir = "/etc"', 'docs_dir'),
     ('slug = "regeln"', 'slug = "' + 'a' * 201 + '"', '200'),
     ('title = "Regeln"', 'title = "' + 'a' * 201 + '"', '200'),
+    ('successor = "regeln"', 'successor = "giessplan"', 'Nachfolgeseite'),
 ])
 def test_wrong_mapping_stops_with_a_reason(source, old, new, reason):
     source.history()
@@ -386,12 +389,43 @@ def test_page_edited_on_one_branch_and_moved_on_the_other_keeps_all_versions(sou
     assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins', 'Zwei', 'Zwei']
 
 
+@pytest.mark.parametrize('pages_entry', ['[pages]\npath = "index.md"\n', 'pages = "index.md"\n', 'pages = ["index.md"]\n'])
+def test_wrongly_typed_pages_stop_with_a_reason(source, pages_entry):
+    source.write('index.md', '# Start\n')
+    source.mapping.write_text('source = "beispiel"\n' + pages_entry)
+    result = source.run()
+    assert result.returncode != 0 and '[[pages]]' in result.stderr and 'Traceback' not in result.stderr
+
+
+@pytest.mark.parametrize('text', ['# ' + 'a' * 201 + '\n\nText\n', '# Start\n\n' + 'a' * 1_048_600 + '\n'], ids=['title', 'text'])
+def test_old_version_beyond_the_limits_of_the_import_stops_with_its_commit(source, text):
+    source.history()
+    source.write('index.md', text)
+    commit = source.commit('2026-02-01T00:00:00+01:00')
+    source.write('index.md', '# Start\n\nKurz\n')
+    source.commit('2026-02-02T00:00:00+01:00')
+    result = source.run()
+    assert result.returncode != 0 and 'index.md' in result.stderr and commit[:7] in result.stderr and not source.bundle.exists()
+
+
+def test_section_with_the_anchor_of_a_title_stays_reachable(source):
+    source.history()  # the title was "Start" until now
+    source.write('index.md', '# Neu\n\n[Abschnitt](#start) [Titel](#neu)\n\n## Start\n\nText\n')
+    source.write('garten/regeln.md', '# Regeln\n\n[Dort](../index.md#start) [Oben](../index.md#neu)\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    built = pages(source.build())
+    assert 'href="#start">Abschnitt' in built['start']['content'] and f'href="#{TOP}">Titel' in built['start']['content']
+    assert 'href="bioco-doc:start#start">Dort' in built['regeln']['content'] and f'href="bioco-doc:start#{TOP}">Oben' in built['regeln']['content']
+    template = (Path(__file__).resolve().parents[1] / 'wordpress/web/app/mu-plugins/bioco-docs/template.php').read_text()
+    assert f'<main id="{TOP}">' in template and convert(source, '# A\n\n## Inhalt\n').count(f'id="{TOP}"') == 0
+
+
 def test_links_to_the_title_lead_to_the_top_of_the_page(source):
     source.history()
     source.write('index.md', '# Start\n\n[Oben](#start) [Regeln](garten/regeln.md#regeln) [Punkt](garten/regeln.md#die-regel)\n')
     source.commit('2026-02-01T00:00:00+01:00')
     page = pages(source.build())['start']
-    assert '<a href="#inhalt">Oben</a>' in page['content'] and '<a href="bioco-doc:regeln#inhalt">Regeln</a>' in page['content']
+    assert '<a href="#seitenanfang">Oben</a>' in page['content'] and '<a href="bioco-doc:regeln#seitenanfang">Regeln</a>' in page['content']
     assert 'bioco-doc:regeln#die-regel' in page['content'] and page['unresolved'] == []
     assert page['content'] == page['versions'][-1]['content']
 

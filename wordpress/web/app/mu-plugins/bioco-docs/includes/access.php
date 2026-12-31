@@ -100,7 +100,9 @@ function bioco_docs_guard_delete($stop, $post = null) {
     static $deleting = [];
     if (!$post instanceof WP_Post || !($page_id = bioco_docs_page_id($post))) return $stop;
     if ($post->post_type === 'revision') {
-        return isset($deleting[$page_id]) || wp_is_post_autosave($post) ? $stop : false;
+        if (isset($deleting[$page_id]) || wp_is_post_autosave($post)) return $stop;
+        // Only an interrupted import leaves one that is not complete.
+        return $post->post_status === 'auto-draft' && bioco_docs_lock_page($post) ? $stop : false;
     }
     // The page may have become something else since WordPress selected it.
     if (!bioco_docs_lock_page($post)) return false;

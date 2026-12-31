@@ -30,10 +30,11 @@ SLUG = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
 PAGE_KEYS = {'key', 'path', 'title', 'slug', 'section', 'order', 'archived', 'successor', 'old_paths', 'former'}
 # The import in WordPress refuses more than this, see bioco_docs_import_read().
 LONGEST = 200
+LARGEST = 1024 * 1024  # characters of one text, as in import.php
 KEY = re.compile(r'[a-z0-9]+([-/][a-z0-9]+)*')
 SCHEMES = {'http', 'https', 'mailto', 'tel'}
 INLINE = {'a', 'strong', 'em', 'code', 'del', 'sub', 'sup', 'br'}
-TOP = 'inhalt'  # id of the main part in template.php
+TOP = 'seitenanfang'  # id of the main part in template.php
 VOID = {'br', 'hr', 'img', 'input'}
 HINT_TITLES = {'Note': 'Hinweis', 'Warning': 'Achtung', 'Danger': 'Gefahr', 'Tip': 'Tipp', 'Success': 'Erledigt',
                'Question': 'Frage', 'Example': 'Beispiel', 'Quote': 'Zitat', 'Abstract': 'Übersicht'}
@@ -177,8 +178,8 @@ def read_mapping(file):
         raise Problem('Unbekannte Angabe in der Zuordnung: ' + ', '.join(sorted(unknown)))
     if not SLUG.fullmatch(str(mapping.get('source', ''))):
         raise Problem('source fehlt oder enthält andere Zeichen als a-z, 0-9 und Bindestrich.')
-    if not mapping.get('pages'):
-        raise Problem('Die Zuordnung enthält keine Seiten.')
+    if not isinstance(mapping.get('pages'), list) or not mapping['pages'] or not all(isinstance(page, dict) for page in mapping['pages']):
+        raise Problem('Die Zuordnung enthält keine Seiten. Jede Seite beginnt mit [[pages]].')
     docs = mapping.get('docs_dir', 'docs')
     if not isinstance(docs, str) or PurePosixPath(docs).is_absolute() or '..' in PurePosixPath(docs).parts or PurePosixPath(docs).as_posix() != docs:
         raise Problem(f'docs_dir muss ein Verzeichnis innerhalb der Quelle sein: {docs}')
@@ -204,6 +205,8 @@ def read_mapping(file):
         for slug in filter(None, (page['slug'], page.get('successor'))):
             if not isinstance(slug, str) or not SLUG.fullmatch(slug):
                 raise Problem(f'{path}: ungültige Adresse {slug!r}, erlaubt sind a-z, 0-9 und Bindestrich.')
+        if page.get('successor') == page['slug']:
+            raise Problem(f'{path}: Eine Seite kann nicht ihre eigene Nachfolgeseite sein.')
         if type(page.get('order', 0)) is not int:
             raise Problem(f'{path}: order muss eine ganze Zahl sein.')
         archived = page.get('archived', '')
@@ -334,7 +337,7 @@ class Converter:
 
     def __init__(self, text, resolve, site=None):
         self.resolve, self.site = resolve, site
-        self.images, self.links, self.unresolved, self.anchors, self.unknown = [], [], [], set(), set()
+        self.images, self.links, self.unresolved, self.anchors, self.sections, self.unknown = [], [], [], set(), set(), set()
         self.waiting = []
         root = parse(text)
         first = next((child for child in root.children if isinstance(child, Element)), None)
@@ -374,6 +377,7 @@ class Converter:
             level = max(2, int(tag[1]))
             anchor = node.attributes.get('id', '')
             self.anchors.add(anchor)
+            self.sections.add(anchor)
             html = self.inline(node.children)
             attributes = {} if level == 2 else {'level': level}
             return [block('heading', f'<h{level} class="wp-block-heading" id="{escape(anchor)}">{html}</h{level}>', **attributes)] + self.take_images()
@@ -506,11 +510,14 @@ class Converter:
         return 'bioco-doc:' + slug + ('#' + parts.fragment if parts.fragment else '')
 
 
-def lead_to_top(content, own, titles):
-    """The first heading is the title and stands outside of the text, so its anchor is the top."""
+def lead_to_top(content, own, titles, sections):
+    """
+    The first heading is the title and stands outside of the text, so its anchor is the top.
+    `titles` also has earlier titles. A section with the same anchor comes first.
+    """
     def top(match):
         slug, anchor = match[1] or own, unquote(unescape(match[2]))
-        return f'href="{"bioco-doc:" + match[1] if match[1] else ""}#{TOP}"' if anchor in titles.get(slug, ()) else match[0]
+        return f'href="{"bioco-doc:" + match[1] if match[1] else ""}#{TOP}"' if anchor in titles.get(slug, set()) - sections.get(slug, set()) else match[0]
     return re.sub(r'href="(?:bioco-doc:([a-z0-9-]+))?#([^"]+)"', top, content)
 
 
@@ -563,7 +570,7 @@ def build(root, mapping, notes):
             versions.append({'date': version['date'], 'author': version['author'], 'commit': version['commit'],
                              'hash': hashlib.sha256(version['text'].encode()).hexdigest(),
                              'title': result.title or page['title'].strip(), 'content': result.content,
-                             'unresolved': result.unresolved})
+                             'unresolved': result.unresolved, 'sections': result.sections})
         result = Converter(source.live(path), resolver(path), site)
         titles.setdefault(page['slug'], set()).add(result.title_anchor)
         results[page['slug']] = result
@@ -578,9 +585,17 @@ def build(root, mapping, notes):
         if result.unknown:
             notes.append(f'{path}: nicht unterstützte Elemente nur als Text: {", ".join(sorted(result.unknown))}')
     current = {public_path(page['path']): page['slug'] for page in mapping['pages']}
+    names = {page['slug']: page['path'] for page in mapping['pages']}
     for page in pages:
+        sections = {slug: result.sections for slug, result in results.items()}
         for text in [page, *page['versions']]:
-            text['content'] = lead_to_top(text['content'], page['slug'], titles)
+            own = {page['slug']: text.pop('sections', sections[page['slug']])}
+            text['content'] = lead_to_top(text['content'], page['slug'], titles, sections | own)
+            where = f'{names[page["slug"]]}, ' + (f'Commit {text["commit"][:7]}' if 'commit' in text else 'heutiger Text')
+            if max(len(text['title']), len(text.get('author', ''))) > LONGEST:
+                raise Problem(f'{where}: Titel oder Autorenname ist länger als {LONGEST} Zeichen. So weist WordPress das Paket ab.')
+            if len(text['content']) > LARGEST:
+                raise Problem(f'{where}: Der Text ist grösser als 1 MB. So weist WordPress das Paket ab.')
         for address, slug, anchor in results[page['slug']].links:
             target = results.get(slug or page['slug'])
             if anchor and target and unquote(anchor) not in target.anchors | titles[slug or page['slug']]:

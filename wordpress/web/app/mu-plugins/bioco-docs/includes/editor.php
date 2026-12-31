@@ -46,7 +46,7 @@ function bioco_docs_editor_panel(): void {
         'type' => BIOCO_DOCS_TYPE,
         'today' => wp_date('Y-m-d'),
         'sections' => array_values(array_unique(array_merge(['Redaktion', 'Administration'], $sections))),
-        'pages' => array_values(array_map(static fn($page) => ['value' => $page->post_name, 'label' => bioco_docs_title($page)], $pages)),
+        'pages' => array_values(array_map(static fn($page) => ['id' => $page->ID, 'value' => $page->post_name, 'label' => bioco_docs_title($page)], $pages)),
         'readUrl' => bioco_docs_url('', ['seite' => '']),
     ], JSON_HEX_TAG | JSON_HEX_AMP) . ';', 'before');
 }

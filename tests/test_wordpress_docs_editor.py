@@ -76,6 +76,7 @@ def test_subscriber_writes_classifies_publishes_and_edits(site, page):
     settings(page)
     page.evaluate("wp.data.dispatch('core/editor').editPost({ title: 'Geändert' })")
     page.get_by_label('Im Archiv').check()
+    assert page.get_by_label('Nachfolgeseite').locator('option').all_inner_texts() == ['Keine', 'Ersatz']
     page.get_by_label('Nachfolgeseite').select_option(label='Ersatz')
     save(page, 'Save')
     page.wait_for_function("!wp.data.select('core/editor').isSavingPost() && !wp.data.select('core/editor').isEditedPostDirty()")

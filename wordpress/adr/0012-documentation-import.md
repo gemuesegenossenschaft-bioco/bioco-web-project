@@ -12,7 +12,9 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   tool turns the result into core blocks. HTML in the Markdown is text. WordPress still
   trusts nothing: it sanitises every text and refuses blocks that the reading view does not know.
 - **Beside WP-CLI there is a screen** under «Dokumentation > Import», because the person who
-  imports has no SSH access. Both always show a preview first. Only administrators reach them.
+  imports has no SSH access. The screen is for administrators and always shows a preview first.
+  WP-CLI previews without `--apply`, for anyone with shell access. With `--apply` it imports at
+  once and needs an administrator as `--user`.
 - **The bundle is not kept as a file on the server.** PHP deletes the upload with the request.
   Until the import it waits compressed in the database, for one person. Import and «Paket
   verwerfen» delete it, and a scheduled task deletes a forgotten one after an hour. That task
@@ -25,7 +27,8 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
 - **Each version from Git becomes a revision** with date, author name, commit and position. The
   name is only text: author 0, no account, also if name or address match one. Email addresses
   do not enter the bundle.
-- **WordPress sorts versions by date.** If a commit is not later than the newest version of its
+- **Versions are sorted by their date in UTC**, because local time runs backwards for an hour in
+  autumn. If a commit is not later than the newest version of its
   page, the revision gets the next free second, and the original date is shown.
 - **Archiving is a version of its own** by the importing person. The Git author did not do it.
 - **The identity of a page is its source and a key from the mapping**, not its path, title or
@@ -35,7 +38,8 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   resolved conflict or a merge that brings the older side back. Commits are in date order, but
   never before their parents. The tool follows a page through every parent, also across moves,
   and stops if a commit offers two pages as its earlier version.
-- **A page changed in WordPress is a conflict.** The import stores the state it wrote. Any
+- **A page changed in WordPress is a conflict.** The import marks its versions and stores the
+  state it wrote. Any version by a person, also one that returns to the old text, and any
   difference, also trash or a new address, stops that page and only that page.
 - **Saving and importing exclude each other** with one lock of the database connection
   (`lock.php`). Every save, trash, restore and deletion takes it before its first write, waits up
@@ -49,7 +53,8 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   also without this plugin. An update first notes the old and new state and can be
   completed later.
 - **A version counts only when it is complete.** Text, title, dates, author and every field are
-  read back from the database. The mark `_bioco_doc_version_complete` follows last. Versions are
+  read back from the database. Until then the row is an automatic draft that WordPress neither
+  lists nor restores, and removes if nobody completes it. Versions are
   written without the save filters of other plugins, which must not change old texts. If the
   page itself is stored differently, its old row returns and the import reports the error.
 - **Only administrators export the documentation** under «Werkzeuge > Daten exportieren».

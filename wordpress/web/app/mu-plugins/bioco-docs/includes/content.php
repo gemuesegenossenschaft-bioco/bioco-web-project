@@ -144,6 +144,14 @@ function bioco_docs_archived(WP_Post $page): string {
     return (string) get_post_meta($page->ID, '_bioco_doc_archived', true);
 }
 
+add_filter('rest_pre_insert_bioco_doc', 'bioco_docs_refuse_own_successor', 10, 2);
+function bioco_docs_refuse_own_successor($page, $request = null) {
+    $successor = $request instanceof WP_REST_Request ? $request->get_param('meta')['_bioco_doc_successor'] ?? '' : '';
+    if (is_wp_error($page) || !is_string($successor) || $successor === '') return $page;
+    $slug = $page->post_name ?? (string) get_post_field('post_name', (int) ($page->ID ?? 0));
+    return bioco_docs_slug($successor) === sanitize_title($slug) ? new WP_Error('bioco_docs_successor', 'Eine Seite kann nicht ihre eigene Nachfolgeseite sein.', ['status' => 400]) : $page;
+}
+
 /** Page that replaces an archived one. Stored as its address, so it may also follow later. */
 function bioco_docs_successor(WP_Post $page): ?WP_Post {
     $slug = (string) get_post_meta($page->ID, '_bioco_doc_successor', true);

@@ -5,8 +5,8 @@
     var c = wp.components;
 
     /* A page that does not exist yet stays selected, so saving does not lose it. */
-    function successors(current) {
-        var options = [{ value: '', label: 'Keine' }].concat(docs.pages);
+    function successors(current, id) {
+        var options = [{ value: '', label: 'Keine' }].concat(docs.pages.filter(function (page) { return page.id !== id; }));
         var known = options.some(function (option) { return option.value === (current || ''); });
         return known ? options : options.concat({ value: current, label: current + ' (fehlt noch)' });
     }
@@ -48,7 +48,7 @@
             archived !== '' && el(c.SelectControl, {
                 label: 'Nachfolgeseite', help: 'Der Hinweis auf der archivierten Seite führt dorthin.',
                 value: meta._bioco_doc_successor || '', onChange: function (value) { set('successor', value); },
-                options: successors(meta._bioco_doc_successor),
+                options: successors(meta._bioco_doc_successor, post.id),
                 __next40pxDefaultSize: true, __nextHasNoMarginBottom: true
             }),
             !post.isNew && el(c.ExternalLink, { href: docs.readUrl + post.id }, 'Seite lesen')

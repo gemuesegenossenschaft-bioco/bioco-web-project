@@ -378,3 +378,38 @@ def test_autosaved_draft_becomes_a_version_before_someone_overwrites_it(site):
     assert [(entry['content']['raw'], entry['author']) for entry in history] == [
         ('drei', people['editor']), ('zwei', people['subscriber']), ('eins', people['subscriber'])]
     assert 'Name subscriber' in editor.get(f'/wp-admin/revision.php?revision={history[1]["id"]}').text
+
+
+def test_versions_are_ordered_by_utc_when_the_clock_goes_back(site):
+    """00:30 UTC is 02:30 in Zurich, 01:15 UTC is 02:15 again."""
+    client = site.client('editor')
+    page = create(client, 'Zeitumstellung', '<!-- wp:paragraph --><p>eins</p><!-- /wp:paragraph -->')['id']
+    client.rest('POST', f'{ROUTE}/{page}', {'content': '<!-- wp:paragraph --><p>zwei</p><!-- /wp:paragraph -->'})
+    first, second = [int(row['ID']) for row in site.sql(f"SELECT ID FROM wp_posts WHERE post_parent = {page} AND post_type = 'revision' ORDER BY ID")]
+    for number, local, gmt in ((first, '02:30', '00:30'), (second, '02:15', '01:15')):
+        site.sql(f"UPDATE wp_posts SET post_date = '2025-10-26 {local}:00', post_modified = '2025-10-26 {local}:00', "
+                 f"post_date_gmt = '2025-10-26 {gmt}:00', post_modified_gmt = '2025-10-26 {gmt}:00' WHERE ID = {number}")
+    assert json.loads(site.php(f"""echo json_encode([bioco_docs_latest_version({page})->ID, array_keys(wp_get_post_revisions({page})),
+        array_keys(wp_get_post_revisions({page}, ['order' => 'ASC'])), wp_get_latest_revision_id_and_total_count({page})['latest_id']]);""")) \
+        == [second, [second, first], [first, second], second]
+    assert [row['id'] for row in client.rest('GET', f'{ROUTE}/{page}/revisions').json()] == [second, first]
+
+
+def test_page_is_never_its_own_successor(site):
+    client = site.client('editor')
+    page = create(client, 'Selbst', archived='2026-01-01')
+    refused = client.rest('POST', f'{ROUTE}/{page["id"]}', {'meta': {'_bioco_doc_successor': 'selbst'}})
+    assert refused.status == 400 and 'Nachfolgeseite' in refused.json()['message']
+    assert client.rest('POST', f'{ROUTE}/{page["id"]}', {'slug': 'anders', 'meta': {'_bioco_doc_successor': 'anders'}}).status == 400
+    assert client.rest('POST', f'{ROUTE}/{page["id"]}', {'title': 'Selbst 2', 'meta': {'_bioco_doc_successor': 'spaeter'}}).status == 200
+
+
+def test_archived_successor_is_not_called_current(site):
+    client = site.client('editor')
+    create(client, 'Nachfolgerin')
+    create(client, 'Vorher', archived='2026-01-01', successor='nachfolgerin')
+    assert 'Aktuell ist: <a' in client.get('/dokumentation/vorher/').text
+    page = json.loads(site.php("echo json_encode(bioco_docs_find('nachfolgerin')->ID);"))
+    client.rest('POST', f'{ROUTE}/{page}', {'meta': {'_bioco_doc_archived': '2026-02-01'}})
+    text = client.get('/dokumentation/vorher/').text
+    assert 'Aktuell ist' not in text and 'ebenfalls archiviert: <a' in text and '>Nachfolgerin</a>' in text

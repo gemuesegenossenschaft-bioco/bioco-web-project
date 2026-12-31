@@ -99,6 +99,8 @@ function bioco_docs_import_read_page(array $page, string $source): array {
             'content' => bioco_docs_import_content($version['content'], $slug),
         ];
     }
+    $successor = bioco_docs_import_text($page, 'successor', '/^$|' . substr(BIOCO_DOCS_IMPORT_SLUG, 1));
+    if ($successor === $slug) throw new InvalidArgumentException('Eine Seite kann nicht ihre eigene Nachfolgeseite sein: ' . $slug);
     $content = $page['content'];
     preg_match_all('/href="bioco-doc:([a-z0-9-]+)/', $content, $links);
     $strings = static fn(array $values) => array_values(array_filter($values, 'is_string'));
@@ -116,7 +118,7 @@ function bioco_docs_import_read_page(array $page, string $source): array {
             'title' => bioco_docs_import_title(bioco_docs_import_text($page, 'title')),
             'content' => bioco_docs_import_content($content, $slug),
             'slug' => $slug, 'status' => 'private', 'section' => $section, 'order' => (string) $page['order'], 'archived' => $archived,
-            'successor' => bioco_docs_import_text($page, 'successor', '/^$|' . substr(BIOCO_DOCS_IMPORT_SLUG, 1)),
+            'successor' => $successor,
         ],
     ];
 }
@@ -203,6 +205,7 @@ function bioco_docs_import_plan_page(array $page): array {
         $plan['state'] = bioco_docs_import_live($plan['id']);
         $plan['record'] = (array) get_post_meta($plan['id'], BIOCO_DOCS_IMPORT, true);
         if ($plan['state']['status'] === 'trash') return $conflict('Die Seite liegt in WordPress im Papierkorb.');
+        if (bioco_docs_edited_since_import($plan['id'])) return $conflict('Die Seite wurde seit dem letzten Import in WordPress geändert.');
         foreach (bioco_docs_import_digest($plan['state']) as $name => $value) {
             // While an update is interrupted, each field has either its old or its new value.
             $ours = [$plan['record']['fields'][$name] ?? null, $plan['record']['pending']['fields'][$name] ?? null];
@@ -416,7 +419,7 @@ function bioco_docs_import_write_versions(int $page_id, array $page, array $vers
     $state = $page['state'];
     $final = ['title' => $state['title'], 'content' => $state['content'], 'gmt' => $dates['page']];
     $latest = bioco_docs_latest_version($page_id);
-    if ($latest && !bioco_docs_incomplete_version($page_id, $final)) {
+    if ($latest) {
         $saved = ['title' => $latest->post_title, 'content' => $latest->post_content, 'slug' => $state['slug'],
             'status' => (string) get_metadata('post', $latest->ID, BIOCO_DOCS_VERSION_STATUS, true)];
         foreach (bioco_docs_import_fields() as $name => $key) $saved[$name] = (string) get_metadata('post', $latest->ID, $key, true);

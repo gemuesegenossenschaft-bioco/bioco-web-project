@@ -42,6 +42,16 @@ function bioco_docs_import_stored_bundle(): ?array {
     return $json === false ? null : ['sum' => $stored['sum'], 'json' => $json];
 }
 
+/** Removes the bundle that a person has seen, and not a newer one from another tab. */
+function bioco_docs_import_discard(string $sum): void {
+    wp_cache_delete('_transient_bioco_docs_import_' . get_current_user_id(), 'options');
+    if ((bioco_docs_import_stored_bundle()['sum'] ?? '') === $sum) bioco_docs_import_store(null);
+}
+
+function bioco_docs_import_limit(): string {
+    return size_format(min(wp_max_upload_size(), BIOCO_DOCS_IMPORT_LIMITS['bytes']));
+}
+
 /** Shown once on the next page view. */
 function bioco_docs_import_message(array $message): void {
     set_transient('bioco_docs_result_' . get_current_user_id(), $message, HOUR_IN_SECONDS);
@@ -52,13 +62,13 @@ function bioco_docs_import_handle(): void {
     nocache_headers();
     if (!$_POST && !$_FILES) {
         // PHP drops the whole request if the file is larger than the server allows.
-        bioco_docs_import_message(['error' => 'Die Datei ist zu gross. Erlaubt sind ' . size_format(wp_max_upload_size()) . '.']);
+        bioco_docs_import_message(['error' => 'Die Datei ist zu gross. Erlaubt sind ' . bioco_docs_import_limit() . '.']);
     } else {
         check_admin_referer('bioco-docs-import');
         if (!current_user_can('manage_options')) wp_die('Nur Administratoren importieren.', '', ['response' => 403]);
         $step = sanitize_key($_POST['schritt'] ?? '');
         if ($step === 'vorschau') bioco_docs_import_receive();
-        if ($step === 'verwerfen') bioco_docs_import_store(null);
+        if ($step === 'verwerfen') bioco_docs_import_discard((string) wp_unslash($_POST['pruefsumme'] ?? ''));
         if ($step === 'import') bioco_docs_import_run();
     }
     wp_safe_redirect(bioco_docs_import_address());
@@ -69,7 +79,7 @@ function bioco_docs_import_receive(): void {
     $file = $_FILES['paket'] ?? null;
     bioco_docs_import_store(null);
     if (!is_array($file) || !is_string($file['tmp_name'] ?? null) || ($file['error'] ?? 1) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
-        bioco_docs_import_message(['error' => 'Es wurde keine Datei empfangen. Erlaubt sind ' . size_format(wp_max_upload_size()) . '.']);
+        bioco_docs_import_message(['error' => 'Es wurde keine Datei empfangen. Erlaubt sind ' . bioco_docs_import_limit() . '.']);
         return;
     }
     $json = (string) file_get_contents($file['tmp_name'], false, null, 0, BIOCO_DOCS_IMPORT_LIMITS['bytes'] + 1);
@@ -89,7 +99,7 @@ function bioco_docs_import_run(): void {
     try {
         if (is_wp_error($bundle)) throw new RuntimeException($bundle->get_error_message());
         bioco_docs_import_message(['rows' => bioco_docs_import_apply($bundle)]);
-        bioco_docs_import_store(null);
+        bioco_docs_import_discard($stored['sum']);
     } catch (RuntimeException $error) {
         bioco_docs_import_message(['error' => $error->getMessage()]);
     }
@@ -121,7 +131,7 @@ function bioco_docs_import_form(): void { ?>
     <form method="post" enctype="multipart/form-data" action="<?php echo esc_url(bioco_docs_import_address()); ?>">
         <?php wp_nonce_field('bioco-docs-import'); ?>
         <input type="hidden" name="schritt" value="vorschau">
-        <p><label for="paket">Paket (JSON-Datei, höchstens <?php echo esc_html(size_format(wp_max_upload_size())); ?>)</label><br>
+        <p><label for="paket">Paket (JSON-Datei, höchstens <?php echo esc_html(bioco_docs_import_limit()); ?>)</label><br>
             <input type="file" id="paket" name="paket" accept=".json,application/json" required></p>
         <?php submit_button('Vorschau anzeigen'); ?>
     </form>
