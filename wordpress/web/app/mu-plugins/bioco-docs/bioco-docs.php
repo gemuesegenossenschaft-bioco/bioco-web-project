@@ -20,3 +20,7 @@ require_once __DIR__ . '/includes/site.php';
 require_once __DIR__ . '/includes/git-versions.php';
 require_once __DIR__ . '/includes/import.php';
 require_once __DIR__ . '/includes/import-screen.php';
+require_once __DIR__ . '/includes/storage.php';
+require_once __DIR__ . '/includes/limits.php';
+require_once __DIR__ . '/includes/files.php';
+require_once __DIR__ . '/includes/upload.php';

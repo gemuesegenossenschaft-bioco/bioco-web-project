@@ -143,6 +143,7 @@ function bioco_docs_import_content(string $content, string $slug): string {
         static fn($match) => bioco_docs_import_image((array) json_decode($match[1], true)), $content);
     $content = preg_replace_callback('/href="bioco-doc:([a-z0-9-]+)/',
         static fn($match) => 'href="' . esc_url(bioco_docs_url($match[1])), $content);
+    $content = bioco_docs_each_address($content, 'bioco_docs_shorten');
     $content = wp_kses(filter_block_content($content, 'post'), 'post');
     $allowed = array_diff(bioco_docs_blocks(), ['core/html']);
     $check = static function (array $blocks) use (&$check, $allowed, $slug): void {
@@ -159,8 +160,8 @@ function bioco_docs_import_content(string $content, string $slug): string {
 }
 
 /**
- * The one place that turns an image of the source into a block. Protected files (#356) can
- * return a core/image block here; importing the same bundle again then updates the pages.
+ * A bundle carries no files. A line with the name shows where an image was, and a person can
+ * upload it there in the editor.
  *
  * @param array $image path as written in the source, alt
  */

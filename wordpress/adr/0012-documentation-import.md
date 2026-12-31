@@ -66,13 +66,15 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
 
 ## Seams
 
-- `bioco_docs_import_image()` turns an image of the source into a block. Until #356 it is a
-  line of text with the file name. After a change there, importing the same bundle updates the pages.
 - `_bioco_doc_old_path` holds each former path of a page on docs.bioco.ch, for example
   `/seo-plan/`, for the redirects of #358.
 
 ## Consequences
 
+- **The bundle carries no files.** The old documentation has none: its present pages show no image,
+  and those named in older versions are missing in Git, too. Instead of an image the page has a
+  line with its name. Files are uploaded in the editor (ADR 0011). That is an edit, so a later
+  import leaves the page alone. Links to files that are already stored lose their host, as in the editor.
 - Links between pages are stored as full addresses, like links made in the editor. If the
   address of the documentation changes, a new import updates pages that nobody has edited.
 - After a conflict the page is maintained in WordPress. Nothing merges the two texts.

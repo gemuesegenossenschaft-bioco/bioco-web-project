@@ -11,7 +11,7 @@ import uuid
 import pytest
 
 from docs_import_source import Source
-from wordpress_docs_site import PASSWORD, Client, create, docs_site, unavailable
+from wordpress_docs_site import PASSWORD, Client, create, docs_site, png, unavailable, upload as upload_file
 
 site = pytest.fixture(scope='module')(docs_site)
 SCREEN = '/wp-admin/edit.php?post_type=bioco_doc&page=bioco-docs-import'
@@ -533,6 +533,29 @@ def test_images_are_named_in_preview_and_page(site, source):
     assert 'Bild nicht übernommen: bild.png' in found['regeln'][1] and '1 Bilder in älteren Fassungen' in found['start'][1]
     apply(admin, source.build())
     assert 'Bild nicht übernommen: Ein Beet (bild.png)' in admin.get(f'/dokumentation/{source.tag}-regeln/').text
+
+
+def test_file_added_to_an_imported_page_survives_the_next_import(site, source):
+    admin, editor = site.client('administrator'), site.client('editor')
+    apply(admin, source.build())
+    page, picture = page_id(site, source, 'regeln'), png(seed=7)
+    file = upload_file(editor, page, 'beet.png', picture, 'image/png').json()
+    block = '<!-- wp:image --><figure class="wp-block-image"><img src="%s" alt=""/></figure><!-- /wp:image -->' % file['source_url']
+    for content in (block, '<!-- wp:paragraph --><p>Ohne Bild</p><!-- /wp:paragraph -->'):
+        assert editor.rest('POST', f'{ROUTE}/{page}', {'content': content}).status == 200
+    source.write('index.md', f'# Start\n\nZum [Bild]({file["source_url"]}).\n')
+    source.commit('2026-02-01T08:00:00+01:00')
+    before = rows_of(site, [page])
+    for expected in ('aktualisiert', 'unverändert'):
+        assert actions(preview(admin, source.build())) == {'start': expected, 'giessplan': 'unverändert', 'regeln': 'konflikt'}
+        apply(admin, source.build())
+        assert rows_of(site, [page]) == before
+    # An older version still shows the picture, and the imported link has no host, as after a save.
+    old = [version for version in versions(site, page) if 'wp:image' in version['content']]
+    assert len(old) == 1 and re.search('src="(.*?)"', old[0]['content'])[1] == f'/dokumentation/datei/{file["id"]}/'
+    assert editor.get(file['source_url']).body == picture and Client(site.base).get(file['source_url']).status == 302
+    assert f'href="/dokumentation/datei/{file["id"]}/"' in site.php(f"echo get_post({page_id(site, source, 'start')})->post_content;")
+    assert site.sql("SELECT COUNT(*) n FROM wp_posts WHERE post_type = 'bioco_doc_file'") == [{'n': '1'}]
 
 
 @pytest.mark.parametrize('kind', ['lost', 'altered'])

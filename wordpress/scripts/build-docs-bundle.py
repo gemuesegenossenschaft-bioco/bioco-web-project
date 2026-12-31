@@ -455,7 +455,7 @@ class Converter:
         return [block('table', f'<figure class="wp-block-table"><table>{html}</table></figure>', hasFixedLayout=False)] + self.take_images()
 
     def take_images(self):
-        """Images stand alone behind the text they were in. WordPress replaces the marker (#356)."""
+        """Images stand alone behind the text they were in. WordPress writes their name there."""
         taken, self.waiting = self.waiting, []
         return [f'<!-- wp:bioco/import-image {attributes_json(image)} /-->' for image in taken]
 
