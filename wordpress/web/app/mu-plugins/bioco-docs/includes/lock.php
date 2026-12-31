@@ -7,18 +7,42 @@
 
 if (!defined('ABSPATH')) exit;
 
-const BIOCO_DOCS_BUSY = 'Die Dokumentation wird gerade importiert. Bitte in einem Moment nochmals speichern.';
+const BIOCO_DOCS_BUSY = 'Die Seite wird gerade importiert oder wurde inzwischen geändert. Nichts wurde gespeichert. Bitte neu laden und nochmals versuchen.';
 
-/** Taken once per request and kept until its end, or until $seconds is null. */
-function bioco_docs_lock(?int $seconds = 10): bool {
+/**
+ * Waits for the lock and keeps it until the request ends. The database answers each time
+ * whether this very connection has it.
+ */
+function bioco_docs_lock(int $seconds = 10): bool {
     global $wpdb;
-    static $held = false;
-    $name = 'bioco_docs_' . md5(DB_NAME . $wpdb->prefix);
-    if ($seconds === null) {
-        if ($held) $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
-        return $held = false;
+    $name = bioco_docs_lock_name();
+    if ((string) $wpdb->get_var($wpdb->prepare(
+        'SELECT IF(IS_USED_LOCK(%s) = CONNECTION_ID(), 1, GET_LOCK(%s, %d))', $name, $name, $seconds)) !== '1') return false;
+    // After a lost connection WordPress would connect again and repeat the write without the
+    // lock. Without attempts the request ends there instead.
+    $wpdb->reconnect_retries = 0;
+    return true;
+}
+
+function bioco_docs_unlock(): void {
+    global $wpdb;
+    $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', bioco_docs_lock_name()));
+}
+
+function bioco_docs_lock_name(): string {
+    global $wpdb;
+    return 'bioco_docs_' . md5(DB_NAME . $wpdb->prefix);
+}
+
+/** Takes the lock. False if that fails, or if the page is no longer as this request has read it. */
+function bioco_docs_lock_page(WP_Post $read): bool {
+    if (!bioco_docs_lock()) return false;
+    clean_post_cache($read->ID);
+    $now = get_post($read->ID);
+    foreach (['post_title', 'post_content', 'post_name', 'post_status', 'post_modified_gmt'] as $field) {
+        if (!$now || $now->$field !== $read->$field) return false;
     }
-    return $held = $held || (string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $name, $seconds)) === '1';
+    return true;
 }
 
 /** REST, and with it the block editor: before the request reads the page. */
@@ -30,26 +54,22 @@ function bioco_docs_lock_rest($response, $handler = null, $request = null) {
 }
 
 /**
- * Everything else, such as quick edit and trash. WordPress has read the page before and
- * writes all of it back, so an import in between would be undone without notice.
+ * Every other save, such as quick edit and restoring a version. This filter runs before
+ * WordPress chooses the address and writes anything. The page was read before, and all of it
+ * is written back, so an import in between would be undone without notice.
  */
-add_filter('wp_insert_post_data', 'bioco_docs_lock_save', PHP_INT_MAX, 4);
-function bioco_docs_lock_save($data, $input = [], $raw = [], $update = false) {
-    global $wpdb;
-    if (($data['post_type'] ?? '') !== BIOCO_DOCS_TYPE || (!$update && $data['post_status'] === 'auto-draft')) return $data;
-    if (!bioco_docs_lock()) wp_die(BIOCO_DOCS_BUSY, '', ['response' => 409]);
-    $page_id = (int) ($input['ID'] ?? 0);
-    if ($update && $page_id) {
-        $columns = ['post_title', 'post_content', 'post_name', 'post_status', 'post_modified_gmt'];
-        $read = get_post($page_id, ARRAY_A);
-        $now = $wpdb->get_row($wpdb->prepare('SELECT ' . implode(', ', $columns) . " FROM {$wpdb->posts} WHERE ID = %d", $page_id), ARRAY_A);
-        foreach ($columns as $column) {
-            if ($read[$column] !== $now[$column]) wp_die('Die Seite wurde inzwischen geändert. Bitte neu laden und nochmals speichern.', '', ['response' => 409]);
-        }
-    }
-    // The address was chosen before the lock.
-    if ($data['post_name'] !== '' && in_array($data['post_status'], ['publish', 'private', 'future'], true)) {
-        $data['post_name'] = wp_unique_post_slug($data['post_name'], $page_id, $data['post_status'], BIOCO_DOCS_TYPE, (int) $data['post_parent']);
-    }
-    return $data;
+add_filter('wp_insert_post_empty_content', 'bioco_docs_lock_save', PHP_INT_MAX, 2);
+function bioco_docs_lock_save($empty, $input = []) {
+    $read = empty($input['ID']) ? null : get_post($input['ID']);
+    if (($read->post_type ?? $input['post_type'] ?? '') !== BIOCO_DOCS_TYPE || (!$read && $input['post_status'] === 'auto-draft')) return $empty;
+    if ($read ? bioco_docs_lock_page($read) : bioco_docs_lock()) return $empty;
+    wp_die(BIOCO_DOCS_BUSY, '', ['response' => 409]);
+}
+
+/** Trash and restore write metadata before they save. */
+add_filter('pre_trash_post', 'bioco_docs_lock_trash', PHP_INT_MAX, 2);
+add_filter('pre_untrash_post', 'bioco_docs_lock_trash', PHP_INT_MAX, 2);
+function bioco_docs_lock_trash($stop, $page = null) {
+    if ($stop !== null || !$page instanceof WP_Post || $page->post_type !== BIOCO_DOCS_TYPE || bioco_docs_lock_page($page)) return $stop;
+    wp_die(BIOCO_DOCS_BUSY, '', ['response' => 409]);
 }

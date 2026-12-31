@@ -253,6 +253,35 @@ def test_merge_with_its_own_text_is_a_version_in_defined_order(source):
     assert texts[3:] == ['Vom Zweig', 'Vom Hauptzweig', 'Beides vereint', 'Danach']
 
 
+@pytest.mark.parametrize('after', [[], ['Danach']])
+def test_merge_that_takes_the_older_side_ends_the_history_with_the_live_text(source, after):
+    """In date order the text of the side that lost comes last. The merge brings the other one back."""
+    source.history()
+    path = 'garten/giessplan.md'
+    source.git('checkout', '-q', '-b', 'zweig')
+    source.git('checkout', '-q', 'main')
+    source.write(path, '# Plan\n\nVom Hauptzweig\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.git('checkout', '-q', 'zweig')
+    source.write(path, '# Plan\n\nVom Zweig\n')
+    source.commit('2026-02-02T00:00:00+01:00')
+    source.git('checkout', '-q', 'main')
+    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
+           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': '2026-02-03T00:00:00+01:00'}.items()}
+    source.git('merge', '-q', '--no-ff', '-s', 'ours', '-m', 'merge', 'zweig', **env)
+    merge = source.git('rev-parse', 'HEAD')
+    for text in after:
+        source.write(path, f'# Plan\n\n{text}\n')
+        source.commit('2026-02-04T00:00:00+01:00')
+    built = pages(source.build())
+    texts = [re.search('<p>(.*?)</p>', entry['content'])[1] for entry in built['giessplan']['versions']]
+    assert texts[3:] == ['Vom Hauptzweig', 'Vom Zweig', 'Vom Hauptzweig', *after]
+    assert built['giessplan']['versions'][5]['commit'] == merge
+    assert built['giessplan']['content'] == built['giessplan']['versions'][-1]['content']
+    # Pages that the merge did not touch get no version from it.
+    assert [len(built[slug]['versions']) for slug in ('start', 'regeln')] == [2, 1]
+
+
 def test_links_to_the_title_lead_to_the_top_of_the_page(source):
     source.history()
     source.write('index.md', '# Start\n\n[Oben](#start) [Regeln](garten/regeln.md#regeln) [Punkt](garten/regeln.md#die-regel)\n')

@@ -103,9 +103,7 @@ function bioco_docs_guard_delete($stop, $post = null) {
         return isset($deleting[$page_id]) || wp_is_post_autosave($post) ? $stop : false;
     }
     // The page may have become something else since WordPress selected it.
-    if (!bioco_docs_lock()) return false;
-    clean_post_cache($page_id);
-    if (get_post_status($page_id) !== $post->post_status) return false;
+    if (!bioco_docs_lock_page($post)) return false;
     if ($post->post_status === 'auto-draft') {
         $deleting[$page_id] = true; // An interrupted import has versions already.
         return $stop;

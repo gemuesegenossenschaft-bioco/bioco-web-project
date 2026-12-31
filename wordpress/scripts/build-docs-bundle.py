@@ -97,8 +97,8 @@ class Checkout:
         if self.current(path) != committed.replace('\r\n', '\n') and self.current(path) != committed:
             raise Problem(f'{name} hat Änderungen ohne Commit. Bitte zuerst committen oder verwerfen.')
         versions = self.walk('HEAD', name)
-        if not versions or versions[-1]['text'] != committed:
-            raise Problem(f'{name}: Der letzte Commit im Verlauf enthält nicht den aktuellen Text.')
+        if not versions:
+            raise Problem(f'{name}: Git nennt keinen Commit für diese Seite.')
         if former:
             earlier = self.walk(versions[0]['commit'] + '^', self.name(former))
             if not earlier:
@@ -107,19 +107,31 @@ class Checkout:
         return versions
 
     def walk(self, end, name):
-        # -c lists a merge only if its text differs from all parents. Parents come before
-        # their children, and parallel branches by commit date.
-        log = self.run('log', '--follow', '--find-renames', '--date-order', '-c', '--name-status', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', name)
+        # Parents come before their children, and parallel branches by commit date.
+        order = {commit: number for number, commit in enumerate(reversed(self.run('rev-list', '--date-order', end).split()))}
+        log = self.run('log', '--follow', '--find-renames', '--name-status', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', name)
+        found = [(*self.entry(entry), entry.strip().split('\t')[-1]) for entry in log.split('\x1e')[1:] if '\t' in entry]
+        names = list(dict.fromkeys([name, *(entry[3] for entry in found)]))  # latest first
+        # Every merge that differs from one of its parents. It has no name in the log above.
+        merges = self.run('log', '--merges', '--full-history', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', *names)
+        found += [(*self.entry(entry), None) for entry in merges.split('\x1e')[1:]]
         versions = []
-        for entry in reversed(log.split('\x1e')[1:]):
-            head, _, files = entry.partition('\n')
-            if not files.strip():
-                continue  # A merge that only takes over what one side already had.
-            commit, when, author = head.split('\x1f')
-            old_name = files.strip().split('\t')[-1]
-            versions.append({'commit': commit, 'date': when, 'author': 'Unbekannt' if '@' in author else author,
-                             'name': old_name, 'text': self.run('show', f'{commit}:{old_name}')})
+        for commit, when, author, path in sorted(found, key=lambda entry: order[entry[0]]):
+            merge = path is None
+            if merge:
+                there = self.run('ls-tree', '-r', '-z', '--name-only', commit, '--', *names).split('\0')
+                path = next((name for name in names if name in there), None)
+                if not path:
+                    continue
+            text = self.run('show', f'{commit}:{path}')
+            if merge and versions and versions[-1]['text'] == text:
+                continue  # It only takes over what comes right before it.
+            versions.append({'commit': commit, 'date': when, 'author': 'Unbekannt' if '@' in author else author, 'name': path, 'text': text})
         return versions
+
+    @staticmethod
+    def entry(text):
+        return text.partition('\n')[0].split('\x1f')
 
     def deleted(self):
         """Pages that once existed and are gone. They may be the former path of another one."""

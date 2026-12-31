@@ -290,7 +290,7 @@ function bioco_docs_import_apply(array $bundle): array {
         return $rows;
     } finally {
         bioco_docs_import_running(false);
-        bioco_docs_lock(null);
+        bioco_docs_unlock();
     }
 }
 
@@ -313,7 +313,7 @@ function bioco_docs_import_create(array $page, array $plan): void {
     bioco_docs_import_verify($id, $page);
 }
 
-/** First the note, then the text under the condition that nobody has changed it, then the rest. */
+/** First the note, then the text, then the rest. */
 function bioco_docs_import_update(array $page, array $plan): void {
     $id = $plan['id'];
     // Dates are fixed once. By its date a repetition recognises an incomplete version.
@@ -324,7 +324,7 @@ function bioco_docs_import_update(array $page, array $plan): void {
     $row = array_flip(['title', 'content', 'slug', 'status']);
     if (array_intersect_key($plan['state'], $row) !== array_intersect_key($page['state'], $row) || get_post($id)->post_modified_gmt !== $dates['page']) {
         try {
-            bioco_docs_import_write_row($id, $page['state'], $dates['page'], null, $plan['state']);
+            bioco_docs_import_write_row($id, $page['state'], $dates['page']);
         } catch (RuntimeException $error) {
             if (empty($plan['record']['pending'])) bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => $before]);
             throw $error;
@@ -357,25 +357,19 @@ function bioco_docs_import_git_state(array $page, array $version): array {
     return array_replace($page['state'], ['title' => $version['title'], 'content' => $version['content'], 'archived' => '', 'successor' => '']);
 }
 
-/** Writes the page only if it still has the state that the plan has seen. */
-function bioco_docs_import_write_row(int $page_id, array $state, string $gmt, ?string $created = null, ?array $expected = null): void {
+/** Writes the page and reads it back. If the database has stored something else, the old row returns. */
+function bioco_docs_import_write_row(int $page_id, array $state, string $gmt, ?string $created = null): void {
     global $wpdb;
-    $columns = static fn(array $state) => ['post_title' => $state['title'], 'post_content' => $state['content'],
-        'post_name' => $state['slug'], 'post_status' => $state['status']];
-    $values = $columns($state) + ['post_modified' => get_date_from_gmt($gmt), 'post_modified_gmt' => $gmt];
+    $values = ['post_title' => $state['title'], 'post_content' => $state['content'], 'post_name' => $state['slug'], 'post_status' => $state['status'],
+        'post_modified' => get_date_from_gmt($gmt), 'post_modified_gmt' => $gmt];
     if ($created !== null) $values += ['post_date' => get_date_from_gmt($created), 'post_date_gmt' => $created];
-    $where = ['ID = %d'];
-    $arguments = array_values($values);
-    $arguments[] = $page_id;
-    foreach ($expected ? $columns($expected) : [] as $name => $value) {
-        $where[] = "BINARY $name = %s";
-        $arguments[] = $value;
-    }
-    $changed = $wpdb->query($wpdb->prepare("UPDATE {$wpdb->posts} SET " . implode(', ', array_map(static fn($name) => "$name = %s", array_keys($values)))
-        . ' WHERE ' . implode(' AND ', $where), $arguments));
+    $read = static fn() => $wpdb->get_row($wpdb->prepare('SELECT ' . implode(', ', array_keys($values)) . " FROM {$wpdb->posts} WHERE ID = %d", $page_id), ARRAY_A);
+    $before = $read();
+    $wpdb->update($wpdb->posts, $values, ['ID' => $page_id]);
+    $stored = $read();
+    if ($before && $stored !== $values && $stored !== $before) $wpdb->update($wpdb->posts, $before, ['ID' => $page_id]);
     clean_post_cache($page_id);
-    if ($changed === false) throw new RuntimeException('Die Seite konnte nicht gespeichert werden.');
-    if ($expected && $changed === 0) throw new RuntimeException('Die Seite wurde während des Imports geändert.');
+    if ($stored !== $values) throw new RuntimeException('Die Seite konnte nicht gespeichert werden.');
 }
 
 /** Writes metadata of a page or version and reads it back from the database. */

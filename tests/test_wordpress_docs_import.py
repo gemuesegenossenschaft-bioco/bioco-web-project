@@ -473,8 +473,9 @@ def test_images_are_named_in_preview_and_page(site, source):
     assert 'Bild nicht übernommen: Ein Beet (bild.png)' in admin.get(f'/dokumentation/{source.tag}-regeln/').text
 
 
-def test_failed_writes_never_count_as_done(site, source):
-    """One write fails and all later ones work, for each write of a new page and of an update."""
+@pytest.mark.parametrize('kind', ['lost', 'altered'])
+def test_failed_writes_never_count_as_done(site, source, kind):
+    """One write fails or stores something else and all later ones work, for each write of a new page and of an update."""
     source.mapping.write_text(source.mapping.read_text().replace('successor = "' + source.tag + '-regeln"', ''))
     old = source.build()
     source.write('garten/giessplan.md', '# Giessplan vier\n\nVierte Fassung.\n')
@@ -491,14 +492,15 @@ def test_failed_writes_never_count_as_done(site, source):
         };
         $left = -1;
         add_filter('query', function ($sql) use (&$left) {
-            return preg_match('/^\\s*(INSERT|UPDATE|DELETE|REPLACE)/i', $sql) && $left-- === 0 ? '' : $sql;
+            if (!preg_match('/^\\s*(INSERT|UPDATE|DELETE|REPLACE)/i', $sql) || $left-- !== 0) return $sql;
+            return '%s' === 'lost' ? '' : preg_replace(['/( \\d\\d:\\d\\d):\\d\\d\\'/', '/Fassung/'], ['$1:59\\'', 'Text'], $sql);
         });
         $state = function ($tag) use ($wpdb) {
             $ids = $wpdb->get_col("SELECT ID FROM wp_posts WHERE post_type = 'bioco_doc' AND post_status <> 'auto-draft' AND post_name = '$tag'");
             wp_cache_flush(); $out = [count($ids)];
             foreach ($ids as $id) foreach (array_merge([get_post($id)], wp_get_post_revisions($id, ['order' => 'ASC'])) as $p) {
                 $meta = get_metadata('post', $p->ID); ksort($meta); foreach ($meta as &$v) sort($v);
-                $out[] = [$p->post_title, $p->post_content, $p->post_status, $p->post_type === 'revision' ? '' : $p->post_date_gmt, $meta];
+                $out[] = [$p->post_title, $p->post_content, $p->post_status, $p->post_type === 'revision' && $p->post_date_gmt !== ($meta['_bioco_doc_version_date'][0] ?? '') ? '' : $p->post_date_gmt, $meta];
             }
             return str_replace($tag, 'TAG', preg_replace('/s:\\d+:/', 's:', json_encode($out)));
         };
@@ -519,7 +521,7 @@ def test_failed_writes_never_count_as_done(site, source):
             if ($n < 20) $wrong[] = "$kind only $n writes";
         }
         echo json_encode($wrong);
-    """ % (source.bundle, source.tag)))
+    """ % (source.bundle, kind, source.tag)))
     assert wrong == []
 
 
@@ -547,7 +549,7 @@ class Background:
     """A second request that stops at a given point until it may go on."""
 
     PAUSE = """$pause = function ($value) { static $once = false;
-        if (!$once) { $once = true; touch('%s.ready'); for ($i = 0; $i < 200 && !file_exists('%s.go'); $i++) { usleep(50000); clearstatcache(); } }
+        if (!$once) { $once = true; touch('%s.ready'); for ($i = 0; $i < 1200 && !file_exists('%s.go'); $i++) { usleep(50000); clearstatcache(); } }
         return $value; };"""
 
     def __init__(self, site, directory, code):
@@ -638,14 +640,123 @@ def test_save_based_on_the_state_before_an_import_is_refused(site, source, tmp_p
 
 
 def test_address_is_never_given_twice(site, source, tmp_path):
-    """A new page has chosen its address, then the import takes the same one."""
+    """A new page has chosen its address and is not saved yet when the import wants the same one."""
     save = Background(site, tmp_path, f"""wp_set_current_user(get_user_by('login', 'editor')->ID);
         add_filter('wp_unique_post_slug', $pause);
         echo wp_insert_post(['post_type' => 'bioco_doc', 'post_status' => 'private', 'post_title' => 'x', 'post_name' => '{source.tag}-regeln', 'post_content' => 'Von Hand']);""").wait()
-    assert json.loads(site.php(import_code(source))) == ['neu'] * 3
+    running = Background(site, tmp_path, import_code(source))
+    time.sleep(1.5)
     number = int(save.finish())
-    assert page_id(site, source, 'regeln') != number
-    assert site.sql(f'SELECT post_name s FROM wp_posts WHERE ID = {number}')[0]['s'] == f'{source.tag}-regeln-2'
+    assert json.loads(running.finish()) == ['neu', 'neu', 'konflikt']
+    assert page_id(site, source, 'regeln') == number
+
+
+def holder(site):
+    """Connection that has the lock, or None."""
+    name = f"CONCAT('bioco_docs_', MD5('{site.database}wp_'))"
+    return site.sql(f'SELECT IS_USED_LOCK({name}) c')[0]['c']
+
+
+def rows_of(site, pages):
+    """Pages, versions and all metadata as stored, except who looked at a page last."""
+    ids = ','.join(map(str, pages))
+    posts = site.sql(f'SELECT * FROM wp_posts WHERE ID IN ({ids}) OR post_parent IN ({ids}) ORDER BY ID')
+    return posts, site.sql(f"SELECT * FROM wp_postmeta WHERE post_id IN ({','.join(row['ID'] for row in posts)})"
+                           " AND meta_key NOT IN ('_edit_lock', '_edit_last') ORDER BY meta_id")
+
+
+def admin_link(client, status, name, page=0):
+    listing = unescape(client.get(f'/wp-admin/edit.php?post_type=bioco_doc&post_status={status}').text)
+    if page:
+        return '/wp-admin/' + re.search(rf'post\.php\?post={page}&action={name}&_wpnonce=\w+', listing)[0]
+    return field(listing, '_wpnonce')
+
+
+@pytest.mark.parametrize('step', ['trash', 'untrash'])
+def test_trash_and_restore_that_time_out_change_nothing(site, tmp_path, step):
+    client = site.client('editor')
+    pages = [create(client, f'{step} {number}', section='Garten')['id'] for number in range(5)]
+    if step == 'untrash':
+        for page in pages:
+            assert client.rest('DELETE', f'{ROUTE}/{page}').status == 200
+    status = {'trash': 'private', 'untrash': 'trash'}[step]
+    single, nonce = admin_link(client, status, step, pages[0]), admin_link(client, status, step)
+    bulk = f'/wp-admin/edit.php?post_type=bioco_doc&post_status={status}&action={step}&_wpnonce={nonce}&post[]={pages[1]}&post[]={pages[2]}'
+    rest = ('DELETE', f'{ROUTE}/{pages[3]}') if step == 'trash' else ('POST', f'{ROUTE}/{pages[3]}', {'status': 'private'})
+    requests = [lambda: client.get(single), lambda: client.get(bulk), lambda: client.rest(*rest),
+                lambda: site.php(f"wp_set_current_user(get_user_by('login', 'editor')->ID); wp_{step}_post({pages[4]});")]
+    before = rows_of(site, pages)
+    other = Background(site, tmp_path, 'bioco_docs_lock(); $pause(0);').wait()
+    answers = {}
+    waiting = [threading.Thread(target=lambda number=number, request=request: answers.update({number: request()}))
+               for number, request in enumerate(requests)]
+    try:
+        for thread in waiting:
+            thread.start()
+        for thread in waiting:
+            thread.join()
+        assert rows_of(site, pages) == before
+        assert answers[2].status == 409 and answers[0].status >= 400
+    finally:
+        other.finish()
+    for request in requests:
+        request()
+    after = {row['ID']: (row['post_status'], row['post_name']) for row in rows_of(site, pages)[0] if row['post_type'] == 'bioco_doc'}
+    for number, page in enumerate(pages):
+        assert after[str(page)] == (('trash', f'trash-{number}__trashed') if step == 'trash' else ('private', f'untrash-{number}'))
+
+
+@pytest.mark.parametrize('write', [1, 5, 12])
+def test_import_ends_when_the_database_drops_its_connection(site, source, tmp_path, write):
+    """WordPress would connect again and repeat the write, but the lock is gone with the old connection."""
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, 'giessplan')
+    next_edition(source)
+    running = Background(site, tmp_path, import_code(source, f"""
+        add_filter('query', function ($sql) use ($pause) {{ static $n = 0;
+            if (preg_match('/^\\s*(INSERT|UPDATE|DELETE)/i', $sql) && $n++ === {write}) $pause(0); return $sql; }});""")).wait()
+    site.sql(f'KILL {holder(site)}')
+    save = site.client('editor').rest('POST', f'{ROUTE}/{page}', {'title': 'Von Hand', 'meta': {'_bioco_doc_section': 'Von Hand'}})
+    assert save.status == 200, save.text
+    before = rows_of(site, [page])
+    assert 'aktualisiert' not in running.finish()
+    assert rows_of(site, [page]) == before
+    assert actions(preview(site.client('administrator'), json.loads(source.bundle.read_text())))['giessplan'] == 'konflikt'
+
+
+@pytest.mark.parametrize('hook', ['pre_post_update', 'update_post_metadata'])
+def test_save_ends_when_the_database_drops_its_connection(site, source, tmp_path, hook):
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, 'giessplan')
+    next_edition(source)
+    save = Background(site, tmp_path, f"""wp_set_current_user(get_user_by('login', 'editor')->ID);
+        add_filter('{hook}', $pause);
+        $request = new WP_REST_Request('POST', '{ROUTE}/{page}');
+        $request->set_body_params(['status' => 'private', 'meta' => ['_bioco_doc_section' => 'Von Hand']]);
+        echo rest_do_request($request)->get_status();""").wait()
+    site.sql(f'KILL {holder(site)}')
+    site.php(import_code(source))
+    before = rows_of(site, [page])
+    assert '200' not in save.finish()
+    assert rows_of(site, [page]) == before
+
+
+@pytest.mark.parametrize('change', [
+    # A plugin that changes what WordPress saves, and a database that stores something else.
+    "add_filter('wp_insert_post_data', fn($data) => $data['post_type'] === 'revision' ? ['post_content' => $data['post_content'] . 'FREMD'] + $data : $data);",
+    "add_filter('query', fn($sql) => preg_match('/^INSERT INTO `?wp_posts`?.*revision/s', $sql) ? str_replace('Fassung', 'FREMD', $sql) : $sql);",
+    "add_filter('query', fn($sql) => preg_match('/^INSERT INTO `?wp_posts`?.*revision/s', $sql) ? str_replace('2025-11-28 09:00:00', '2025-11-28 09:00:01', $sql) : $sql);",
+])
+def test_altered_version_never_counts_as_complete(site, source, change):
+    first = json.loads(site.php(import_code(source, change)))[1]
+    found = site.sql(f"""SELECT r.post_content c, r.post_date_gmt d FROM wp_posts r JOIN wp_posts p ON p.ID = r.post_parent
+        JOIN wp_postmeta m ON m.post_id = r.ID AND m.meta_key = '_bioco_doc_version_complete' WHERE p.post_name LIKE '{source.tag}-%'""")
+    assert not [row for row in found if 'FREMD' in row['c'] or row['d'].endswith(':01')]
+    again = json.loads(site.php(import_code(source)))[1]
+    assert (first, again) in [('neu', 'unverändert'), ('fehler', 'neu')]
+    stored = versions(site, page_id(site, source, 'giessplan'))
+    assert [version['date'] for version in stored][:3] == ['2025-10-23 07:00:00', '2025-11-28 09:00:00', '2026-01-30 07:00:00']
+    assert len(stored) == 4 and 'FREMD' not in json.dumps(stored)
 
 
 def test_moved_file_stays_the_same_page(site, source):

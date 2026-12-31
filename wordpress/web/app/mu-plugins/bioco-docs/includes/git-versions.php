@@ -28,31 +28,45 @@ function bioco_docs_git_versions(int $page_id): array {
 
 /**
  * Saves one version of a page with a given text and date, or completes the one that an
- * interrupted import left behind. Every date is used once per page, see import.php.
+ * interrupted import left behind. Every date is used once per page, see import.php. The row is
+ * written directly: filters for saving belong to the present and must not change old texts.
  *
  * @param array $version title, content, gmt, meta (all metadata of the version)
  */
 function bioco_docs_put_version(int $page_id, array $version): void {
+    global $wpdb;
     $version_id = bioco_docs_incomplete_version($page_id, $version);
     if (!$version_id) {
-        $version_id = _wp_put_post_revision([
-            'post_title' => $version['title'], 'post_content' => $version['content'],
-            'post_modified' => get_date_from_gmt($version['gmt']), 'post_modified_gmt' => $version['gmt'],
-        ] + get_post($page_id, ARRAY_A));
-        if (is_wp_error($version_id) || !$version_id) throw new RuntimeException('Eine Fassung konnte nicht gespeichert werden.');
+        $wpdb->insert($wpdb->posts, bioco_docs_version_row($page_id, $version)
+            + ['to_ping' => '', 'pinged' => '', 'post_content_filtered' => '', 'comment_status' => 'closed', 'ping_status' => 'closed']);
+        $inserted = (int) $wpdb->insert_id;
+        clean_post_cache($inserted);
+        $version_id = bioco_docs_incomplete_version($page_id, $version);
+        if (!$version_id) {
+            // Stored differently or not at all. Remove it, so that a repetition starts again.
+            if ($inserted) $wpdb->delete($wpdb->posts, ['ID' => $inserted, 'post_parent' => $page_id, 'post_type' => 'revision']);
+            throw new RuntimeException('Eine Fassung konnte nicht gespeichert werden.');
+        }
     }
-    // The hooks have described it as a version of the present page and person.
     foreach ($version['meta'] as $key => $value) bioco_docs_import_write_meta($version_id, $key, $value);
     bioco_docs_import_write_meta($version_id, BIOCO_DOCS_VERSION_COMPLETE, '1');
 }
 
+function bioco_docs_version_row(int $page_id, array $version): array {
+    $local = get_date_from_gmt($version['gmt']);
+    return ['post_parent' => $page_id, 'post_type' => 'revision', 'post_status' => 'inherit', 'post_name' => $page_id . '-revision-v1',
+        'post_title' => $version['title'], 'post_content' => $version['content'], 'post_excerpt' => '', 'post_author' => 0,
+        'post_date' => $local, 'post_date_gmt' => $version['gmt'], 'post_modified' => $local, 'post_modified_gmt' => $version['gmt']];
+}
+
+/** Version without the mark whose row has exactly these values, or 0. */
 function bioco_docs_incomplete_version(int $page_id, array $version): int {
     global $wpdb;
+    $row = bioco_docs_version_row($page_id, $version);
     return (int) $wpdb->get_var($wpdb->prepare(
         "SELECT r.ID FROM {$wpdb->posts} r LEFT JOIN {$wpdb->postmeta} m ON m.post_id = r.ID AND m.meta_key = %s
-         WHERE r.post_parent = %d AND r.post_type = 'revision' AND r.post_name = %s AND r.post_date_gmt = %s
-         AND BINARY r.post_content = %s AND m.meta_id IS NULL LIMIT 1",
-        BIOCO_DOCS_VERSION_COMPLETE, $page_id, $page_id . '-revision-v1', $version['gmt'], $version['content']));
+         WHERE m.meta_id IS NULL AND r.post_parent = %d AND " . implode(' AND ', array_map(static fn($name) => "BINARY r.$name = %s", array_keys($row))) . ' LIMIT 1',
+        BIOCO_DOCS_VERSION_COMPLETE, $page_id, ...array_values($row)));
 }
 
 add_filter('wp_prepare_revision_for_js', 'bioco_docs_show_git_version', 20, 3);

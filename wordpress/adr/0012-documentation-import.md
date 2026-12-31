@@ -31,20 +31,26 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
 - **The identity of a page is its source and a key from the mapping**, not its path, title or
   address. A moved file stays the same page. The history is compared by the text of each
   version. A squashed commit is therefore the same version.
-- **A merge counts as a version if it introduces its own text**, for example a resolved
-  conflict. Commits are in date order, but never before their parents.
+- **A merge counts as a version if it changes the text of the version before it**, for example a
+  resolved conflict or a merge that brings the older side back. Commits are in date order, but
+  never before their parents.
 - **A page changed in WordPress is a conflict.** The import stores the state it wrote. Any
   difference, also trash or a new address, stops that page and only that page.
 - **Saving and importing exclude each other** with one lock of the database connection
-  (`lock.php`). A save waits up to ten seconds and then answers with 409. A save that read the
-  page before an import and writes it back afterwards is refused, too.
+  (`lock.php`). Every save, trash, restore and deletion takes it before its first write, waits up
+  to ten seconds and otherwise changes nothing. A save that read the page before an import and
+  writes it back afterwards is refused, too.
+- **A lost connection ends the request.** The lock is gone with it. WordPress would connect again
+  and repeat the write, so requests that have the lock are not allowed to reconnect.
 - **No transactions.** Staging uses MyISAM. A new page stays an automatic draft until its
   history is complete, and starts again after an interruption. It gets the date of its first
   commit only with the last step, because WordPress removes automatic drafts after a week,
-  also without this plugin. An update first notes the old and new state, writes the text only
-  if it is unchanged, and can be completed later.
-- **A version counts only when it is complete.** Every field is read back from the database.
-  The mark `_bioco_doc_version_complete` follows last.
+  also without this plugin. An update first notes the old and new state and can be
+  completed later.
+- **A version counts only when it is complete.** Text, title, dates, author and every field are
+  read back from the database. The mark `_bioco_doc_version_complete` follows last. Versions are
+  written without the save filters of other plugins, which must not change old texts. If the
+  page itself is stored differently, its old row returns and the import reports the error.
 - **Only administrators export the documentation** under «Werkzeuge > Daten exportieren».
 
 ## Seams
