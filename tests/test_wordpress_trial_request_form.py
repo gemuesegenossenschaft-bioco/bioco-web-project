@@ -459,6 +459,42 @@ def test_a_new_request_replaces_an_older_unanswered_one_in_the_history(browser, 
         context.close()
 
 
+# Without storage, another visit leaves no trace on this page.
+@pytest.mark.parametrize('later,blocked', [('pending', False), ('answered', False), ('none', False), ('none', True)])
+@pytest.mark.parametrize('own', ['unused', 'pending', 'conflict'])
+def test_a_page_restored_by_back_or_forward_takes_over_the_latest_request(browser, rendered, own, later, blocked):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        if blocked:
+            context.add_init_script('Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});')
+            page.reload()
+        fill(page)
+        identity = page.locator('[name="submissionId"]')
+        first = identity.input_value()
+        if own != 'unused':
+            page.evaluate('window.answers.push(' + ('{status:502,body:{success:false}}' if own == 'pending' else '{status:400,body:{success:false,conflict:true}}') + ')')
+            send(page, 1, 'error')
+        # Playwright disables the real cache for intercepted pages, so the test plays the other visit and the event.
+        other = 'e' * 32
+        if later != 'none':
+            page.evaluate('''(id)=>{const form=document.querySelector('form[data-form="trial-request"]');
+                sessionStorage.setItem('bioco-form-pending:'+location.pathname+':'+form.dataset.biocoPage+':0',(Date.now()+1000)+':'+id);}''', other if later == 'pending' else '')
+        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:false}))")
+        assert identity.input_value() == first
+        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+        now = identity.input_value()
+        assert re.fullmatch('[a-f0-9]{32}', now)
+        if later == 'pending':
+            assert now == other
+        elif later == 'answered' or own == 'conflict':
+            assert now not in (first, other)
+        else:
+            assert now == first
+        assert send(page, 1 if own == 'unused' else 2, 'success') == now
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('answer', ['{status:200,body:{success:true,receipt:"x"}}', '{status:400,body:{success:false,conflict:true}}'])
 @pytest.mark.parametrize('fault', ['()=>{}', '()=>{throw new Error("blocked");}'])
 def test_an_answered_request_ends_even_if_the_storage_cannot_forget_it(browser, rendered, answer, fault):
@@ -520,6 +556,22 @@ def test_conflict_text_is_a_saved_divi_field(rendered):
     assert 'bereits erhalten' in saved(controller, 'conflict_error')
     module = json.loads((CORE / 'form-composition/form-controller/module.json').read_text())
     assert module['attributes']['conflict_error']['settings']['innerContent']['item']['component']['name'] == 'divi/textarea'
+
+
+@pytest.mark.parametrize('row', ['with details', 'without details', 'empty', 'none'])
+def test_conflict_text_is_visible_with_every_error_row(browser, rendered, row):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        page.evaluate('''(row)=>{const el=document.querySelector('.bioco-form-state-error');
+            if (row==='none') el.remove();
+            if (row==='without details') el.innerHTML='<p>Bitte versuche es erneut</p>';
+            if (row==='empty') el.innerHTML='';}''', row)
+        fill(page)
+        page.evaluate('window.answers.push({status:400,body:{success:false,error:"Allgemein",conflict:true}})')
+        send(page, 1, 'error')
+        assert page.get_by_text('bereits erhalten').filter(visible=True).count() == 1
+    finally:
+        context.close()
 
 
 def test_two_copies_use_separate_identities_and_past_dates_are_refused(browser, rendered):
