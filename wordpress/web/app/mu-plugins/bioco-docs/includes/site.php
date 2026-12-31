@@ -49,6 +49,7 @@ function bioco_docs_answer($parse) {
         wp_redirect(wp_login_url(bioco_docs_url(implode('/', array_map('rawurlencode', explode('/', $slug))), $query)));
         exit;
     }
+    if (preg_match('#^datei/(\d{1,18})(?:/([a-z]+))?$#D', $slug, $file)) bioco_docs_send_file((int) $file[1], $file[2] ?? 'full');
     $page = null;
     if ($slug !== '') {
         $page = bioco_docs_find($slug);
@@ -117,6 +118,7 @@ function bioco_docs_content(WP_Post $page): array {
     $html = has_blocks($page)
         ? implode('', array_map('render_block', bioco_docs_only_allowed(parse_blocks($page->post_content))))
         : wpautop($page->post_content);
+    $html = bioco_docs_current_file_urls($html);
     $headings = [];
     $html = preg_replace_callback('#<h2\b([^>]*)>(.*?)</h2>#is', static function ($match) use (&$headings) {
         $text = trim(html_entity_decode(wp_strip_all_tags($match[2]), ENT_QUOTES | ENT_HTML5, 'UTF-8'));

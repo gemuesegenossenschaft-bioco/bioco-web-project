@@ -22,8 +22,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, build_opener
 
-import wordpress_docs_site
-from wordpress_docs_site import WORDPRESS, Client, NoRedirect, Site, unavailable
+from wordpress_docs_site import PHP, WORDPRESS, Client, NoRedirect, Site, unavailable
 
 MAIN, DOCS = 'bioco.test', 'docs.bioco.test'
 SESSION, STATE = '__Host-bioco-docs', '__Host-bioco-docs-login-'
@@ -127,7 +126,7 @@ class TwoHosts(Site):
         docs_router.write_text(f"{tls} $_SERVER['SCRIPT_NAME'] = $_SERVER['PHP_SELF'] = '/index.php'; "
                                f"$_SERVER['SCRIPT_FILENAME'] = '{self.entry}/index.php'; require '{self.entry}/index.php';")
         self.docs_process = subprocess.Popen(
-            [*getattr(wordpress_docs_site, 'PHP', ['php']), '-d', 'opcache.revalidate_freq=0', '-S', f'127.0.0.1:{self.docs_port}', '-t', str(self.entry), str(docs_router)],
+            [*PHP, '-d', 'opcache.revalidate_freq=0', '-S', f'127.0.0.1:{self.docs_port}', '-t', str(self.entry), str(docs_router)],
             env=os.environ | {'PHP_CLI_SERVER_WORKERS': '3'}, stdout=self.log, stderr=self.log, start_new_session=True)
         self.constants = constants
         self.set_docs_host(f'{DOCS}:{self.proxy.port}')
