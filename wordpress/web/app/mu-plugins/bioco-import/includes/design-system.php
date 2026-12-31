@@ -205,18 +205,19 @@ final class Bioco_Divi_Foundation {
 
     /**
      * Stored rows behind timeline_presets(), for the conditional page save.
-     * Divi reads through WordPress' option cache, so that cache must hold the same rows.
+     * Divi reads through WordPress' option cache and filters, so both must give the same values.
      */
     public static function timeline_preset_options(): array {
         global $wpdb;
         $options = [];
         foreach (['et_divi_builder_global_presets_d5', 'et_divi_builder_global_presets_ng', 'et_divi_global_variables'] as $name) {
-            get_option($name);
+            $effective = get_option($name);
             $loaded = wp_load_alloptions();
             $cached = $loaded[$name] ?? wp_cache_get($name, 'options');
             $stored = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name));
             if ($wpdb->last_error !== '') throw new RuntimeException('Cannot read the Divi presets.');
             if ($stored !== (is_string($cached) ? $cached : null)) throw new RuntimeException('Divi presets were just saved, run the command again.');
+            if (serialize($effective) !== serialize($stored === null ? false : maybe_unserialize($stored))) throw new RuntimeException('A filter changes the stored Divi presets: ' . $name);
             $options[$name] = $stored;
         }
         if (!isset($options['et_divi_global_variables']) || count(array_filter($options, 'is_string')) < 2) throw new RuntimeException('Divi preset storage was not found.');

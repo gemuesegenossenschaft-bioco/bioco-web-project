@@ -120,9 +120,9 @@ function bioco_import_timeline_section(array $section, int &$count): array {
 /**
  * Saved states of a timeline that `wp bioco timeline-layout` may convert, and nothing else.
  *
- * section: fingerprint before the conversion, presets: fingerprint of what it inherits,
- * result: fingerprint after the conversion. The dry run prints all three for an unknown
- * state. Add an entry only after comparing its --dump with a known state.
+ * section and presets: fingerprints of the saved section and of what it inherits,
+ * result and result-presets: the same after the conversion. The dry run prints all four
+ * for an unknown state. Add an entry only after comparing its --dump with a known state.
  */
 function bioco_import_timeline_fingerprints(): array {
     return [
@@ -132,6 +132,7 @@ function bioco_import_timeline_fingerprints(): array {
             'section' => 'c9019b2d80394a26cc4c124c494073df98cbb0f32cf4c36a8e73e545afd112e8',
             'presets' => 'c00daa326d3cbb630414914eff5e61f32b3513a207c9dcfc92fb027fd34487a8',
             'result' => '33fe3eb177dd181e92b260941dd33320582e767452c3cb4f5ec55fd503789288',
+            'result-presets' => 'c00daa326d3cbb630414914eff5e61f32b3513a207c9dcfc92fb027fd34487a8',
         ],
     ];
 }
@@ -154,7 +155,7 @@ function bioco_import_timeline_canonical(array $block): array {
         'attrs' => bioco_import_timeline_normalized($block['attrs'] ?? []),
         // Null marks the place of a nested block; whitespace between blocks is formatting.
         'content' => array_values(array_filter(
-            array_map(static fn($piece) => $piece === null ? null : trim($piece), $block['innerContent'] ?? []),
+            array_map(static fn($piece) => $piece === null ? null : trim($piece, " \t\n\r\f"), $block['innerContent'] ?? []),
             static fn($piece) => $piece !== ''
         )),
         'blocks' => array_map('bioco_import_timeline_canonical', $block['innerBlocks'] ?? []),
@@ -217,31 +218,66 @@ function bioco_import_timeline_converted(array $block): array {
     return $block;
 }
 
-/** Any imported timeline class or its column grid, wherever it is stored in the block. */
-function bioco_import_timeline_marked(array $block): bool {
-    $json = strtolower(preg_replace('/\s+/', '', bioco_import_timeline_json(bioco_import_timeline_canonical($block))));
-    foreach (['bioco-timeline', 'bioco-divi-timeline', '120pxminmax(0,1fr)'] as $mark) {
-        if (str_contains($json, $mark)) return true;
+/** One stored value or key as a browser reads it: without HTML entities, CSS escapes, comments and spacing. */
+function bioco_import_timeline_plain(string $value): string {
+    $value = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $value = preg_replace_callback('/\\\\(?:([0-9a-f]{1,6})\s?|([^\r\n]))/i', static fn(array $match): string => isset($match[2])
+        ? $match[2] : html_entity_decode('&#x' . $match[1] . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8'), $value);
+    return strtolower(preg_replace(['~/\*.*?\*/~s', '/\s+/'], '', (string) $value));
+}
+
+/** Any imported timeline class or its column grid, wherever it is stored in the blocks. */
+function bioco_import_timeline_marked(array $values): bool {
+    foreach ($values as $key => $value) {
+        if (is_array($value)) {
+            if (bioco_import_timeline_marked($value)) return true;
+            $value = '';
+        }
+        foreach ([(string) $key, (string) $value] as $text) {
+            $text = bioco_import_timeline_plain($text);
+            foreach (['bioco-timeline', 'bioco-divi-timeline', '120pxminmax(0,1fr)'] as $mark) {
+                if (str_contains($text, $mark)) return true;
+            }
+        }
     }
     return false;
 }
 
-/** References to all marked sections. Marked blocks outside a section stop the page. */
-function bioco_import_timeline_sections(array &$blocks): array {
-    $sections = [];
-    foreach ($blocks as &$block) {
-        if (!bioco_import_timeline_marked($block)) continue;
-        if (($block['blockName'] ?? '') === 'divi/section') {
-            $sections[] = &$block;
-            continue;
-        }
-        if (bioco_import_timeline_marked(['innerBlocks' => []] + $block)) {
-            throw new RuntimeException('Teile einer Timeline liegen ausserhalb eines Abschnitts. Von Hand in Divi umstellen.');
-        }
-        foreach (bioco_import_timeline_sections($block['innerBlocks']) as &$section) $sections[] = &$section;
-        unset($section);
+/** Byte ranges [start, length] of the outer Divi sections, found with WordPress' own delimiter syntax. */
+function bioco_import_timeline_ranges(string $content): array {
+    $pattern = '~<!--\s+(?P<closer>/)?wp:divi/section\s+(?:{(?:(?:[^}]+|}+(?=})|(?!}\s+/?-->).)*+)?}\s+)?(?P<void>/)?-->~s';
+    if (preg_match_all($pattern, $content, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE) === false) throw new RuntimeException('Cannot read the page blocks.');
+    $ranges = []; $depth = $start = 0;
+    foreach ($matches as $match) {
+        [$text, $offset] = $match[0];
+        $closer = ($match['closer'][0] ?? '') === '/';
+        if (!$closer && $depth === 0) $start = $offset;
+        if ($closer) $depth--;
+        elseif (($match['void'][0] ?? '') !== '/') $depth++;
+        if ($depth < 0) break;
+        if ($depth === 0) $ranges[] = [$start, $offset + strlen($text) - $start];
     }
-    return $sections;
+    if ($depth !== 0) throw new RuntimeException('Die Abschnitte der Seite sind nicht sauber verschachtelt. Von Hand in Divi umstellen.');
+    return $ranges;
+}
+
+/** The only timeline section of a page as [start, length, block]. Anything else stops the page. */
+function bioco_import_timeline_find(string $content): array {
+    $found = []; $outside = ''; $end = 0;
+    foreach (bioco_import_timeline_ranges($content) as [$start, $length]) {
+        $outside .= substr($content, $end, $start - $end);
+        $end = $start + $length;
+        $blocks = parse_blocks(substr($content, $start, $length));
+        if (count($blocks) !== 1 || $blocks[0]['blockName'] !== 'divi/section') throw new RuntimeException('Cannot read the page blocks.');
+        if (bioco_import_timeline_marked($blocks)) $found[] = [$start, $length, $blocks[0]];
+    }
+    if (bioco_import_timeline_marked(parse_blocks($outside . substr($content, $end)))) {
+        throw new RuntimeException('Teile einer Timeline liegen ausserhalb eines Abschnitts. Von Hand in Divi umstellen.');
+    }
+    if (count($found) !== 1) {
+        throw new RuntimeException(count($found) . ' Timeline-Abschnitte gefunden, erwartet ist genau einer. Von Hand in Divi umstellen.');
+    }
+    return $found[0];
 }
 
 /**
@@ -252,27 +288,25 @@ function bioco_import_timeline_sections(array &$blocks): array {
  *         state: "former" (content holds the converted page), "current" or null when unknown
  */
 function bioco_import_timeline_plan(string $content, callable $presets): array {
-    $blocks = parse_blocks($content);
-    $sections = bioco_import_timeline_sections($blocks);
-    if (count($sections) !== 1) {
-        throw new RuntimeException(count($sections) . ' Timeline-Abschnitte gefunden, erwartet ist genau einer. Von Hand in Divi umstellen.');
-    }
-    $saved = bioco_import_timeline_canonical($sections[0]);
-    $inherited = $presets($sections[0]);
-    $converted = bioco_import_timeline_converted($sections[0]);
-    $plan = ['state' => null, 'content' => null, 'fingerprints' => [
+    [$start, $length, $section] = bioco_import_timeline_find($content);
+    $converted = bioco_import_timeline_converted($section);
+    $saved = bioco_import_timeline_canonical($section);
+    $inherited = $presets($section);
+    $prints = [
         'section' => bioco_import_timeline_fingerprint($saved),
         'presets' => bioco_import_timeline_fingerprint($inherited),
         'result' => bioco_import_timeline_fingerprint(bioco_import_timeline_canonical($converted)),
-    ], 'dump' => bioco_import_timeline_json(['section' => $saved, 'presets' => $inherited])];
-    foreach (bioco_import_timeline_fingerprints() as $known) {
-        if ($plan['fingerprints'] === $known) {
-            $sections[0] = $converted;
-            return ['state' => 'former', 'content' => serialize_blocks($blocks)] + $plan;
-        }
-        if ($plan['fingerprints']['section'] === $known['result'] && $plan['fingerprints']['presets'] === $known['presets']) {
-            return ['state' => 'current'] + $plan;
-        }
+        'result-presets' => bioco_import_timeline_fingerprint($presets($converted)),
+    ];
+    $plan = ['state' => null, 'content' => null, 'fingerprints' => $prints,
+        'dump' => bioco_import_timeline_json(['section' => $saved, 'presets' => $inherited])];
+    $known = bioco_import_timeline_fingerprints();
+    foreach ($known as $entry) {
+        if ([$prints['section'], $prints['presets']] === [$entry['result'], $entry['result-presets']]) return ['state' => 'current'] + $plan;
+    }
+    if (in_array($prints, $known, true)) {
+        // Only the bytes of this section change; the rest of the page is not serialized again.
+        return ['state' => 'former', 'content' => substr_replace($content, serialize_block($converted), $start, $length)] + $plan;
     }
     return $plan;
 }

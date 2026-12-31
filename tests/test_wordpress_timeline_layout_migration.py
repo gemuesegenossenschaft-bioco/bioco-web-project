@@ -6,6 +6,7 @@ depend on the current defaults. Keep/Replace/Remove map: tests/README.md.
 import copy
 import hashlib
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -135,13 +136,14 @@ PY;
     }
 }
 $wpdb = new FakeDatabase();
-$before = serialize_blocks($input['blocks']);
+$before = $input['content'] ?? serialize_blocks($input['blocks']);
 $wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00'));
 $options = ['et_divi_builder_global_presets_d5' => serialize($input['divi']['presets']), 'et_divi_global_variables' => serialize($input['divi']['variables'])];
 foreach ($options as $name => $value) $wpdb->run($wpdb->prepare('INSERT INTO options VALUES (%s, %s)', $name, $value));
 // WordPress loaded its option cache before the command started.
 if ($input['early']) $wpdb->run($input['early']);
-function get_option($name) { global $options; return isset($options[$name]) ? unserialize($options[$name]) : false; }
+function maybe_unserialize($value) { return unserialize($value); }
+function get_option($name) { global $options, $input; return $input['filter'][$name] ?? (isset($options[$name]) ? unserialize($options[$name]) : false); }
 function wp_load_alloptions() { global $options; return $options; }
 function wp_cache_get($name, $group) { return false; }
 $log = []; $revisions = [];
@@ -159,7 +161,7 @@ foreach (['native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plu
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
 $after = get_post(34);
-echo json_encode(['log' => $log, 'error' => $error, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
+echo json_encode(['log' => $log, 'error' => $error, 'content' => $after->post_content, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
     'status' => $after->post_status, 'revision' => $revisions === [] ? null : $revisions === [$before]]);
 """
 
@@ -210,10 +212,10 @@ def missing_preset(which):
     return storage
 
 
-def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None):
-    result = php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
+def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None, **more):
+    result = php(CLI, {**more, 'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
     assert result['revision'] in (None, True)
-    return {key: result[key] for key in ('log', 'error', 'saved')}
+    return {key: result[key] for key in ('log', 'error', 'saved', 'content')}
 
 
 def states(pages, storage=None):
@@ -258,7 +260,7 @@ def test_dry_run_is_the_default_and_names_the_recorded_fingerprints():
         result = command(flags)
         assert result['error'] is None and result['saved'] == [] and result['log'][-1] == 'would-convert 34.'
         names, values = zip(*(line.split(': ') for line in result['log'][:-1]), strict=True)
-        assert names == ('section', 'presets', 'result') and all(len(v) == 64 for v in values)
+        assert names == ('section', 'presets', 'result', 'result-presets') and all(len(v) == 64 for v in values)
 
 
 def test_unknown_state_prints_its_fingerprints_and_the_compared_state():
@@ -266,15 +268,15 @@ def test_unknown_state_prints_its_fingerprints_and_the_compared_state():
     controls(saved['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
     known, unknown = command({'post': '34', 'dump': True}), command({'post': '34', 'dump': True}, (saved,))
     assert unknown['error'] == UNKNOWN and unknown['saved'] == []
-    differs = [a.split(':')[0] for a, b in zip(known['log'][:3], unknown['log'][:3], strict=True) if a != b]
+    differs = [a.split(':')[0] for a, b in zip(known['log'][:4], unknown['log'][:4], strict=True) if a != b]
     assert differs == ['section']  # the converter overwrites this very width
     for result in (known, unknown):
-        dump = json.loads(result['log'][3])
+        dump = json.loads(result['log'][4])
         for part in ('section', 'presets'):
-            line = next(line for line in result['log'] if line.startswith(part))
+            line = next(line for line in result['log'] if line.startswith(part + ':'))
             canonical = json.dumps(dump[part], ensure_ascii=False, separators=(',', ':'))
             assert line == part + ': ' + hashlib.sha256(canonical.encode()).hexdigest()
-    assert '900px' in unknown['log'][3] and 'BIOCO Section Spacing' in unknown['log'][3]
+    assert '900px' in unknown['log'][4] and 'BIOCO Section Spacing' in unknown['log'][4]
 
 
 @pytest.mark.parametrize('flags,options', [
@@ -407,6 +409,7 @@ ADDED = {
     'nested section': add(header_column, SAVED),
     'nested ordinary row': add(lambda t: t['innerBlocks'][1]['innerBlocks'][1], text_section()['innerBlocks'][0]),
     'other block type': lambda t: t['innerBlocks'][1].update(blockName='divi/row-inner'),
+    'invisible character that makes a grid cell': lambda t: t['innerBlocks'][1]['innerContent'].insert(1, '\v'),
     'loose HTML': lambda t: t['innerContent'].insert(1, '<p>lose</p>'),
 }
 
@@ -463,6 +466,79 @@ def test_any_further_timeline_or_its_grid_stops_the_whole_page(current):
     for blocks in ((edited(renamed), SAVED), (SAVED, same_grid)):
         result = command(APPLY, blocks)
         assert '2 Timeline-Abschnitte' in result['error'] and result['saved'] == []
+
+
+GRIDS = ['120px\tminmax(0, 1fr)', '120px\nminmax(0,\r\n1fr)', '120px\fminmax(0,\r1fr)', '120PX MINMAX(0,1FR)',
+         '120px /* Jahr */ minmax(0, 1fr)', '120px min\\6d ax(0, 1fr)', '120px m\\inmax(0, 1fr)']
+
+
+def test_a_second_timeline_is_noticed_in_any_notation():
+    others = [grid_row({'desktop': {'value': {'gridTemplateColumns': grid}}}) for grid in GRIDS]
+    others += [text_section(f'<div class="{css}">x</div>') for css in ('bioco&#45;timeline-badge', 'bioco&#x2d;divi-timeline', 'BIOCO-TIMELINE-BADGE')]
+    others.append(edited(lambda t: t['attrs'].update(css={'desktop': {'value': {'freeForm': '.bioco\\2d timeline-badge{color:red}'}}}), text_section()))
+    pages = [page for other in others for page in ([other, SAVED], [SAVED, other])]
+    pages += [[SAVED, other['innerBlocks'][0]] for other in others[:-1]]
+    assert states(pages) == ['refused'] * len(pages)
+
+
+def raw(*blocks):
+    return php(FAKES + "echo json_encode(serialize_blocks($input['blocks']));", {'blocks': list(blocks)})
+
+
+def test_every_byte_outside_the_timeline_stays():
+    converted = command(APPLY, content=raw(SAVED))['content']
+    assert converted != raw(SAVED)
+    before = ('<!-- bioco:section text -->\n<!-- wp:html -->0<!-- /wp:html -->\n'
+              '<!--  wp:divi/section {"module":{},"b":"\\u00fc/\\/ä"}  -->\n<!-- wp:html -->0<!-- /wp:html --><!-- /wp:divi/section -->\n\n'
+              '<!-- wp:divi/section {"x":{}} /--><!-- wp:divi/section --><!-- wp:divi/section {} --><!-- /wp:divi/section --><!-- /wp:divi/section -->')
+    after = '\n<!-- wp:core/spacer {"a":{},"b":[]} /-->loser Text\n<!-- wp:divi/section {"y":{}} --><!-- /wp:divi/section -->\n'
+    result = command(APPLY, content=before + raw(SAVED) + after)
+    assert result['error'] is None
+    assert result['content'] == before + converted + after
+    # Also inside a wrapper.
+    opening, closing = '<!-- wp:divi/placeholder {"z":{}} -->', '<!-- /wp:divi/placeholder -->'
+    assert command(APPLY, content=opening + raw(SAVED) + closing)['content'] == opening + converted + closing
+
+
+@pytest.mark.parametrize('damage', ['<!-- /wp:divi/section -->', '<!-- wp:divi/section -->'])
+def test_unbalanced_sections_are_refused(damage):
+    for content in (damage + raw(SAVED), raw(SAVED) + damage):
+        result = command(APPLY, content=content)
+        assert 'verschachtelt' in result['error'] and result['content'] == content
+
+
+def recorded(tree, storage=None):
+    """The command with this very state added to the known ones, as a pull request would."""
+    prints = dict(line.split(': ') for line in command({'post': '34'}, (tree,), storage=storage)['log'][:4])
+    source = (ROOT / 'wordpress/web/app/mu-plugins/bioco-import/includes/timeline-migration.php').read_text()
+    entry = "'neu' => [" + ', '.join(f"'{k}' => '{v}'" for k, v in prints.items()) + '],'
+    source = source.replace("    return [\n        // Import of content-seed", '    return [' + entry + "\n        // Import of content-seed", 1)
+    assert entry in source
+    return source
+
+
+def test_a_newly_recorded_state_converts_once(current, tmp_path, monkeypatch):
+    def with_variable(tree):
+        controls(tree['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = \
+            '$variable({"type":"content","value":{"name":"gvid-breite","settings":{}}})$'
+
+    def with_title(tree):
+        header_column(tree)['innerBlocks'][0]['attrs']['title']['innerContent']['desktop']['value'] = 'Geschichte'
+
+    storage = divi()
+    storage['variables']['numbers']['gvid-breite'] = {'label': 'Breite', 'value': '1040px', 'status': 'active'}
+    plugins = 'wordpress/web/app/mu-plugins/bioco-import/includes/'
+    for tree, expected in ((edited(with_variable), ['converted 34.', 'unchanged 34: bereits umgestellt.']),
+                           (edited(with_title), ['converted 34.', 'unchanged 34: bereits umgestellt.']),
+                           (edited(with_title, current), ['unchanged 34: bereits umgestellt.'] * 2)):
+        includes = tmp_path / 'includes'
+        shutil.copytree(ROOT / plugins, includes, dirs_exist_ok=True)
+        (includes / 'timeline-migration.php').write_text(recorded(tree, storage))
+        monkeypatch.setattr('test_wordpress_timeline_layout_migration.CLI', CLI.replace(plugins, str(includes) + '/'))
+        first = command(APPLY, (tree,), storage=storage)
+        second = command(APPLY, content=first['content'], storage=storage)
+        assert [first['log'][-1], second['log'][-1]] == expected and second['saved'] == []
+        monkeypatch.undo()
 
 
 def test_ordinary_sections_do_not_matter_and_stay():
@@ -566,3 +642,10 @@ def test_unknown_preset_storage_is_refused():
     payload = {'flags': APPLY, 'blocks': [SAVED], 'type': 'page', 'status': 'draft', 'race': '', 'early': '', 'divi': divi()}
     result = php(script, payload)
     assert 'storage was not found' in result['error'] and result['saved'] == []
+
+
+@pytest.mark.parametrize('name', ['et_divi_builder_global_presets_d5', 'et_divi_builder_global_presets_ng', 'et_divi_global_variables'])
+def test_filtered_preset_values_are_refused(name):
+    """The guarded row would not be what the fingerprint was computed from."""
+    result = command(APPLY, filter={name: {'other': 'value'}})
+    assert 'A filter changes' in result['error'] and result['saved'] == []
