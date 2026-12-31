@@ -170,7 +170,10 @@ if 'wp option get siteurl' in cmd:
  if os.getenv('BIOCO_TEST_WRONG_IDENTITY')=='1' and 'prod.test' in target:url='https://staging.bioco.ch'
  print(url+'\\n'+url)
 elif 'wp option get bioco_release_marker' in cmd:
- print(Path(os.environ['BIOCO_TEST_STAGE_MARKER' if 'stage.test' in target else 'BIOCO_TEST_PROD_MARKER']).read_text())
+ marker=Path(os.environ['BIOCO_TEST_STAGE_MARKER' if 'stage.test' in target else 'BIOCO_TEST_PROD_MARKER'])
+ if marker.exists():print(marker.read_text())
+ elif 'option list' in cmd:print('absent')
+ else:sys.exit(1)
 elif cmd.endswith('! -type f ! -type d -print'):
  link=os.getenv('BIOCO_TEST_SYMLINK','')
  if link and link in target:print('themes/bioco/linked.php')
@@ -262,7 +265,7 @@ def test_rollback_at_accepted_baseline_only_repeats_the_checks(tmp_path):
 
 def test_first_unmarked_promotion_requires_explicit_bootstrap_and_exact_baseline(tmp_path):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
-    marker.write_text('null')
+    marker.unlink()
     assert promote(script, env, candidate, baseline, review).returncode != 0
     review.write_text(json.dumps(json.loads(review.read_text()) | {'bootstrap_baseline': True}))
     assert promote(script, env, candidate, baseline, review).returncode != 0
@@ -655,13 +658,14 @@ def test_checkout_change_hidden_from_git_status_is_never_deployed(tmp_path, flag
     assert not events.exists()
 
 
-@pytest.mark.parametrize('stored', ['null', '{"note": "no commit"}'])
+@pytest.mark.parametrize('stored', [None, '{"note": "no commit"}'])
 def test_bootstrap_rollback_accepts_a_marker_without_commit(tmp_path, stored):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
-    marker.write_text(stored)
+    if stored: marker.write_text(stored)
+    else: marker.unlink()
     review.write_text(json.dumps(json.loads(review.read_text()) | {'bootstrap_baseline': True}))
     refused = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
-    assert refused.returncode == 1 and marker.read_text() == stored
+    assert refused.returncode == 1 and (marker.read_text() if stored else not marker.exists())
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=True, bootstrap=True)
     assert result.returncode == 0, result.stderr + result.stdout
     assert json.loads(marker.read_text())['commit'] == baseline

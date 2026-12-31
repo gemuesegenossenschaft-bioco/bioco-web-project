@@ -191,6 +191,90 @@ def on_abort(handler):
             signal.signal(number, handler)
 
 
+def verify_baseline(prod, baseline_manifest, policy):
+    if prod.manifest() != baseline_manifest: fail('Rollback code changed during verification.')
+    if policy: policy.verify_remote(prod)
+
+
+def run_all(prod, steps, problems):
+    """A failed marker or object cache must not skip the web cache reset. A lost lease ends it."""
+    for name, check in steps:
+        try:
+            check()
+        except Exception as problem:
+            prod.lease.require()
+            problems.append((name + ': ', problem))
+
+
+def final_report(prod, title, commit, baseline_sha, baseline, candidate, error, problems, *, bootstrap=False):
+    """Read code and marker once more. Return whether both are the previous ones, and the message."""
+    lost = False
+    try:
+        prod.lease.require()
+    except RuntimeError:
+        prod.lease, lost = None, True  # Reading stays allowed.
+    same = unread = False
+    clarify = any(isinstance(problem, UnreviewedCode) for _, problem in problems)
+    try:
+        current = prod.manifest()
+        # Without exception: a rollback by hand also refuses the rest of an interrupted transfer.
+        unknown = unreviewed(current, baseline, candidate)
+        clarify = clarify or bool(unknown)
+        same = current == baseline
+        different = sum(current.get(path) != baseline.get(path) for path in current.keys() | baseline.keys())
+        code = ('vorheriger Code ' + baseline_sha if same else
+                'neuer Code ' + commit if current == candidate else
+                f'gemischter Code, {different} Dateien weichen vom vorherigen Stand {baseline_sha} ab')
+        if unknown:
+            code += ' (unbekannt: ' + ', '.join(unknown[:5]) + ')'
+    except UnreviewedCode as problem:
+        code, clarify = 'unbekannt, ' + str(problem).rstrip('.'), True
+    except Exception:
+        unread = True
+        code = 'unbekannt, der Server liess sich nicht lesen'
+    try:
+        stored = prod.marker(bootstrap=True)
+        marker = 'keiner' if stored is None else stored.get('commit') or 'beschädigt'
+    except DamagedMarker:
+        marker = 'beschädigt'
+    except Exception:
+        marker = 'unbekannt'
+    # What is installed now decides, not only the checks before it.
+    complete = not problems and same and marker == baseline_sha
+    if complete:
+        result = 'abgeschlossen, Cache, Laufzeitprüfung und Smoke-Test bestanden'
+        action = 'Ursache beheben, dann einen neuen Release prüfen und freigeben lassen.'
+    else:
+        result = 'gescheitert: ' + (
+            ' | '.join(name + (str(problem) or repr(problem)) for name, problem in problems)
+            or 'Code oder Marker entsprechen am Schluss nicht nachweislich dem vorherigen Stand')
+        action = 'bioco.ch sofort prüfen. '
+        if lost:
+            result += ' Ohne Sperre hat der Lauf nichts mehr geschrieben.'
+            action += 'Klären, ob ein anderer Release läuft. '
+        manual = ('mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
+                  + ('und --bootstrap-baseline ' if marker == 'keiner' else '')
+                  + 'statt --package-run-id, zuerst ohne --apply.')
+        if clarify:
+            action += ('Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen, und sie ausserhalb '
+                       'davon beiseitelegen (ADR 0011). Erst danach ') + manual
+        elif unread or marker == 'unbekannt':
+            action += 'Zuerst Code und Marker auf dem Server lesen. Weichen sie ab, ' + manual
+        elif marker == 'beschädigt':
+            action += ('Zuerst den gespeicherten Release-Marker klären: Er ist vorhanden, nennt aber keinen '
+                       'gültigen Commit. Erst danach ') + manual
+        elif marker not in (baseline_sha, commit, 'keiner'):
+            action += 'Zuerst klären, welcher Lauf den fremden Marker geschrieben hat.'
+        elif same and (marker == baseline_sha or marker == 'keiner' and bootstrap):
+            action += 'Der Code stimmt; gescheiterte Prüfung klären, vor dem nächsten Release.'
+        else:
+            action += 'Danach ' + manual
+    return complete, '\n'.join([str(error) or repr(error), title + ': ' + result,
+                      'Installiert: ' + code + '. Release-Marker: ' + marker
+                      + '. Datenbank und Inhalte hat der Rollback nicht verändert.',
+                      'Nächster Schritt: ' + action])
+
+
 class SafeOutput:
     """A closed terminal or pipe must not stop the rollback."""
 
@@ -239,7 +323,8 @@ class AutomaticRollback:
                 self.restore(previous, problems)
             except Exception as problem:
                 problems.append(('', problem))
-            report = self.report(error, problems, bootstrap=previous is None)
+            _, report = final_report(self.prod, 'Automatischer Rollback', self.commit, self.baseline_sha,
+                                     self.baseline, self.candidate, error, problems, bootstrap=previous is None)
         raise RuntimeError(report) from error
 
     def restore(self, previous, problems):
@@ -250,7 +335,7 @@ class AutomaticRollback:
             raise UnreviewedCode('Rollback refuses code outside the candidate/baseline manifests: '
                                  + ', '.join(unknown[:5]) + '.')
         steps = [('release marker', lambda: self.restore_marker(previous)),
-                 *checks(prod, 'rollback-'), ('final code', self.verify_code)]
+                 *checks(prod, 'rollback-'), ('final code', lambda: verify_baseline(prod, self.baseline, self.policy))]
         try:
             restore_code(prod, self.script, self.baseline, self.candidate)
         except Exception as problem:
@@ -262,13 +347,7 @@ class AutomaticRollback:
                 steps = checks(prod, 'rollback-')
             elif prod.manifest() != self.baseline:
                 return
-        # Run all of them: a failed marker or object cache must not skip the web cache reset.
-        for name, check in steps:
-            try:
-                check()
-            except Exception as problem:
-                prod.lease.require()
-                problems.append((name + ': ', problem))
+        run_all(prod, steps, problems)
         if not problems:
             # Read now and not compared: edits made in the meantime are welcome.
             publish_rollback(prod, self.commit, self.baseline_sha, self.baseline, self.policy, prod.fingerprint())
@@ -286,76 +365,6 @@ class AutomaticRollback:
     def unknown(self, current):
         return [path for path in unreviewed(current, self.baseline, self.candidate)
                 if not interrupted_transfer(path, self.candidate)]
-
-    def verify_code(self):
-        if self.prod.manifest() != self.baseline: fail('Rollback code changed during verification.')
-        if self.policy: self.policy.verify_remote(self.prod)
-
-    def report(self, error, problems, *, bootstrap):
-        prod, lost = self.prod, False
-        try:
-            prod.lease.require()
-        except RuntimeError:
-            prod.lease, lost = None, True  # Reading stays allowed.
-        same = unread = False
-        clarify = any(isinstance(problem, UnreviewedCode) for _, problem in problems)
-        try:
-            current = prod.manifest()
-            # Without exception: a rollback by hand also refuses the rest of an interrupted transfer.
-            unknown = unreviewed(current, self.baseline, self.candidate)
-            clarify = clarify or bool(unknown)
-            same = current == self.baseline
-            different = sum(current.get(path) != self.baseline.get(path) for path in current.keys() | self.baseline.keys())
-            code = ('vorheriger Code ' + self.baseline_sha if same else
-                    'neuer Code ' + self.commit if current == self.candidate else
-                    f'gemischter Code, {different} Dateien weichen vom vorherigen Stand {self.baseline_sha} ab')
-            if unknown:
-                code += ' (unbekannt: ' + ', '.join(unknown[:5]) + ')'
-        except UnreviewedCode as problem:
-            code, clarify = 'unbekannt, ' + str(problem).rstrip('.'), True
-        except Exception:
-            unread = True
-            code = 'unbekannt, der Server liess sich nicht lesen'
-        try:
-            stored = prod.marker(bootstrap=True)
-            marker = 'keiner' if stored is None else stored.get('commit') or 'beschädigt'
-        except DamagedMarker:
-            marker = 'beschädigt'
-        except Exception:
-            marker = 'unbekannt'
-        # What is installed now decides, not only the checks before it.
-        if not problems and same and marker == self.baseline_sha:
-            result = 'abgeschlossen, Cache, Laufzeitprüfung und Smoke-Test bestanden'
-            action = 'Ursache beheben, dann einen neuen Release prüfen und freigeben lassen.'
-        else:
-            result = 'gescheitert: ' + (
-                ' | '.join(name + (str(problem) or repr(problem)) for name, problem in problems)
-                or 'Code oder Marker entsprechen am Schluss nicht nachweislich dem vorherigen Stand')
-            action = 'bioco.ch sofort prüfen. '
-            if lost:
-                result += ' Ohne Sperre hat der Lauf nichts mehr geschrieben.'
-                action += 'Klären, ob ein anderer Release läuft. '
-            manual = ('mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
-                      + ('und --bootstrap-baseline ' if marker == 'keiner' else '')
-                      + 'statt --package-run-id, zuerst ohne --apply.')
-            if clarify:
-                action += ('Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen, und sie ausserhalb '
-                           'davon beiseitelegen (ADR 0011). Erst danach ') + manual
-            elif unread or marker == 'unbekannt':
-                action += 'Zuerst Code und Marker auf dem Server lesen. Weichen sie ab, ' + manual
-            elif marker == 'beschädigt':
-                action += ('Zuerst den gespeicherten Release-Marker klären: Er ist vorhanden, nennt aber keinen '
-                           'gültigen Commit. Erst danach ') + manual
-            elif marker not in (self.baseline_sha, self.commit, 'keiner'):
-                action += 'Zuerst klären, welcher Lauf den fremden Marker geschrieben hat.'
-            elif same and (marker == self.baseline_sha or marker == 'keiner' and bootstrap):
-                action += 'Der Code stimmt; gescheiterte Prüfung klären, vor dem nächsten Release.'
-            else:
-                action += 'Danach ' + manual
-        return '\n'.join([str(error) or repr(error), 'Automatischer Rollback: ' + result,
-                          'Installiert: ' + code + '. Release-Marker: ' + marker
-                          + '. Datenbank und Inhalte hat der Rollback nicht verändert.',
-                          'Nächster Schritt: ' + action])
 
 
 def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, apply, bootstrap=False, policy=None):
@@ -387,7 +396,15 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         if policy: policy.verify_remote(prod)
         if already:
             # An earlier rollback may have restored the code without finishing its checks.
-            for _, check in checks(prod, 'rollback-'): check()
+            problems = []
+            try:
+                run_all(prod, [*checks(prod, 'rollback-'), ('final code', lambda: verify_baseline(
+                    prod, baseline_manifest, policy))], problems)
+            except Exception as problem:
+                problems.append(('', problem))
+            complete, report = final_report(prod, 'Rollback von Hand', candidate_sha, baseline_sha, baseline_manifest,
+                                            candidate_manifest, 'Nachgeholte Prüfungen nicht bestanden.', problems)
+            if not complete: fail(report)
             print('rollback-already-baseline checks=passed')
             return
         before = prod.fingerprint()

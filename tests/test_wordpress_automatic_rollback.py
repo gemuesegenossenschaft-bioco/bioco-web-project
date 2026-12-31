@@ -248,8 +248,29 @@ def test_rollback_by_hand_repeats_checks_that_the_automatic_one_missed(release):
     again = release.run(rollback=True)
     assert again.returncode == 0 and 'rollback-already-baseline checks=passed' in again.stdout, again.stderr
     assert {'cache-4', 'web-cache-4'} <= set(release.log())
-    assert release.log()[-1].startswith('smoke-') and 'sync-19' not in release.log()
+    # Then the final comparison reads code twice and the marker.
+    assert release.log()[-4].startswith('smoke-') and 'sync-19' not in release.log()
     assert release.marker() == release.previous
+
+
+@pytest.mark.parametrize('change, message', [
+    ("echo later > {core}/owned.txt", 'gemischter Code'),
+    ("echo null > {host}/marker.json", 'Release-Marker: beschädigt')], ids=['code', 'marker'])
+def test_repeated_checks_end_with_the_final_comparison(release, change, message):
+    core = Path(release.env['BIOCO_PROD_CONTENT']) / 'mu-plugins/bioco-core'
+    release.on('before-smoke-1', change.format(core=core, host=release.host))
+    result = release.run(rollback=True)
+    assert result.returncode == 1 and 'checks=passed' not in result.stdout
+    assert 'Rollback von Hand: gescheitert' in result.stderr and message in result.stderr, result.stderr
+    assert 'Nächster Schritt: bioco.ch sofort prüfen.' in result.stderr
+
+
+def test_bootstrap_does_not_accept_a_stored_null(release):
+    (release.host / 'marker.json').write_text('null')
+    release.review.write_text(json.dumps(json.loads(release.review.read_text()) | {'bootstrap_baseline': True}))
+    result = release.run(bootstrap=True)
+    assert result.returncode == 1 and 'A valid accepted release marker is required.' in result.stderr
+    assert not (release.host / 'lock').exists()
 
 
 def test_deploy_tool_failure_after_the_last_file_still_resets_the_caches(release):
@@ -352,18 +373,17 @@ def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed)
     spec.loader.exec_module(module)
     baseline, candidate = {'a.php': '1', 'b.php': '1'}, {'a.php': '2', 'b.php': '2'}
     installed_code = {'vorheriger': baseline, 'neuer': candidate, 'gemischter': {'a.php': '1', 'b.php': '2'}}
-    recovery = module.AutomaticRollback.__new__(module.AutomaticRollback)
-    recovery.commit, recovery.baseline_sha = NEW, OLD
-    recovery.baseline, recovery.candidate = baseline, candidate
-    recovery.prod = SimpleNamespace(
+    prod = SimpleNamespace(
         lease=SimpleNamespace(require=lambda: None),
         manifest=lambda: installed_code[code] if code in installed_code else fail(),
         marker=lambda bootstrap: fail() if marker == 'unbekannt' else None if marker == 'keiner'
         else {'note': 'no commit'} if marker == 'beschädigt' else {'commit': marker})
     problems = [('smoke: ', RuntimeError('failed'))] if failed else []
-    report = recovery.report(RuntimeError('cause'), problems, bootstrap=False)
+    done, report = module.final_report(prod, 'Automatischer Rollback', NEW, OLD, baseline, candidate,
+                                       RuntimeError('cause'), problems)
     action = report.split('Nächster Schritt: ')[1]
     complete = code == 'vorheriger' and marker == OLD and not failed
+    assert done == complete
     assert ('Rollback: abgeschlossen' in report) == complete
     assert ('neuen Release' in action) == complete
     assert ('Rollback: gescheitert' in report) != complete
@@ -379,7 +399,9 @@ def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed)
         assert ('Marker klären' in action) == (marker == 'beschädigt')
 
 
-@pytest.mark.parametrize('stored', ['{"note": "no commit"}', '{"commit": "short"}', '"text"', 'false'])
+@pytest.mark.parametrize('stored', [
+    '{"note": "no commit"}', '{"commit": null}', '{"commit": "short"}', '{"commit": 5}', '{}', '[]', '["a"]',
+    '""', '"text"', '5', '0', 'true', 'false', 'null'])
 def test_damaged_marker_is_not_reported_as_absent(release, stored):
     # Another writer damages it after the automatic rollback has written its own.
     release.on('before-smoke-1', 'exit 1')
@@ -425,7 +447,7 @@ def test_signal_does_not_wait_for_the_marker_answer(release):
 
 
 def test_first_marked_release_records_the_baseline_after_a_rollback(release):
-    (release.host / 'marker.json').write_text('null')
+    (release.host / 'marker.json').unlink()
     release.review.write_text(json.dumps(json.loads(release.review.read_text()) | {'bootstrap_baseline': True}))
     release.on('after-marker-write-1', 'exit 1')
     result = release.run(bootstrap=True)

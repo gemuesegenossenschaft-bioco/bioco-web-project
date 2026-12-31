@@ -173,7 +173,8 @@ if mode == 'wp':
     if args[:3] in (['option', 'get', 'siteurl'], ['option', 'get', 'home']):
         print(os.environ.get('TEST_SITE_URL', 'https://staging.bioco.ch'))
     elif args[:3] == ['option', 'get', 'bioco_release_marker']:
-        if not (host / 'marker.json').exists():
+        # Like WP-CLI, which cannot tell a stored false from a missing option.
+        if not (host / 'marker.json').exists() or (host / 'marker.json').read_text().strip() == 'false':
             raise SystemExit("Error: Could not get 'bioco_release_marker' option. Does it exist?")
         print((host / 'marker.json').read_text())
     elif args == ['option', 'list', '--field=option_name']:
