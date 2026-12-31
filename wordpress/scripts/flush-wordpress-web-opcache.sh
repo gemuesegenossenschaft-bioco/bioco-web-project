@@ -27,6 +27,11 @@ elseif (!is_array($v) || ($v["ok"] ?? false) !== true) echo "ok-missing";
 elseif (!is_int($v["invalidated"] ?? null)) echo "invalidated-missing";
 else echo "web-opcache invalidated=", $v["invalidated"], " security-hook=", (int) ($v["security_hook"] ?? false);'
 
+# A killed run cannot clean up. Under the release lease no other run owns a probe.
+hex32="$(printf '[0-9a-f]%.0s' {1..32})"
+remote "find '${wp_root}/wp-content/' -maxdepth 1 -type f -name 'bioco-opcache-${hex32}.php' -delete" \
+  || { echo 'ERROR: could not remove abandoned web OPcache probes.' >&2; exit 1; }
+
 newline=$'\n'
 max_attempts=2
 for ((attempt = 1; ; attempt++)); do
@@ -43,8 +48,10 @@ for ((attempt = 1; ; attempt++)); do
   } | remote "umask 077; cat > '${probe_path}'" \
     || { echo 'ERROR: web OPcache probe upload failed.' >&2; exit 1; }
   curl_exit=0
-  response="$("${curl_bin}" -s --max-time 30 --request POST -w '\n%{http_code}' \
-    -H "X-Bioco-Opcache-Token: ${token}" "${site_url%/}/wp-content/bioco-opcache-${nonce}.php" 2>/dev/null)" \
+  # The token goes through stdin: arguments are visible in the process list.
+  response="$("${curl_bin}" -s --max-time 30 --request POST -w '\n%{http_code}' --config - \
+    "${site_url%/}/wp-content/bioco-opcache-${nonce}.php" 2>/dev/null \
+    <<< "header = \"X-Bioco-Opcache-Token: ${token}\"")" \
     || curl_exit="$?"
   http_status="${response##*"${newline}"}"
   [[ "${http_status}" =~ ^[1-5][0-9]{2}$ ]] || http_status=none
@@ -65,7 +72,7 @@ for ((attempt = 1; ; attempt++)); do
   # Only faults that can pass on their own are retried: connection loss, timeout,
   # server errors and an unusable 200. A refusal, redirect or TLS error is final.
   retry=0
-  if [[ "${http_status}" =~ ^(none|200|5..)$ ]]; then
+  if [[ "${http_status}" =~ ^(none|1..|200|5..)$ ]]; then
     case "${curl_exit}" in 0 | 6 | 7 | 18 | 28 | 52 | 55 | 56 | 92) retry=1 ;; esac
   fi
   if ((retry == 0 || attempt == max_attempts)); then

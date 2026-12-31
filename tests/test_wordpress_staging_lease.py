@@ -217,9 +217,10 @@ def test_failed_release_keeps_success_marker_and_records_installed_state(tmp_pat
         assert 'accepted baseline' in retry.stderr
 
 
-def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
+@pytest.mark.parametrize('delay', [0, 1])
+def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path, delay):
     repo, baseline, candidate, env = fixture(tmp_path)
-    with stubborn_writer(tmp_path) as (writer, assert_stopped):
+    with stubborn_writer(tmp_path, delay) as (writer, assert_stopped):
         env.update(TEST_LOSE_LEASE='1', TEST_STUBBORN_WRITER=str(writer))
         result = command(repo, baseline, candidate, env, '--apply')
         assert result.returncode != 0, result.stdout

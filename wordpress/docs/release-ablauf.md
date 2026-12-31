@@ -31,6 +31,8 @@ Bricht der Schritt ab, ist Staging in diesem Zustand:
 
 - Der neue Code ist schon installiert. Der Webserver kann noch alten Bytecode ausführen.
 - Das Datenbank-Backup dieses Laufs liegt auf dem Server. Inhalte werden nicht zurückgesetzt.
+- Der Schritt `editor-routing-guard` kann `.htaccess` schon geändert haben. Dann liegt die vorherige Fassung neben dem Datenbank-Backup, mit der Endung `.sql.htaccess`.
+- Wurde der Lauf hart beendet, zum Beispiel nach verlorener Sperre, kann eine Sonde liegen bleiben. Ihr Token läuft nach 5 Minuten ab. Der nächste Lauf, der `cache-flush` erreicht, löscht sie vor dem eigenen Aufruf.
 - Der Release-Marker nennt weiterhin den bisherigen Stand. `wp bioco verify --runtime` und der Smoke-Test sind nicht gelaufen.
 
 Der nächste Lauf vergleicht Marker und installierte Dateien mit dem akzeptierten Stand:

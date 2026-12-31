@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -67,14 +68,18 @@ if url.endswith('/wp-json/wp/v2/users'):
     print(os.environ['BIOCO_TEST_USERS_STATUS'], end='')
     sys.exit(0)
 name = re.fullmatch(r'https://staging\.example\.test/wp-content/(bioco-opcache-[a-f0-9]{32}\.php)', url)
-probes = list(Path(os.environ['BIOCO_WP_CONTENT']).glob('bioco-opcache-*.php'))
+probes = [path for path in Path(os.environ['BIOCO_WP_CONTENT']).iterdir()
+          if re.fullmatch(r'bioco-opcache-[a-f0-9]{32}\.php', path.name) and path.is_file() and not path.is_symlink()]
 assert name and [probe.name for probe in probes] == [name[1]]
 # Without its token the uploaded probe refuses to run.
 code = "register_shutdown_function(function(){echo json_encode(['status'=>http_response_code()]);}); include $argv[1];"
 refused = subprocess.run(['php', '-r', code, str(probes[0])], capture_output=True, text=True, check=True)
 assert refused.stdout == '{"status":403}'
-token = next(value for value in args if value.startswith('X-Bioco-Opcache-Token: ')).split(': ')[1]
-assert token in probes[0].read_text()
+token = re.search(r"Token = '([a-f0-9]{64})'", probes[0].read_text())[1]
+# Arguments are visible in the process list.
+assert token not in ' '.join(args)
+assert args[args.index('--config') + 1] == '-'
+assert sys.stdin.read() == f'header = "X-Bioco-Opcache-Token: {token}"\n'
 with (state / 'requests').open('a') as log:
     log.write(json.dumps([name[1], token]) + '\n')
 exit_code, status, body = json.loads((state / 'replies').read_text())[len((state / 'requests').read_text().splitlines()) - 1]
@@ -149,6 +154,7 @@ TRANSIENT = {
     'valid-body-with-http-500': ((0, 500, SUCCESS[2]), 'http-status=500 response=probe-json'),
     'timeout': ((28, 0, ''), 'http-status=none response=timeout'),
     'timeout-in-body': ((28, 200, PRIVATE), 'http-status=200 response=timeout'),
+    'dropped-after-interim-status': ((52, 100, ''), 'http-status=100 response=transport-error curl-exit=52'),
     'connection': ((7, 0, ''), 'http-status=none response=transport-error curl-exit=7'),
 }
 
@@ -212,11 +218,43 @@ def test_helper_stops_when_a_probe_cannot_be_removed(tmp_path, reply):
 
 def test_helper_hides_the_probe_path_when_the_upload_fails(tmp_path):
     env, content, _ = fake_transport(tmp_path, [SUCCESS])
-    content.rmdir()
+    content.chmod(0o555)
     run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
     assert run.returncode == 1
     assert 'web OPcache probe upload failed' in run.stderr
     assert 'bioco-opcache-' not in run.stdout + run.stderr
+
+
+def test_helper_first_removes_only_abandoned_probes(tmp_path):
+    env, content, state = fake_transport(tmp_path, [SUCCESS])
+    name = 'bioco-opcache-' + '0a' * 16
+    abandoned = [content / f'{name}.php', content / f'bioco-opcache-{"f" * 32}.php']
+    kept = [content / other for other in (
+        f'bioco-opcache-{"a" * 31}.php', f'bioco-opcache-{"a" * 33}.php', f'bioco-opcache-{"A" * 32}.php',
+        f'bioco-opcache-{"g" * 32}.php', f'{name}.php.bak', f'x{name}.php', 'index.php', f'plugins/{name}.php')]
+    directory, link = (content / f'bioco-opcache-{digit * 32}.php' for digit in 'bc')
+    kept.append(directory / f'{name}.php')
+    for file in abandoned + kept:
+        file.parent.mkdir(exist_ok=True)
+        file.write_text('<?php')
+    link.symlink_to(content / 'index.php')
+    run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert [file for file in abandoned if file.exists()] == []
+    assert [file for file in kept if not file.exists()] == []
+    assert link.is_symlink()
+    assert len((state / 'requests').read_text().splitlines()) == 1
+
+
+def test_helper_stops_when_abandoned_probes_cannot_be_removed(tmp_path):
+    env, content, state = fake_transport(tmp_path, [SUCCESS])
+    (content / f'bioco-opcache-{"d" * 32}.php').write_text('<?php')
+    content.chmod(0o555)
+    run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
+    assert run.returncode == 1
+    assert 'could not remove abandoned web OPcache probes' in run.stderr
+    assert 'bioco-opcache-' not in run.stdout + run.stderr
+    assert (state / 'requests').read_text() == ''
 
 
 def test_helper_removes_the_probe_after_a_signal(tmp_path):
@@ -252,7 +290,8 @@ def test_helper_uses_content_route_with_real_http_transport(tmp_path, outage):
     class HostRouting(BaseHTTPRequestHandler):
         def do_POST(self):
             requests.append(self.path)
-            allowed = self.path.startswith('/wp-content/bioco-opcache-')
+            allowed = self.path.startswith('/wp-content/bioco-opcache-') \
+                and re.fullmatch('[a-f0-9]{64}', self.headers['X-Bioco-Opcache-Token'] or '')
             broken = outage and len(requests) == 1
             self.send_response(503 if broken else 200 if allowed else 404)
             self.end_headers()

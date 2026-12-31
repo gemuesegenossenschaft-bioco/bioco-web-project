@@ -27,11 +27,11 @@ SOURCES = {
 
 
 @contextmanager
-def stubborn_writer(tmp_path):
+def stubborn_writer(tmp_path, delay=0):
     """Yield a script that ignores SIGTERM and keeps writing, and a check that it stopped."""
     script, beats, started, stop = (tmp_path / ('stubborn-' + name) for name in ('sh', 'beats', 'started', 'stop'))
     # Bounded and stopped by a file: its PID may already belong to another process.
-    script.write_text(f'trap "" TERM INT\n: > {started}\n'
+    script.write_text(f'trap "" TERM INT\nsleep {delay}\n: > {started}\n'
                       f'for i in $(seq 200); do [ -e {stop} ] && exit; echo beat >> {beats}; sleep 0.05; done\n')
 
     def assert_stopped():
@@ -40,7 +40,7 @@ def stubborn_writer(tmp_path):
         before = beats.stat().st_size
         time.sleep(0.4)
         assert beats.stat().st_size == before, 'a cancelled worker still writes'
-        # Both fixtures lose the lease within 0.5 s of its start; a grace period would add 3 s.
+        # Both fixtures lose the lease right after the first beat; a grace period would add 3 s.
         assert beats.stat().st_mtime - started.stat().st_mtime < 2, 'the worker kept writing after the lost lease'
 
     try:
@@ -88,7 +88,7 @@ def fixture(tmp_path):
         path.write_text('#!/bin/sh\n'
             'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
             + ('if [ "${BIOCO_TEST_STUBBORN_LEADER:-0}" = 1 ]; then exec bash "$BIOCO_TEST_STUBBORN_WRITER"; fi\n'
-               'if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & sleep 0.3; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
+               'if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & while [ ! -s "${BIOCO_TEST_STUBBORN_WRITER%sh}beats" ] && kill -0 $!; do sleep 0.02; done; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
                'if [ "${BIOCO_TEST_INVALID_STDERR:-0}" = 1 ]; then printf "rsync: \\377\\n"; printf "rsync: \\377\\n" >&2; fi\n'
                'echo "rollback=${BIOCO_RELEASE_ROLLBACK:-0}" >> "$BIOCO_TEST_EVENTS"\n'
                'if [ "${BIOCO_RELEASE_ROLLBACK:-0}" = 1 ]; then cp "$BIOCO_TEST_BASELINE" "$BIOCO_TEST_PROD_MANIFEST"; else cp "$BIOCO_TEST_CANDIDATE" "$BIOCO_TEST_PROD_MANIFEST"; fi\n' if name == 'deploy-wp-code.sh' else ''))
@@ -294,9 +294,10 @@ def test_lost_lease_cancels_running_step_and_keeps_marker(tmp_path, rollback):
     assert marker.read_text() == before
 
 
-def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
+@pytest.mark.parametrize('delay', [0, 1])
+def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path, delay):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
-    with stubborn_writer(tmp_path) as (writer, assert_stopped):
+    with stubborn_writer(tmp_path, delay) as (writer, assert_stopped):
         env.update(BIOCO_TEST_LOSE_LEASE='1', BIOCO_TEST_STUBBORN_WRITER=str(writer))
         result = promote(script, env, candidate, baseline, review, apply=True)
         assert result.returncode == 1, result.stdout
