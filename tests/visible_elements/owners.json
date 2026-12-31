@@ -95,7 +95,6 @@
     {"id": "hook:after_setup_theme:closure(themes/bioco-divi/functions.php)", "kind": "hook", "source": "themes/bioco-divi/functions.php", "fingerprint": "71373262f9fe", "owner": "not_visible"},
     {"id": "hook:allowed_block_types_all:bioco_docs_allowed_blocks", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/editor.php", "owner": "not_visible"},
     {"id": "hook:authenticate:bioco_security_limit_login", "kind": "hook", "source": "mu-plugins/bioco-core/includes/security.php", "owner": "not_visible"},
-    {"id": "hook:before_delete_post:bioco_docs_delete_file", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/files.php", "owner": "not_visible"},
     {"id": "hook:bioco_newsletter_batch:bioco_newsletter_batch", "kind": "hook", "source": "mu-plugins/bioco-forms/newsletter-admin.php", "owner": "not_visible"},
     {"id": "hook:block_categories_all:closure(mu-plugins/bioco-core/bioco-core.php)", "kind": "hook", "source": "mu-plugins/bioco-core/bioco-core.php", "fingerprint": "0f4dbc676d08", "owner": "not_visible"},
     {"id": "hook:block_editor_settings_all:bioco_docs_file_settings", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/upload.php", "owner": "not_visible"},

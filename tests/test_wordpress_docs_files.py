@@ -3,15 +3,27 @@
 Runs over real HTTP. A picture counts as leaked when its bytes arrive, whatever the status says.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import re
+import shutil
+import subprocess
+import uuid
 
 import pytest
 
-from wordpress_docs_site import ROLES, Client, create, docs_site, pdf, png, requested, upload
+from wordpress_docs_site import ACCOUNT_HOME, ROLES, Client, create, docs_site, pdf, png, requested, upload
 
-site = pytest.fixture(scope='module')(docs_site)
+site_fixture = pytest.fixture(scope='module')(docs_site)
+
+
+@pytest.fixture(scope='module')
+def site(site_fixture):
+    """The tests share accounts and together exceed the hourly limit, which has its own test."""
+    (site_fixture.content / 'mu-plugins/viele.php').write_text(
+        "<?php add_filter('bioco_docs_file_limits', fn($limits) => ['hourly' => 10000] + $limits, 5);")
+    return site_fixture
 
 
 def addresses(file):
@@ -69,6 +81,20 @@ def test_pdf_and_other_pictures_arrive_with_their_own_type(site):
     assert Client(site.base).get(answer['source_url']).status == 302
 
 
+def test_common_forms_of_pdf_are_accepted(site):
+    client = site.client('subscriber')
+    page = create(client, 'PDF-Formen')
+    plain = pdf('Formen')
+    # Word ends its files with an empty update section.
+    word = plain + b'xref\r\n0 0\r\ntrailer\r\n<</Size 5/Root 1 0 R/Prev 9>>\r\nstartxref\r\n' + str(len(plain)).encode() + b'\r\n%%EOF'
+    # Newer writers store the table as an object.
+    table = plain[:plain.index(b'xref')]
+    stream = table + b'5 0 obj<</Type/XRef/Size 6/W[1 2 1]/Root 1 0 R/Length 0>>stream\n\nendstream endobj\nstartxref\n%d\n%%%%EOF' % len(table)
+    for name, data in (('word.pdf', word), ('neu.pdf', stream)):
+        answer = upload(client, page['id'], name, data)
+        assert answer.status == 201, (name, answer.text)
+
+
 def test_upright_phone_photos_keep_their_shape(site):
     photo = base64.b64decode(site.php("$im = imagecreatetruecolor(1200, 600); ob_start(); imagejpeg($im); echo base64_encode(ob_get_clean());"))
     turned = photo[:2] + b'\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0' + photo[2:]
@@ -115,6 +141,8 @@ def test_ranges(site):
     ('bild.svg', b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), ('seite.html', b'<script>alert(1)</script>'),
     ('bild.png', b'<svg xmlns="http://www.w3.org/2000/svg"/>'), ('bild.jpg', b'<?php echo 1;'), ('bild.php', png(9, 9)), ('bild.php.png', b'<?php echo 1;'),
     ('bild', png(9, 9)), ('bild.jpg', png(9, 9)), ('datei.pdf', b'<html>%PDF-1.4</html>'), ('bild.png', pdf()), ('datei.pdf', png(9, 9)),
+    ('datei.pdf', b'%PDF-1.4 <script>alert(1)</script>'), ('datei.pdf', b'%PDF-1.4\n' + b'x' * 99 + b'\nstartxref\n12\n%%EOF'),
+    ('datei.pdf', pdf()[:-20]), ('datei.pdf', pdf() + b'<script>alert(1)</script>'), ('datei.pdf', pdf(trailer='')), ('datei.pdf', b'<html>' + pdf()),
     ('leer.png', b''), ('bild.gif', b'GIF89a<script>alert(1)</script>'), ('bild.png', png(50, 50)[:60]), ('bild.gif', b'GIF89a\x09\0\x09\0<script>alert(1)</script>'), ('text.txt', b'Text'), ('.png', b'x')])
 def test_other_content_is_refused(site, name, data):
     client = site.client('administrator')
@@ -126,11 +154,14 @@ def test_other_content_is_refused(site, name, data):
 
 
 def storage(site):
-    return site.root.parent / 'bioco-docs-files/site'
+    """One directory in the home directory of the account, which the tests place around the site."""
+    found = list(site.root.parent.glob('bioco-docs-files-*'))
+    assert len(found) <= 1, found
+    return found[0] if found else site.root.parent / 'bioco-docs-files-none'
 
 
 def stored(site):
-    return sorted(path for path in storage(site).rglob('*') if path.is_file())
+    return sorted(path for path in storage(site).glob('*/*') if path.is_file())
 
 
 @pytest.mark.parametrize('name', ['../../../wp-content/uploads/ausbruch.png', '..\\..\\ausbruch.png', '/etc/ausbruch.png', '....//ausbruch.png',
@@ -139,7 +170,7 @@ def test_file_names_never_become_a_path(site, name):
     before = {path for path in site.root.parent.rglob('*') if path.is_file()}
     client, _, file = add(site, 'Pfad', name, png(9, 9, seed=len(name)))
     new = {path for path in site.root.parent.rglob('*') if path.is_file()} - before
-    new = [path for path in new if path.suffix not in ('.log', '.php') and path.name != '.htaccess']
+    new = [path for path in new if path.suffix not in ('.log', '.php') and path.name not in ('.htaccess', '.owner')]
     assert [str(path.relative_to(storage(site)).name) for path in new] == ['full.png']
     assert re.fullmatch('[0-9a-f]{32}', new[0].parent.name) and new[0].parent.parent == storage(site)
     assert '/' not in client.get(file['source_url']).headers['Content-Disposition'].replace('%2F', '/').split('=')[1]
@@ -150,7 +181,7 @@ def test_addresses_reach_only_files_of_the_documentation(site):
     number = file['id']
     (storage(site).parent / 'geheim.png').write_bytes(b'NEBENAN')
     for path in (f'{number}/../../../wp-config.php', f'{number}/..%2f..%2f..%2fgeheim.png', '..%2f..%2fgeheim.png', f'{number}/%2e%2e', f'{number}/full.png',
-                 f'{number}/riesig', f'{number}%00', f'{number}/full%0a', '0', '999999', '9' * 30, '-1', str(page['id']), '../bioco-docs-files/geheim.png', ''):
+                 f'{number}/riesig', f'{number}%00', f'{number}/full%0a', '0', '999999', '9' * 30, '-1', str(page['id']), '../geheim.png', ''):
         answer = client.get('/dokumentation/datei/' + path)
         assert answer.status in (301, 302, 404) and b'NEBENAN' not in answer.body and b'DB_NAME' not in answer.body, path
         assert not answer.headers['Content-Type'].startswith('image/'), path
@@ -184,11 +215,11 @@ def test_bytes_exist_nowhere_below_the_web_root_even_with_a_converter(site):
         assert list((site.content / 'uploads').glob('kopie-*'))
     finally:
         plugin.unlink()
-    assert all(path.stat().st_mode & 0o077 == 0 for path in stored(site) if path.name != '.htaccess')
+    assert all(path.stat().st_mode & 0o077 == 0 for path in stored(site))
     assert all(path.stat().st_mode & 0o077 == 0 for path in storage(site).iterdir() if path.is_dir())
     # The names on disk do not help either.
     for path in stored(site):
-        inside = str(path.relative_to(storage(site).parent.parent))
+        inside = str(path.relative_to(storage(site).parent))
         for guess in ('/' + inside, '/../' + inside, '/..%2f' + inside, '/wp-content/uploads/' + path.name, '/wp-content/../../' + inside,
                       f'/dokumentation/{inside}', f'/dokumentation/datei/{path.parent.name}/{path.name}'):
             assert Client(site.base).get(guess).body[:8] != path.read_bytes()[:8], guess
@@ -307,35 +338,242 @@ def test_release_and_rollback_leave_files_in_place(site):
     with site.without_plugin():
         site.php("do_action('wp_scheduled_delete'); do_action('wp_scheduled_auto_draft_delete'); do_action('delete_expired_transients');")
         assert not site.client('administrator').get(file['source_url']).body.startswith(b'\x89PNG')
+    extra = (site.content / 'mu-plugins/viele.php').read_text()
     site.install_code()  # replaces every owned directory like a release
+    (site.content / 'mu-plugins/viele.php').write_text(extra)
     assert {path: path.read_bytes() for path in stored(site)} == before
     assert client.get(file['source_url']).body == png(seed=51)
 
 
-def test_unsafe_or_missing_storage_stops_the_upload_and_says_why(site):
-    client = site.client('subscriber')
-    page = create(client, 'Speicher')
-    outside = site.root.parent
-    (outside / 'verweis').symlink_to(site.content)
-    (outside / 'datei').write_text('')
-    try:
-        for place, public in ((site.content / 'uploads/dokumente', True), (outside / 'verweis/dokumente', True), (outside / 'public_html/x', True),
-                              ('relativ/pfad', False), (f'{outside}/x/../site/y', False), (outside / 'datei/x', False)):
-            before = {path for path in outside.rglob('*')}
-            site.configure(BIOCO_DOCS_FILES_DIR=str(place))
-            answer = upload(client, page['id'], 'x.png', png(9, 9))
-            assert answer.status == 503 and answer.json()['message'], place
-            assert {path for path in outside.rglob('*') if path.name != 'debug.log'} - before == set(), place
-            exposed = site.php('echo json_encode(bioco_docs_exposure());')
-            assert ('Dateispeicher' in exposed) == public, place
-            assert 'notice-error' in site.client('administrator').get('/wp-admin/edit.php?post_type=bioco_doc').text or place == outside / 'datei/x'
-        site.configure(BIOCO_DOCS_FILES_DIR=str(outside / 'eigener/ort'))
-        file = upload(client, page['id'], 'x.png', png(9, 9))
-        assert file.status == 201 and list((outside / 'eigener/ort').glob('*/full.png'))
-        assert client.get(file.json()['source_url']).body == png(9, 9)
-    finally:
-        site.configure()
+def attempt(site, page, data=None):
+    return upload(site.client('subscriber'), page['id'], 'x.png', data or png(9, 9))
+
+
+@pytest.fixture
+def spot(site):
+    """A second account home. Whatever a test configures is undone."""
+    home = site.root.parent / f'konto-{uuid.uuid4().hex[:8]}'
+    home.mkdir()
+    yield home
+    site.configure()
+
+
+def move_site(site, target):
+    """The running server keeps its address and serves the same installation from another path."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(site.root, target, symlinks=True)
+
+
+def location(site, root, home, **server):
+    """What an installation at another path decides, without a request."""
+    config = (site.root / 'wp-config.php').read_text().replace(ACCOUNT_HOME.replace('HOME', str(site.root.parent)), ACCOUNT_HOME.replace('HOME', str(home)))
+    (root / 'wp-config.php').write_text(config)
+    script = site.root.parent / 'ort.php'
+    script.write_text(f"<?php $_SERVER['HTTP_HOST'] = 'x'; $_SERVER = json_decode('{json.dumps(server)}', true) + $_SERVER; require '{root}/wp-load.php';"
+                      "$s = bioco_docs_storage(); echo is_wp_error($s) ? 'refused' : $s;")
+    return site.run_php(script)
+
+
+@pytest.mark.parametrize('path', ['web/staging', 'public_html', 'public_html/staging', 'wordpress-production'])
+def test_storage_lies_directly_in_the_account_home(site, spot, path):
+    """A sibling of the web root could belong to the web root of another site."""
+    move_site(site, spot / path)
+    found = location(site, spot / path, spot)
+    assert re.fullmatch(re.escape(str(spot)) + '/bioco-docs-files-[0-9a-f]{20}', found), found
+
+
+def test_storage_is_refused_when_the_home_is_unknown_or_published(site, spot):
+    root = spot / 'web'
+    move_site(site, root)
+    (spot / 'leer').mkdir()
+    for home in ('', '/', 'relativ', '/gibt/es/nicht', spot / 'leer', root, root / 'wp-content'):
+        assert location(site, root, home) == 'refused', home
+    assert location(site, root, spot, DOCUMENT_ROOT=str(spot)) == 'refused'
+    assert location(site, root, spot, DOCUMENT_ROOT=str(root)) != 'refused'
+    # A link from the published directory into the home, as production uses it.
+    (spot / 'public_html').mkdir()
+    (spot / 'public_html/_wp').symlink_to(root)
+    assert location(site, root, spot, DOCUMENT_ROOT=str(spot / 'public_html')) == location(site, root, spot)
+    # A home reached by a link is the same home.
+    (spot.parent / (spot.name + '-link')).symlink_to(spot)
+    assert location(site, root, spot.parent / (spot.name + '-link')) == location(site, root, spot)
+
+
+def test_home_comes_from_the_environment_only_without_posix(site, spot):
+    code = "echo json_encode(bioco_docs_home());"
+    config = site.root / 'wp-config.php'
+    assert json.loads(site.php(code)) == str(site.root.parent)
+    config.write_text(config.read_text().replace(ACCOUNT_HOME.replace('HOME', str(site.root.parent)), ''))
+    for home, expected in ((str(site.root.parent), str(site.root.parent)), (str(spot), None), ('', None)):
+        assert json.loads(site.php(f"putenv('HOME={home}'); " + code)) == expected, home
+
+
+def test_unsafe_storage_stops_the_upload_and_the_verification(site, spot):
+    page = create(site.client('subscriber'), 'Speicher')
+    home = site.root.parent
+    (spot / 'verweis').symlink_to(site.content)
+    (spot / 'fest').write_text('')
+    for name, sign in (('a', 'index.php'), ('b', 'wp-config.php'), ('c', '.htaccess'), ('d', 'index.html')):
+        (spot / name).mkdir()
+        (spot / name / sign).write_text('')
+    (spot / 'fremd').mkdir()
+    (spot / 'fremd/daten.txt').write_text('fremd')
+    for place in (site.content / 'uploads/dokumente', spot / 'verweis/dokumente', spot / 'public_html/x', spot / 'WWW/x', spot / 'a/x', spot / 'b/tief/x',
+                  spot / 'c/x', spot / 'd', spot / 'fremd', home, '/tmp/anderswo', 'relativ/pfad', f'{home}/x/../site/y'):
+        before = {path for path in home.rglob('*')}
+        site.configure(BIOCO_DOCS_FILES_DIR=str(place))
+        answer = attempt(site, page)
+        assert answer.status == 503 and 'Dateispeicher' in answer.json()['message'], place
+        assert {path for path in home.rglob('*') if path.name != 'debug.log'} - before <= {home / 'eval.php'}, place
+        assert 'Dateispeicher' in site.php('echo json_encode(bioco_docs_exposure());'), place
+        assert 'notice-error' in site.client('administrator').get('/wp-admin/edit.php?post_type=bioco_doc').text
+    site.configure(BIOCO_DOCS_FILES_DIR=str(spot / 'fest/x'))
+    assert attempt(site, page).status == 503
+    site.configure(BIOCO_DOCS_FILES_DIR=str(spot / 'eigener/ort'))
+    file = attempt(site, page)
+    assert file.status == 201 and list((spot / 'eigener/ort').glob('*/full.png'))
+    assert site.client('editor').get(file.json()['source_url']).body == png(9, 9)
     assert site.php('echo json_encode(bioco_docs_exposure());') == '[]'
+
+
+def test_a_cloned_installation_cannot_reach_the_files_of_its_source(site, spot):
+    client, _, file = add(site, 'Kopie', 'kopie.png', png(9, 9, seed=81))
+    before, source = {path: path.read_bytes() for path in stored(site)}, storage(site)
+    copies = [spot / 'public_html/a/b', spot / 'public_html/a-b']
+    code = (f"$s = bioco_docs_storage(); $r = [is_wp_error($s) ? 'refused' : $s, bioco_docs_file_path({file['id']})]; echo json_encode($r);")
+    found = set()
+    for number, copy in enumerate(copies):
+        move_site(site, copy)
+        script = spot / 'kopie.php'
+        # Same database, same account, same records. Only the path differs.
+        script.write_text(f"<?php $_SERVER['HTTP_HOST'] = 'x'; require '{copy}/wp-load.php'; {code}")
+        place, path = json.loads(site.run_php(script))
+        assert path is None and place != str(source)
+        found.add(place)
+    assert len(found) == 2, 'a/b and a-b share a directory'
+    # The copy also brought the setting of the source along, or changed only its address.
+    for setting, change in ((f"define('BIOCO_DOCS_FILES_DIR', '{source}');", ''), ('', "add_filter('pre_option_siteurl', fn() => 'https://kopie.example.test');")):
+        script.write_text(f"<?php $_SERVER['HTTP_HOST'] = 'x'; {setting} require '{copies[0] if setting else site.root}/wp-load.php'; {change} wp_set_current_user(1); {code}")
+        place, path = json.loads(site.run_php(script))
+        assert path is None and place != str(source)
+        assert ('refused' == place) == bool(setting)
+    # Deleting the cloned record inside a transaction, so that the source keeps its own.
+    script.write_text(f"<?php $_SERVER['HTTP_HOST'] = 'x'; require '{copies[0]}/wp-load.php'; $wpdb->query('START TRANSACTION'); wp_set_current_user(1);"
+                      f"var_export((bool) wp_delete_post({file['id']}, true)); $wpdb->query('ROLLBACK');")
+    assert site.run_php(script) == 'true'
+    assert {path: path.read_bytes() for path in stored(site)} == before
+    assert client.get(file['source_url']).body == png(9, 9, seed=81)
+
+
+def test_linked_directories_are_neither_read_nor_deleted(site, spot):
+    client, _, file = add(site, 'Verweis', 'verweis.png', png(9, 9, seed=82))
+    folder = next(path.parent for path in stored(site) if path.read_bytes() == png(9, 9, seed=82))
+    delete = f"wp_set_current_user(1); var_export((bool) wp_delete_post({file['id']}, true)); echo get_post_status({file['id']}) ?: 'weg';"
+    folder.rename(spot / 'ziel')
+    folder.symlink_to(spot / 'ziel')
+    assert client.get(file['source_url']).status == 404
+    assert site.php(delete) == 'falseprivate' and (spot / 'ziel/full.png').exists()
+    folder.unlink()
+    (spot / 'ziel').rename(folder)
+    # A file that cannot be deleted keeps the record, so the deletion can be repeated.
+    (folder / 'full.png').rename(spot / 'full.png')
+    (folder / 'full.png').symlink_to(spot / 'full.png')
+    assert client.get(file['source_url']).status == 404 and site.php(delete) == 'falseprivate' and (spot / 'full.png').exists()
+    (folder / 'full.png').unlink()
+    (spot / 'full.png').rename(folder / 'full.png')
+    folder.chmod(0o500)
+    try:
+        assert site.php(delete) == 'falseprivate' and client.get(file['source_url']).status == 200
+    finally:
+        folder.chmod(0o700)
+    assert site.php(delete) == 'trueweg' and not folder.exists()
+
+
+@pytest.fixture
+def limits(site):
+    plugin = site.content / 'mu-plugins/grenzen.php'
+    yield lambda **values: plugin.write_text(f"<?php add_filter('bioco_docs_file_limits', fn($l) => json_decode('{json.dumps(values)}', true) + $l);")
+    plugin.unlink(missing_ok=True)
+
+
+def test_limits_apply_before_anything_is_stored(site, limits):
+    defaults = json.loads(site.php('echo json_encode(bioco_docs_file_limits());'))
+    assert (defaults['image'], defaults['pdf'], defaults['total']) == (10 << 20, 25 << 20, 2 << 30)
+    client = site.client('subscriber')
+    page = create(client, 'Grenzen')
+    before = stored(site)
+    noise = png(9, 9) + b'\0' * (10 << 20)
+    answer = upload(client, page['id'], 'gross.png', noise)
+    assert (answer.status, answer.json()['message']) == (400, 'Ein Bild darf höchstens 10 MB gross sein.')
+    limits(pdf=100)
+    assert upload(client, page['id'], 'gross.pdf', pdf()).json()['message'] == 'Ein PDF darf höchstens 100 B gross sein.'
+    limits(pixels=1000000)
+    assert upload(client, page['id'], 'weit.png', png()).json()['message'].startswith('Das Bild hat mehr als 1 Megapixel')
+    limits(total=sum(path.stat().st_size for path in before) + 100)
+    assert 'Speicher der Dokumentation ist voll' in upload(client, page['id'], 'voll.pdf', pdf('voll')).json()['message']
+    assert stored(site) == before
+
+
+def test_hourly_limit_counts_every_attempt_per_account(site, limits):
+    site.php("wp_insert_user(['user_login'=>'eifrig','user_pass'=>'docs-test-only','user_email'=>'e@example.test','role'=>'subscriber']);")
+    client = site.client('eifrig')
+    page = create(client, 'Tempo')
+    limits(hourly=3)
+    assert [upload(client, page['id'], 'x.png', data).status for data in (png(9, 9), b'falsch', png(9, 9, seed=2), png(9, 9, seed=3))] == [201, 400, 201, 429]
+    site.php("wp_insert_user(['user_login'=>'andere','user_pass'=>'docs-test-only','user_email'=>'a@example.test','role'=>'subscriber']);")
+    assert upload(site.client('andere'), page['id'], 'y.png', png(9, 9, seed=4)).status == 201
+    # An import names no account and is not limited.
+    source = site.root.parent / 'quelle.png'
+    source.write_bytes(png(9, 9, seed=5))
+    limits(hourly=0)
+    assert site.php(f"echo is_int(bioco_docs_store_file({page['id']}, '{source}', 'Quelle.png')) ? 'ja' : 'nein';") == 'ja'
+
+
+def test_one_upload_at_a_time(site, limits):
+    client = site.client('editor')
+    page = create(client, 'Reihe')
+    limits(wait=1)
+    code = ("$db = new mysqli(...json_decode($argv[1])); $db->query(\"SELECT GET_LOCK('$argv[2]', 0)\"); echo 'ja'; fflush(STDOUT); sleep(30);")
+    lock = site.php("echo 'bioco_docs_' . bioco_docs_installation();")
+    holder = subprocess.Popen(['php', '-r', code, '--', json.dumps([site.db_host, site.db_user, site.db_password, site.database, int(site.db_port)]), lock],
+                              stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.read(2) == b'ja'
+        answer = upload(client, page['id'], 'x.png', png(9, 9))
+        assert answer.status == 503 and 'nochmals versuchen' in answer.json()['message']
+    finally:
+        holder.kill()
+        holder.wait()
+    limits(wait=20)
+    clients = [site.client('editor') for _ in range(4)]
+    with ThreadPoolExecutor(3) as pool:
+        answers = list(pool.map(lambda job: upload(job[1], page['id'], 'x.png', png(seed=job[0])).status, enumerate(clients, 100)))
+    assert answers == [201] * 4
+
+
+def test_a_picture_is_decoded_once_and_refused_without_a_decoder(site):
+    client = site.client('editor')
+    page = create(client, 'Leser')
+    plugin, log = site.content / 'mu-plugins/leser.php', site.content / 'leser.log'
+    plugin.write_text("""<?php add_filter('wp_image_editors', function ($list) { require_once ABSPATH . WPINC . '/class-wp-image-editor-gd.php';
+        if (!class_exists('Docs_Editor')) { class Docs_Editor extends WP_Image_Editor_GD { public function load() {
+            if (!$this->image) file_put_contents(WP_CONTENT_DIR . '/leser.log', 'x', FILE_APPEND); return parent::load(); } } } return ['Docs_Editor']; });""")
+    try:
+        file = upload(client, page['id'], 'einmal.png', png(seed=110)).json()
+        assert {'large', 'medium'} <= set(file['media_details']['sizes']) and log.read_text() == 'x'
+        plugin.write_text("<?php add_filter('wp_image_editors', fn() => []);")
+        answer = upload(client, page['id'], 'ohne.png', png(9, 9, seed=111))
+        assert answer.status == 400 and 'nicht prüfen' in answer.json()['message']
+        assert upload(client, page['id'], 'mit.pdf', pdf('ohne Bildleser')).status == 201
+    finally:
+        plugin.unlink()
+        log.unlink(missing_ok=True)
+
+
+def test_nothing_in_a_pdf_can_act_on_wordpress(site):
+    client, _, file = add(site, 'Aktiv', 'aktiv.pdf', pdf('aktiv'))
+    policy = client.get(file['source_url']).headers['Content-Security-Policy']
+    assert 'sandbox' in policy and 'allow-same-origin' not in policy and "default-src 'none'" in policy
 
 
 def test_an_import_stores_files_with_one_function(site):

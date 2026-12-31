@@ -17,5 +17,6 @@ require_once __DIR__ . '/includes/history.php';
 require_once __DIR__ . '/includes/editor.php';
 require_once __DIR__ . '/includes/site.php';
 require_once __DIR__ . '/includes/storage.php';
+require_once __DIR__ . '/includes/limits.php';
 require_once __DIR__ . '/includes/files.php';
 require_once __DIR__ . '/includes/upload.php';

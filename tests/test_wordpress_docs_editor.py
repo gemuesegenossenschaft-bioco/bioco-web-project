@@ -1,4 +1,6 @@
 """An account with the lowest role works in the real block editor, in Chromium (#355)."""
+import base64
+
 import pytest
 
 from wordpress_docs_site import PASSWORD, create, docs_site, pdf, png, unavailable
@@ -13,7 +15,8 @@ def page(site):
     except ImportError:
         unavailable('Playwright with Chromium is required')
     with sync_playwright() as runtime:
-        browser = runtime.chromium.launch()
+        # The full browser: the headless shell has no PDF view.
+        browser = runtime.chromium.launch(channel='chromium')
         page = browser.new_page(viewport={'width': 1400, 'height': 1000})
         page.set_default_timeout(30_000)
         page.errors = []
@@ -41,6 +44,18 @@ def settings(page):
         dispatch('core/preferences').set('core', 'enableChoosePatternModal', false);
         dispatch('core/interface').enableComplementaryArea('core', 'edit-post/document');
     }""")
+
+
+def red_share(page, picture):
+    return page.evaluate("""async data => {
+        const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+        const canvas = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+        canvas.drawImage(picture, 0, 0);
+        const { data: points } = canvas.getImageData(0, 0, picture.width, picture.height);
+        let red = 0;
+        for (let i = 0; i < points.length; i += 4) if (points[i] > 240 && points[i + 1] < 20 && points[i + 2] < 20) red++;
+        return red * 4 / points.length;
+    }""", base64.b64encode(picture).decode())
 
 
 def save(page, button):
@@ -155,7 +170,15 @@ def test_picture_and_pdf_survive_upload_save_and_reopen(site, page, role):
 
     page.goto(site.base + f'/dokumentation/mit-bild-{role}/')
     page.wait_for_function("[...document.querySelectorAll('article img')].filter(img => img.complete && img.naturalWidth > 0).length === 3")
-    assert page.locator('article object[type="application/pdf"]').is_visible()
+    # The page of the PDF is red. Only a working view paints it.
+    view = page.locator('article object[type="application/pdf"]')
+    view.scroll_into_view_if_needed()
+    for _ in range(40):
+        if red_share(page, view.screenshot()) > 0.1:
+            break
+        page.wait_for_timeout(250)
+    else:
+        raise AssertionError('The PDF is not shown')
     link = page.locator('article .wp-block-file a').first.get_attribute('href')
     assert site.client('subscriber').get(link).body == pdf()
     page.context.clear_cookies()

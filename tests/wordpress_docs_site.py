@@ -46,6 +46,11 @@ chdir(dirname($file));
 require $file;
 '''
 
+# The documentation stores files in the home directory of the hosting account. PHP runs
+# here without the original function, so that the parent of the site can play that part.
+PHP = ['php', '-d', 'disable_functions=posix_getpwuid']
+ACCOUNT_HOME = "function posix_getpwuid($id) { return ['dir' => 'HOME']; }\n"
+
 INSTALL = r'''<?php
 define('WP_INSTALLING', true);
 $_SERVER['HTTP_HOST'] = parse_url($argv[1], PHP_URL_HOST) . ':' . parse_url($argv[1], PHP_URL_PORT);
@@ -164,7 +169,7 @@ class Site:
         shutil.copy2(WORDPRESS / 'deploy/bioco-mu-loader.php', target)
         shutil.copytree(WORDPRESS / 'web/app/themes/bioco', self.content / 'themes/bioco', dirs_exist_ok=True)
 
-    def configure(self, **constants):
+    def configure(self, home=None, **constants):
         values = {'DB_NAME': self.database, 'DB_USER': self.db_user, 'DB_PASSWORD': self.db_password,
                   'DB_HOST': f'{self.db_host}:{self.db_port}', 'DB_CHARSET': 'utf8mb4', 'DB_COLLATE': '',
                   'WP_HOME': self.base, 'WP_SITEURL': self.base, 'DISABLE_WP_CRON': True,
@@ -176,13 +181,13 @@ class Site:
         lines = [f'define({json.dumps(name)}, {json.dumps(value)});'
                  for name, value in {**values, **{key: key + self.database for key in keys}}.items()]
         (self.root / 'wp-config.php').write_text(
-            '<?php\n' + '\n'.join(lines) + "\n$table_prefix = 'wp_';\n"
+            '<?php\n' + ACCOUNT_HOME.replace('HOME', str(self.root.parent) if home is None else str(home)) + '\n'.join(lines) + "\n$table_prefix = 'wp_';\n"
             "if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');\nrequire_once ABSPATH . 'wp-settings.php';\n")
 
     def start(self):
         self.log = (self.root.parent / 'server.log').open('a')
         self.process = subprocess.Popen(
-            ['php', '-d', 'opcache.revalidate_freq=0', '-S', f'127.0.0.1:{self.port}', '-t', str(self.root), str(self.root / 'router.php')],
+            [*PHP, '-d', 'opcache.revalidate_freq=0', '-d', 'upload_max_filesize=64M', '-d', 'post_max_size=64M', '-S', f'127.0.0.1:{self.port}', '-t', str(self.root), str(self.root / 'router.php')],
             env=os.environ | {'PHP_CLI_SERVER_WORKERS': '3'}, stdout=self.log, stderr=self.log, start_new_session=True)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -194,7 +199,7 @@ class Site:
         raise AssertionError('PHP server did not start')
 
     def run_php(self, *args):
-        result = subprocess.run(['php', *map(str, args)], cwd=self.root, text=True, capture_output=True, timeout=180)
+        result = subprocess.run([*PHP, *map(str, args)], cwd=self.root, text=True, capture_output=True, timeout=180)
         assert result.returncode == 0, result.stdout + result.stderr
         return result.stdout
 
@@ -267,8 +272,17 @@ def png(width=1600, height=900, seed=0):
             + chunk(b'IDAT', zlib.compress(row * height)) + chunk(b'IEND', b''))
 
 
-def pdf(word='Inhalt'):
-    return f'%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\n%{word}\n%%EOF\n'.encode()
+def pdf(word='Inhalt', trailer='/Root 1 0 R'):
+    """One red page with a complete structure."""
+    objects = [b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R]/Count 1>>',
+               b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>',
+               b'<</Length 27>>stream\n1 0 0 rg 0 0 200 200 re f  \nendstream']
+    data, offsets = f'%PDF-1.4\n%{word}\n'.encode(), []
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b'%d 0 obj' % number + content + b'endobj\n'
+    table = b'0000000000 65535 f \n' + b''.join(b'%010d 00000 n \n' % offset for offset in offsets)
+    return data + b'xref\n0 5\n' + table + f'trailer<</Size 5{trailer}>>\nstartxref\n{len(data)}\n%%EOF\n'.encode()
 
 
 def upload(client, page_id, name, data, kind='application/octet-stream', route='/bioco-docs/v1/files'):

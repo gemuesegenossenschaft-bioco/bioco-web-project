@@ -58,15 +58,24 @@ function bioco_docs_store_file_private($data) {
 /**
  * The one way to add a file. Copies a local file and leaves the source alone. The same
  * content under the same name on the same page gives the existing number again, so an
- * import may run twice. Does not check rights: that is up to the caller.
+ * import may run twice. Does not check rights: that is up to the caller. With an account
+ * number the file counts against the hourly limit of that account.
  *
  * @return int|WP_Error Number for bioco_docs_file_url().
  */
-function bioco_docs_store_file(int $page_id, string $source, string $name) {
-    if (!bioco_docs_page_id($page_id) || get_post_type($page_id) !== BIOCO_DOCS_TYPE) {
+function bioco_docs_store_file(int $page_id, string $source, string $name, int $account = 0) {
+    if (get_post_type($page_id) !== BIOCO_DOCS_TYPE) {
         return new WP_Error('bioco_docs_file_page', 'Dateien gehören zu einer Seite der Dokumentation.', ['status' => 400]);
     }
-    $name = bioco_docs_file_name($name);
+    return bioco_docs_one_at_a_time(static function () use ($page_id, $source, $name, $account) {
+        if ($account && !bioco_docs_within_hourly_limit($account)) {
+            return new WP_Error('bioco_docs_file_hourly', 'Zu viele Dateien in kurzer Zeit. Bitte in einer Stunde nochmals versuchen.', ['status' => 429]);
+        }
+        return bioco_docs_add_file($page_id, $source, bioco_docs_file_name($name));
+    });
+}
+
+function bioco_docs_add_file(int $page_id, string $source, string $name) {
     $type = bioco_docs_file_check($source, $name);
     if (is_wp_error($type)) return $type;
     $hash = (string) hash_file('sha256', $source);
@@ -74,27 +83,24 @@ function bioco_docs_store_file(int $page_id, string $source, string $name) {
         'meta_key' => BIOCO_DOCS_FILE_HASH, 'meta_value' => $hash]) as $known) {
         if ($known->post_title === $name && bioco_docs_file_path($known->ID)) return $known->ID;
     }
+    if (bioco_docs_storage_used() + (int) filesize($source) > bioco_docs_file_limits()['total']) {
+        return new WP_Error('bioco_docs_file_full', 'Der Speicher der Dokumentation ist voll. Bitte die Administration informieren.', ['status' => 400]);
+    }
     $folder = bioco_docs_new_folder();
     if (is_wp_error($folder)) return $folder;
     // Names on disk are fixed, nothing of the request becomes part of a path.
     $file = 'full.' . array_search($type, bioco_docs_file_types(), true);
-    if (!@copy($source, "$folder/$file") || hash_file('sha256', "$folder/$file") !== $hash) {
-        bioco_docs_remove_folder($folder);
-        return new WP_Error('bioco_docs_storage', 'Die Datei liess sich nicht speichern. Bitte die Administration informieren.', ['status' => 503]);
+    $sizes = new WP_Error('bioco_docs_storage', 'Die Datei liess sich nicht speichern. Bitte die Administration informieren.', ['status' => 503]);
+    if (@copy($source, "$folder/$file") && hash_file('sha256', "$folder/$file") === $hash) {
+        @chmod("$folder/$file", 0600);
+        $sizes = $type === 'application/pdf' ? [] : bioco_docs_file_sizes($folder, $file, $type);
     }
-    @chmod("$folder/$file", 0600);
-    $sizes = ['full' => ['file' => $file, 'type' => $type] + bioco_docs_file_dimensions("$folder/$file", $type)];
-    if (str_starts_with($type, 'image/')) {
-        $smaller = bioco_docs_file_sizes($folder, $file, $type);
-        if (is_wp_error($smaller)) {
-            bioco_docs_remove_folder($folder);
-            return $smaller;
-        }
-        $sizes += $smaller;
-    }
-    $id = wp_insert_post(wp_slash(['post_type' => BIOCO_DOCS_FILE_TYPE, 'post_status' => 'private', 'post_parent' => $page_id, 'post_title' => $name,
-        'meta_input' => [BIOCO_DOCS_FILE_DATA => ['folder' => basename($folder), 'sizes' => $sizes], BIOCO_DOCS_FILE_HASH => $hash]]), true);
-    if (is_wp_error($id)) bioco_docs_remove_folder($folder);
+    $id = is_wp_error($sizes) ? $sizes : wp_insert_post(wp_slash([
+        'post_type' => BIOCO_DOCS_FILE_TYPE, 'post_status' => 'private', 'post_parent' => $page_id, 'post_title' => $name,
+        'meta_input' => [BIOCO_DOCS_FILE_HASH => $hash, BIOCO_DOCS_FILE_DATA => ['folder' => basename($folder), 'sizes' =>
+            ['full' => ['file' => $file, 'type' => $type] + bioco_docs_file_dimensions("$folder/$file", $type)] + $sizes]],
+    ]), true);
+    if (is_wp_error($id)) bioco_docs_remove_folder(basename($folder));
     return $id;
 }
 
@@ -107,20 +113,6 @@ function bioco_docs_file_name(string $name): string {
     return ($stem === '' ? 'Datei' : $stem) . ($ending === '' ? '' : '.' . $ending);
 }
 
-/** The content decides, and the extension must agree with it. @return string|WP_Error Type. */
-function bioco_docs_file_check(string $path, string $name) {
-    $expected = bioco_docs_file_types()[pathinfo($name, PATHINFO_EXTENSION)] ?? '';
-    $found = '';
-    if (is_file($path) && filesize($path) > 0) {
-        $image = @getimagesize($path);
-        if ($image) $found = $image['mime'];
-        elseif (file_get_contents($path, false, null, 0, 5) === '%PDF-') $found = 'application/pdf';
-    }
-    if ($expected !== '' && $found === $expected) return $found;
-    return new WP_Error('bioco_docs_file_type', in_array($found, bioco_docs_file_types(), true)
-        ? 'Die Endung passt nicht zum Inhalt der Datei.' : 'Erlaubt sind Bilder (JPG, PNG, GIF, WebP) und PDF.', ['status' => 400]);
-}
-
 function bioco_docs_file_dimensions(string $path, string $type): array {
     if (!str_starts_with($type, 'image/')) return [];
     [$width, $height] = getimagesize($path);
@@ -130,34 +122,25 @@ function bioco_docs_file_dimensions(string $path, string $type): array {
 }
 
 /**
- * Smaller sizes under the names that the editor offers. Without an image library only the
- * original exists. An unreadable or very large picture is refused.
+ * Smaller sizes under the names that the editor offers. Reading the picture once also
+ * proves that it is one.
  *
  * @return array|WP_Error
  */
 function bioco_docs_file_sizes(string $folder, string $file, string $type) {
-    [$width, $height] = getimagesize("$folder/$file");
-    if ($width * $height > 40000000) {
-        // Reading it would exceed the memory of PHP.
-        return new WP_Error('bioco_docs_file_large', 'Das Bild hat mehr als 40 Megapixel. Bitte zuerst verkleinern.', ['status' => 400]);
-    }
-    if (!wp_image_editor_supports(['mime_type' => $type])) return [];
     wp_raise_memory_limit('image');
     // Converters listen here and could write a copy into a public directory. For the rest of
     // the request: an upload or import of the documentation handles no other pictures.
     remove_all_filters('image_make_intermediate_size');
+    $editor = wp_get_image_editor("$folder/$file");
+    if (is_wp_error($editor)) return new WP_Error('bioco_docs_file_broken', 'Das Bild lässt sich nicht lesen.', ['status' => 400]);
     $sizes = [];
-    foreach (['large' => 1024, 'medium' => 300] as $name => $limit) {
-        $editor = wp_get_image_editor("$folder/$file");
-        if (is_wp_error($editor)) {
-            $sizes = new WP_Error('bioco_docs_file_broken', 'Das Bild lässt sich nicht lesen.', ['status' => 400]);
-            break;
-        }
-        // Reducing an animation would stop it.
-        if ($type === 'image/gif' || max($width, $height) <= $limit || is_wp_error($editor->resize($limit, $limit))) continue;
-        $editor->maybe_exif_rotate();
+    // Reducing an animation would stop it.
+    foreach ($type === 'image/gif' ? [] : ['large' => 1024, 'medium' => 300] as $name => $limit) {
+        if (max($editor->get_size()) <= $limit || is_wp_error($editor->resize($limit, $limit))) continue;
+        if (!$sizes) $editor->maybe_exif_rotate();
         $saved = $editor->save("$folder/$name." . pathinfo($file, PATHINFO_EXTENSION), $type);
-        if (is_wp_error($saved) || dirname($saved['path']) !== $folder || !in_array($saved['mime-type'], bioco_docs_file_types(), true)) continue;
+        if (is_wp_error($saved) || dirname($saved['path']) !== $folder || !in_array($saved['mime-type'], bioco_docs_file_types(), true)) break;
         @chmod($saved['path'], 0600);
         $sizes[$name] = ['file' => $saved['file'], 'type' => $saved['mime-type'], 'width' => $saved['width'], 'height' => $saved['height']];
     }
@@ -174,10 +157,9 @@ function bioco_docs_file_data(int $id): array {
 function bioco_docs_file_path(int $id, string $size = 'full'): ?string {
     $data = bioco_docs_file_data($id);
     $file = $data['sizes'][$size]['file'] ?? '';
-    $storage = bioco_docs_storage();
-    if (is_wp_error($storage) || !preg_match('/^[a-z]+\.[a-z]+$/', $file)) return null;
-    $path = $storage . '/' . $data['folder'] . '/' . $file;
-    return is_file($path) && !is_link($path) ? $path : null;
+    $folder = $file ? bioco_docs_folder($data['folder']) : null;
+    if ($folder === null || !preg_match('/^[a-z]+\.[a-z]+$/D', $file)) return null;
+    return is_file("$folder/$file") && !is_link("$folder/$file") ? "$folder/$file" : null;
 }
 
 /**
@@ -245,8 +227,10 @@ function bioco_docs_send_file(int $id, string $size): void {
     header('Accept-Ranges: bytes');
     header("Content-Disposition: inline; filename=\"$plain\"; filename*=UTF-8''" . rawurlencode($name));
     header('Cross-Origin-Resource-Policy: same-site');
-    // The PDF view of browsers does not work inside a sandbox.
-    header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'" . ($type === 'application/pdf' ? '' : '; sandbox'));
+    // A sandbox has an origin of its own: nothing in the file can act on WordPress. The PDF
+    // view of some browsers is written in script and stays usable.
+    header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; sandbox"
+        . ($type === 'application/pdf' ? ' allow-scripts allow-downloads' : ''));
     if ($_SERVER['REQUEST_METHOD'] === 'HEAD') exit;
     fseek($handle, $first);
     for ($left = $last - $first + 1; $left > 0 && !feof($handle) && !connection_aborted(); $left -= strlen($part)) {
@@ -271,25 +255,20 @@ function bioco_docs_file_range(string $header, int $length): ?array {
     return [(int) $match[1], $match[2] === '' ? $length - 1 : min((int) $match[2], $length - 1)];
 }
 
-/** Only an administrator deletes a file, never a schedule. False means "stop, do not delete". */
+/**
+ * Only an administrator deletes a file, never a schedule. False means "stop, do not delete".
+ * The files go first: if one stays, the record stays too and the deletion can be repeated.
+ */
 add_filter('pre_delete_post', 'bioco_docs_guard_file', PHP_INT_MAX, 2);
 function bioco_docs_guard_file($stop, $post = null) {
-    if (!$post instanceof WP_Post || $post->post_type !== BIOCO_DOCS_FILE_TYPE) return $stop;
-    // Without the storage only the record would disappear.
-    $allowed = bioco_docs_can_delete_forever() && !wp_doing_cron() && !is_wp_error(bioco_docs_storage());
-    return $allowed ? $stop : false;
+    if (!$post instanceof WP_Post || $post->post_type !== BIOCO_DOCS_FILE_TYPE || $stop !== null) return $stop;
+    if (!bioco_docs_can_delete_forever() || wp_doing_cron()) return false;
+    $data = bioco_docs_file_data($post->ID);
+    return !$data || bioco_docs_remove_folder($data['folder']) ? $stop : false;
 }
 
 /** The trash of WordPress empties itself. Files therefore have none. */
 add_filter('pre_trash_post', 'bioco_docs_no_file_trash', PHP_INT_MAX, 2);
 function bioco_docs_no_file_trash($stop, $post = null) {
     return $post instanceof WP_Post && $post->post_type === BIOCO_DOCS_FILE_TYPE ? false : $stop;
-}
-
-add_action('before_delete_post', 'bioco_docs_delete_file', PHP_INT_MAX);
-function bioco_docs_delete_file($id): void {
-    $data = bioco_docs_file_data((int) $id);
-    if (!$data) return;
-    $storage = bioco_docs_storage();
-    if (!is_wp_error($storage)) bioco_docs_remove_folder($storage . '/' . $data['folder']);
 }

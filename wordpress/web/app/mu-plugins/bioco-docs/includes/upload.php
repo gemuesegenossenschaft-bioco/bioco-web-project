@@ -33,7 +33,7 @@ function bioco_docs_rest_upload(WP_REST_Request $request) {
     if (!is_array($file) || !is_string($file['tmp_name'] ?? null) || (int) $file['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
         return new WP_Error('bioco_docs_file_missing', sprintf('Die Datei kam nicht vollständig an. Erlaubt sind höchstens %s.', size_format(wp_max_upload_size())), ['status' => 400]);
     }
-    $id = bioco_docs_store_file($page_id, $file['tmp_name'], (string) $file['name']);
+    $id = bioco_docs_store_file($page_id, $file['tmp_name'], (string) $file['name'], get_current_user_id());
     return is_wp_error($id) ? $id : new WP_REST_Response(bioco_docs_file_answer($id), 201);
 }
 
