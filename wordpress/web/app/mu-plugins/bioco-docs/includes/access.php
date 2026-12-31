@@ -102,7 +102,10 @@ function bioco_docs_guard_delete($stop, $post = null) {
     if ($post->post_type === 'revision') {
         return isset($deleting[$page_id]) || wp_is_post_autosave($post) ? $stop : false;
     }
-    if ($post->post_status === 'auto-draft') return $stop;
+    if ($post->post_status === 'auto-draft') {
+        $deleting[$page_id] = true; // An interrupted import has versions already.
+        return $stop;
+    }
     if (!bioco_docs_can_delete_forever() || wp_doing_cron() || doing_action('wp_scheduled_delete')) return false;
     $deleting[$page_id] = true;
     return $stop;

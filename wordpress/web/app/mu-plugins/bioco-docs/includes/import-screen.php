@@ -1,0 +1,197 @@
+<?php
+/** "Dokumentation > Import" for administrators, and the same as `wp bioco docs-import`. */
+
+if (!defined('ABSPATH')) exit;
+
+const BIOCO_DOCS_IMPORT_LABELS = ['neu' => 'Neu', 'aktualisiert' => 'Aktualisieren', 'unverändert' => 'Unverändert', 'konflikt' => 'Konflikt', 'fehler' => 'Fehler'];
+
+add_action('admin_menu', 'bioco_docs_import_menu');
+function bioco_docs_import_menu(): void {
+    add_submenu_page('edit.php?post_type=' . BIOCO_DOCS_TYPE, 'Dokumentation importieren', 'Import', 'manage_options', 'bioco-docs-import', 'bioco_docs_import_screen');
+}
+
+// Runs before any output, and only after WordPress has checked the capability.
+add_action('load-bioco_doc_page_bioco-docs-import', 'bioco_docs_import_handle');
+
+function bioco_docs_import_address(): string {
+    return admin_url('edit.php?post_type=' . BIOCO_DOCS_TYPE . '&page=bioco-docs-import');
+}
+
+/**
+ * The bundle waits between preview and import in the database, never as a file. It belongs
+ * to one person, disappears after the import and expires after an hour.
+ */
+function bioco_docs_import_store(?string $json): bool {
+    $name = 'bioco_docs_import_' . get_current_user_id();
+    return $json === null ? delete_transient($name)
+        : set_transient($name, ['sum' => hash('sha256', $json), 'data' => base64_encode(gzcompress($json))], HOUR_IN_SECONDS);
+}
+
+/** @return array{sum: string, json: string}|null */
+function bioco_docs_import_stored_bundle(): ?array {
+    $stored = get_transient('bioco_docs_import_' . get_current_user_id());
+    $json = is_array($stored) ? gzuncompress(base64_decode($stored['data'])) : false;
+    return $json === false ? null : ['sum' => $stored['sum'], 'json' => $json];
+}
+
+/** Shown once on the next page view. */
+function bioco_docs_import_message(array $message): void {
+    set_transient('bioco_docs_result_' . get_current_user_id(), $message, HOUR_IN_SECONDS);
+}
+
+function bioco_docs_import_handle(): void {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') return;
+    nocache_headers();
+    if (!$_POST && !$_FILES) {
+        // PHP drops the whole request if the file is larger than the server allows.
+        bioco_docs_import_message(['error' => 'Die Datei ist zu gross. Erlaubt sind ' . size_format(wp_max_upload_size()) . '.']);
+    } else {
+        check_admin_referer('bioco-docs-import');
+        if (!current_user_can('manage_options')) wp_die('Nur Administratoren importieren.', '', ['response' => 403]);
+        $step = sanitize_key($_POST['schritt'] ?? '');
+        if ($step === 'vorschau') bioco_docs_import_receive();
+        if ($step === 'verwerfen') bioco_docs_import_store(null);
+        if ($step === 'import') bioco_docs_import_run();
+    }
+    wp_safe_redirect(bioco_docs_import_address());
+    exit;
+}
+
+function bioco_docs_import_receive(): void {
+    $file = $_FILES['paket'] ?? null;
+    bioco_docs_import_store(null);
+    if (!is_array($file) || !is_string($file['tmp_name'] ?? null) || ($file['error'] ?? 1) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
+        bioco_docs_import_message(['error' => 'Es wurde keine Datei empfangen. Erlaubt sind ' . size_format(wp_max_upload_size()) . '.']);
+        return;
+    }
+    $json = (string) file_get_contents($file['tmp_name']);
+    unlink($file['tmp_name']);
+    $bundle = bioco_docs_import_read($json);
+    if (is_wp_error($bundle)) bioco_docs_import_message(['error' => $bundle->get_error_message()]);
+    elseif (!bioco_docs_import_store($json)) bioco_docs_import_message(['error' => 'Das Paket konnte nicht zwischengespeichert werden.']);
+}
+
+function bioco_docs_import_run(): void {
+    $stored = bioco_docs_import_stored_bundle();
+    if (!$stored || !hash_equals($stored['sum'], (string) wp_unslash($_POST['pruefsumme'] ?? ''))) {
+        bioco_docs_import_message(['error' => 'Das angezeigte Paket ist nicht mehr da. Es wurde nichts importiert. Bitte die Vorschau prüfen.']);
+        return;
+    }
+    $bundle = bioco_docs_import_read($stored['json']);
+    try {
+        if (is_wp_error($bundle)) throw new RuntimeException($bundle->get_error_message());
+        bioco_docs_import_message(['rows' => bioco_docs_import_apply($bundle)]);
+        bioco_docs_import_store(null);
+    } catch (RuntimeException $error) {
+        bioco_docs_import_message(['error' => $error->getMessage()]);
+    }
+}
+
+function bioco_docs_import_screen(): void {
+    $name = 'bioco_docs_result_' . get_current_user_id();
+    $message = get_transient($name) ?: [];
+    delete_transient($name);
+    $stored = bioco_docs_import_stored_bundle();
+    $bundle = $stored ? bioco_docs_import_read($stored['json']) : null;
+    echo '<div class="wrap"><h1>Dokumentation importieren</h1>';
+    if (isset($message['error'])) echo '<div class="notice notice-error"><p>' . esc_html($message['error']) . '</p></div>';
+    if (isset($message['rows'])) {
+        $count = bioco_docs_import_count($message['rows']);
+        $bad = ($count['fehler'] ?? 0) + ($count['konflikt'] ?? 0);
+        echo '<div class="notice notice-' . ($bad ? 'warning' : 'success') . '"><p>Import abgeschlossen: ' . esc_html(bioco_docs_import_summary($message['rows'])) . '. Das Paket wurde entfernt.</p></div>';
+        bioco_docs_import_table($message['rows'], true);
+    } elseif (is_array($bundle)) {
+        bioco_docs_import_show_preview($bundle, $stored['sum']);
+    }
+    if (!is_array($bundle)) bioco_docs_import_form();
+    echo '</div>';
+}
+
+function bioco_docs_import_form(): void { ?>
+    <p>Lädt ein Paket mit Seiten hoch und zeigt zuerst eine Vorschau. Geschrieben wird erst nach einem weiteren Klick.
+        Seiten, die seit dem letzten Import in WordPress geändert wurden, bleiben unberührt.</p>
+    <form method="post" enctype="multipart/form-data" action="<?php echo esc_url(bioco_docs_import_address()); ?>">
+        <?php wp_nonce_field('bioco-docs-import'); ?>
+        <input type="hidden" name="schritt" value="vorschau">
+        <p><label for="paket">Paket (JSON-Datei, höchstens <?php echo esc_html(size_format(wp_max_upload_size())); ?>)</label><br>
+            <input type="file" id="paket" name="paket" accept=".json,application/json" required></p>
+        <?php submit_button('Vorschau anzeigen'); ?>
+    </form>
+<?php }
+
+function bioco_docs_import_show_preview(array $bundle, string $sum): void {
+    $rows = bioco_docs_import_preview($bundle);
+    $count = bioco_docs_import_count($rows);
+    $open = ($count['neu'] ?? 0) + ($count['aktualisiert'] ?? 0); ?>
+    <h2>Vorschau</h2>
+    <p><strong><?php echo esc_html(bioco_docs_import_summary($rows)); ?>.</strong> Bis jetzt wurde nichts geändert.</p>
+    <?php bioco_docs_import_table($rows, false); ?>
+    <form method="post" action="<?php echo esc_url(bioco_docs_import_address()); ?>">
+        <?php wp_nonce_field('bioco-docs-import'); ?>
+        <input type="hidden" name="pruefsumme" value="<?php echo esc_attr($sum); ?>">
+        <p class="submit">
+            <?php if ($open) : ?><button class="button button-primary" name="schritt" value="import"><?php echo esc_html($open === 1 ? '1 Seite importieren' : $open . ' Seiten importieren'); ?></button><?php endif; ?>
+            <button class="button" name="schritt" value="verwerfen">Paket verwerfen</button>
+        </p>
+    </form>
+<?php }
+
+function bioco_docs_import_table(array $rows, bool $done): void { ?>
+    <table class="widefat striped">
+        <thead><tr><th scope="col">Seite</th><th scope="col">Bereich</th><th scope="col">Aktion</th><th scope="col">Neu aus Git</th><th scope="col">Hinweise</th></tr></thead>
+        <tbody>
+        <?php foreach ($rows as $row) : ?>
+        <tr data-seite="<?php echo esc_attr($row['slug']); ?>" data-aktion="<?php echo esc_attr($row['action']); ?>">
+            <td><?php echo $done ? '<a href="' . esc_url(bioco_docs_url($row['slug'])) . '">' . esc_html($row['title']) . '</a>' : esc_html($row['title']); ?><br><code><?php echo esc_html($row['slug']); ?></code></td>
+            <td><?php echo esc_html($row['section']); ?></td>
+            <td><strong><?php echo esc_html($done && $row['action'] === 'aktualisiert' ? 'Aktualisiert' : BIOCO_DOCS_IMPORT_LABELS[$row['action']]); ?></strong></td>
+            <td><?php echo esc_html($row['versions'] === 1 ? '1 Fassung' : $row['versions'] . ' Fassungen'); ?></td>
+            <td><?php echo implode('<br>', array_map('esc_html', $row['notes'])); ?></td>
+        </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+<?php }
+
+function bioco_docs_import_summary(array $rows): string {
+    $parts = [];
+    foreach (bioco_docs_import_count($rows) as $action => $number) $parts[] = $number . ' ' . $action;
+    return implode(', ', $parts);
+}
+
+// --- WP-CLI ------------------------------------------------------------------
+
+if (defined('WP_CLI') && WP_CLI) WP_CLI::add_command('bioco docs-import', 'bioco_docs_import_command');
+
+/**
+ * Previews or imports a bundle of documentation pages.
+ *
+ * ## OPTIONS
+ *
+ * <file>
+ * : Bundle from build-docs-bundle.py. Keep it outside of the web directory.
+ *
+ * [--apply]
+ * : Writes. Without it nothing changes. Needs --user=<administrator>.
+ */
+function bioco_docs_import_command($args, $flags): void {
+    $apply = !empty($flags['apply']);
+    if ($apply && !current_user_can('manage_options')) WP_CLI::error('Bitte mit --user=<Administrator> aufrufen.');
+    $json = is_readable($args[0]) ? file_get_contents($args[0]) : false;
+    if ($json === false) WP_CLI::error('Datei nicht lesbar.');
+    $bundle = bioco_docs_import_read($json);
+    if (is_wp_error($bundle)) WP_CLI::error($bundle->get_error_message());
+    try {
+        $rows = $apply ? bioco_docs_import_apply($bundle) : bioco_docs_import_preview($bundle);
+    } catch (RuntimeException $error) {
+        WP_CLI::error($error->getMessage());
+    }
+    foreach ($rows as $row) {
+        WP_CLI::log(sprintf('%-13s %s, %d neu aus Git', $row['action'], $row['slug'], $row['versions']));
+        foreach ($row['notes'] as $note) WP_CLI::log('              ' . $note);
+    }
+    $summary = bioco_docs_import_summary($rows);
+    if (!$apply) WP_CLI::log('Vorschau: ' . $summary . '. Nichts geändert, zum Schreiben --apply angeben.');
+    elseif (isset(bioco_docs_import_count($rows)['fehler'])) WP_CLI::error('Unvollständig: ' . $summary . '.');
+    else WP_CLI::success($summary . '.');
+}

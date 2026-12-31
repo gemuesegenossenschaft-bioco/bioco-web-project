@@ -16,3 +16,6 @@ require_once __DIR__ . '/includes/access.php';
 require_once __DIR__ . '/includes/history.php';
 require_once __DIR__ . '/includes/editor.php';
 require_once __DIR__ . '/includes/site.php';
+require_once __DIR__ . '/includes/git-versions.php';
+require_once __DIR__ . '/includes/import.php';
+require_once __DIR__ . '/includes/import-screen.php';

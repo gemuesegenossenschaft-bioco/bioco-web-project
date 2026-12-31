@@ -74,7 +74,7 @@ def test_section_order_and_archive_are_versioned_and_restored(site):
     current = client.rest('GET', f'{ROUTE}/{page["id"]}?context=edit').json()
     assert (current['title']['raw'], 'Erste' in current['content']['raw']) == ('Alt', True)
     assert {key: value for key, value in current['meta'].items() if key.startswith('_bioco_doc')} == {
-        '_bioco_doc_section': 'Redaktion', '_bioco_doc_order': 3, '_bioco_doc_archived': ''}
+        '_bioco_doc_section': 'Redaktion', '_bioco_doc_order': 3, '_bioco_doc_archived': '', '_bioco_doc_successor': ''}
     history = versions(client, page)
     assert len(history) == 4, 'restoring is one new version'
     assert history[0]['author'] == user_id(site, 'editor')

@@ -1,0 +1,195 @@
+"""The local tool that turns a Markdown checkout into one import bundle (#357)."""
+from pathlib import Path
+import re
+
+import pytest
+
+from docs_import_source import Source
+
+
+@pytest.fixture
+def source(tmp_path):
+    return Source(tmp_path)
+
+
+def pages(bundle):
+    return {page['slug']: page for page in bundle['pages']}
+
+
+def convert(source, markdown):
+    """Blocks of one plain page."""
+    source.write('neu.md', markdown)
+    source.mapping.write_text('source = "x"\n[[pages]]\npath = "neu.md"\ntitle = "Neu"\nslug = "neu"\nsection = "Redaktion"\n')
+    return source.build()['pages'][0]['content']
+
+
+def test_every_commit_is_a_version_across_a_rename(source):
+    commits = source.history()
+    page = pages(source.build())['giessplan']
+    assert [entry['commit'] for entry in page['versions']] == commits
+    assert [entry['author'] for entry in page['versions']] == ['Ada Beispiel', 'administrator', 'Ada Beispiel']
+    assert [entry['date'] for entry in page['versions']] == [
+        '2025-10-23T09:00:00+02:00', '2025-11-28T10:00:00+01:00', '2026-01-30T08:00:00+01:00']
+    assert [entry['title'] for entry in page['versions']] == ['Giessplan', 'Giessplan', 'Giessplan neu']
+    assert [re.search(r'(\w+) Fassung', entry['content'])[1] for entry in page['versions']] == ['Erste', 'Zweite', 'Dritte']
+    assert page['content'] == page['versions'][-1]['content']
+    assert page['old_paths'] == ['/garten/giessplan/', '/plan/']
+    assert (page['title'], page['section'], page['order'], page['archived'], page['successor']) == (
+        'Giessplan (alt)', 'Garten', 2, '2026-12-30', 'regeln')
+
+
+def test_no_email_address_reaches_bundle_or_report(source):
+    source.history()
+    source.write('index.md', '# Start\n\nNeu\n')
+    source.commit('2026-02-01T00:00:00+01:00', ('jemand@example.test', 'jemand@example.test'))
+    source.build()
+    assert '@' not in source.bundle.read_text() + source.report
+
+
+def test_links_follow_pages_also_in_versions_from_before_the_rename(source):
+    source.history()
+    found = pages(source.build())
+    start, plan = found['start']['versions'], found['giessplan']['versions']
+    assert '<a href="bioco-doc:giessplan">Plan</a>' in start[0]['content']
+    assert '<a href="bioco-doc:start">Start</a>' in plan[1]['content']
+    assert '<a href="bioco-doc:regeln#die-regel">Regeln</a>' in plan[2]['content']
+    assert found['start']['unresolved'] == ['fehlt.md']
+    assert 'und Nichts.' in found['start']['content'], 'text stays, the dead link does not'
+    assert 'fehlt.md' in source.report
+
+
+def test_missing_anchor_is_reported(source):
+    source.history()
+    source.write('index.md', '# Start\n\n[Regeln](garten/regeln.md#gibt-es-nicht)\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    assert pages(source.build())['start']['unresolved'] == ['garten/regeln.md#gibt-es-nicht']
+
+
+def test_markdown_becomes_core_blocks(source):
+    source.history()
+    content = pages(source.build())['regeln']['content']
+    assert set(re.findall(r'<!-- wp:([a-z/-]+)', content)) == {
+        'paragraph', 'group', 'list', 'list-item', 'heading', 'table', 'code', 'quote', 'separator'}
+    assert '<strong>fett</strong>, <em>kursiv</em>, <code>code &lt; 3</code>' in content
+    assert '<a href="https://example.test/?a=1&amp;b=2">aussen</a>' in content
+    assert 'class="wp-block-group hinweis hinweis-warning"' in content and '<strong>Vorsicht</strong>' in content
+    assert '<h2 class="wp-block-heading" id="die-regel">Die Regel</h2>' in content
+    assert '<td>Rüebli | Karotten</td><td class="has-text-align-right" data-align="right">10</td>' in content
+    assert '<li>☑ erledigt</li>' in content and '<li>☐ offen<!-- wp:list' in content
+    assert '<ol start="3" class="wp-block-list">' in content
+    assert '<code>echo "a  b" &amp;&amp; ls\n  eingerückt</code>' in content
+    assert '<code>&lt;script&gt;alert(1)&lt;/script&gt;</code>' in content
+    assert '<h1' not in content, 'the first heading is the title of the page'
+
+
+def test_raw_html_is_text_and_unsafe_addresses_lose_the_link(source):
+    content = convert(source, '# Neu\n\n<div onclick="x()">Block</div>\n\nZeile<br>zwei <img src=x onerror=alert(1)> '
+                              '[a](javascript:alert(1)) <!-- wp:html -->x<!-- /wp:html -->\n\n<script>alert(1)</script>\n')
+    assert set(re.findall(r'<(\w+)', content)) == {'p', 'br'}
+    assert set(re.findall(r'<!-- /?wp:([\w/-]+)', content)) == {'paragraph'}
+    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in content
+    assert 'javascript' not in content
+
+
+def test_images_are_marked_and_listed(source):
+    source.write('bild.png', 'x')
+    content = convert(source, '# Neu\n\nText ![Ein Beet](bild.png) danach\n\n* ![Weg](weg%20da.png)\n')
+    page = source.build()['pages'][0]
+    assert page['images'] == [{'path': 'bild.png', 'alt': 'Ein Beet', 'found': True},
+                              {'path': 'weg da.png', 'alt': 'Weg', 'found': False}]
+    assert '<!-- wp:bioco/import-image {"path":"bild.png","alt":"Ein Beet"} /-->' in content
+    assert '<p>Text danach</p>' in content
+    assert 'bild.png' in source.report
+    source.write('neu.md', '# Neu\n\n![Alt](alt.png)\n')
+    source.commit('2026-01-01T00:00:00+01:00')
+    source.write('neu.md', '# Neu\n\nOhne Bild\n')
+    source.commit('2026-01-02T00:00:00+01:00')
+    assert source.build()['pages'][0]['images'] == [] and '1 Bilder nur in älteren Fassungen' in source.report
+
+
+def test_plain_markdown_without_git_history(source):
+    source.history()
+    source.write('neu/anleitung.md', '---\ntags: [a]\n---\n# Anleitung\n\nSiehe [Regeln](../garten/regeln.md) und [Archiv](../frueher.md).\n')
+    source.mapping.write_text('source = "neu"\n[[pages]]\npath = "neu/anleitung.md"\ntitle = "Anleitung"\nslug = "anleitung"\n'
+                              'section = "Redaktion"\n[links]\n"frueher.md" = "alter-plan"\n')
+    page = source.build()['pages'][0]
+    assert page['versions'] == [] and page['old_paths'] == []
+    assert 'bioco-doc:alter-plan' in page['content'] and page['unresolved'] == ['../garten/regeln.md']
+    assert 'tags' not in page['content']
+
+
+def test_directory_without_git(tmp_path):
+    source = Source(tmp_path)
+    (source.root / '.git').rename(tmp_path / 'weg')
+    assert '<p>Text</p>' in convert(source, '# Neu\n\nText\n')
+
+
+def test_uncommitted_change_of_a_page_with_history_stops(source):
+    source.history()
+    source.write('index.md', '# Anders\n')
+    result = source.run()
+    assert result.returncode != 0 and 'index.md' in result.stderr and not source.bundle.exists()
+
+
+@pytest.mark.parametrize('old, new, reason', [
+    ('slug = "regeln"', 'slug = "start"', 'start'),
+    ('slug = "regeln"', 'slug = "Mit Raum"', 'Mit Raum'),
+    ('path = "garten/regeln.md"', 'path = "../../mapping.toml"', 'mapping.toml'),
+    ('path = "garten/regeln.md"', 'path = "garten/keine.md"', 'keine.md'),
+    ('archived = "2026-12-30"', 'archived = "2026-02-31"', '2026-02-31'),
+    ('order = 3', 'reihenfolge = 3', 'reihenfolge'),
+])
+def test_wrong_mapping_stops_with_a_reason(source, old, new, reason):
+    source.history()
+    source.mapping.write_text(source.mapping.read_text().replace(old, new))
+    result = source.run()
+    assert result.returncode != 0 and reason in result.stderr and 'Traceback' not in result.stderr
+
+
+def test_rename_that_git_misses_continues_by_mapping_and_is_named_without_it(source):
+    source.history()
+    (source.root / 'docs/index.md').unlink()
+    source.write('willkommen.md', '# Willkommen\n\nGanz neu geschrieben.\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.mapping.write_text(source.mapping.read_text().replace('path = "index.md"', 'path = "willkommen.md"'))
+    assert len(pages(source.build())['start']['versions']) == 1
+    assert 'index.md' in source.report
+    source.mapping.write_text(source.mapping.read_text().replace('path = "willkommen.md"', 'path = "willkommen.md"\nformer = "index.md"'))
+    found = pages(source.build())
+    assert [entry['title'] for entry in found['start']['versions']] == ['Start', 'Start', 'Willkommen']
+    assert found['start']['old_paths'] == ['/willkommen/', '/']
+    assert 'index.md' not in source.report
+    assert 'bioco-doc:start' in found['giessplan']['content'], 'links to the former path still lead there'
+
+
+def test_tabs_become_titled_parts(source):
+    content = convert(source, '# Neu\n\n=== "Schritt 1"\n\n    Text\n\n    - Punkt\n\n=== "Schritt 2"\n\n    Ende\n')
+    order = ['<strong>Schritt 1</strong>', '<p>Text</p>', '<li>Punkt</li>', '<strong>Schritt 2</strong>', '<p>Ende</p>']
+    assert [content.index(part) for part in order] == sorted(content.index(part) for part in order)
+    assert 'wp:code' not in content
+
+
+def test_list_directly_below_a_sentence_is_a_list(source):
+    content = convert(source, '# Neu\n\nZiel:\n* eins\n* zwei\n  weiter\n\nSchritte:\n1. drei\n\nIm Jahr\n2025. Ende\n\n```\nText\n- bleibt\n```\n')
+    assert content.count('<ul') == content.count('<ol') == 1 and content.count('<li>') == 3
+    assert '<p>Ziel:</p>' in content and '<li>zwei weiter</li>' in content and 'Text\n- bleibt' in content
+
+
+def test_files_without_mapping_are_named(source):
+    source.history()
+    source.write('vergessen.md', '# Vergessen\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.build()
+    assert 'vergessen.md' in source.report
+
+
+def test_bundle_is_private_and_never_written_into_this_repository(source):
+    source.history()
+    source.build()
+    assert source.bundle.stat().st_mode & 0o077 == 0
+    inside = Path(__file__).with_name('paket-test.json')
+    source.bundle = inside
+    try:
+        assert source.run().returncode != 0 and not inside.exists()
+    finally:
+        inside.unlink(missing_ok=True)

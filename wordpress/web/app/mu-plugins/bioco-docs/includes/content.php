@@ -9,6 +9,7 @@ function bioco_docs_fields(): array {
         '_bioco_doc_section' => 'Bereich',
         '_bioco_doc_order' => 'Reihenfolge',
         '_bioco_doc_archived' => 'Archiviert seit',
+        '_bioco_doc_successor' => 'Nachfolgeseite',
     ];
 }
 
@@ -70,7 +71,7 @@ function bioco_docs_register(): void {
             'default' => $order ? 0 : '',
             'show_in_rest' => true,
             'revisions_enabled' => true,
-            'sanitize_callback' => ['_bioco_doc_order' => 'bioco_docs_integer', '_bioco_doc_archived' => 'bioco_docs_date'][$key] ?? 'sanitize_text_field',
+            'sanitize_callback' => ['_bioco_doc_order' => 'bioco_docs_integer', '_bioco_doc_archived' => 'bioco_docs_date', '_bioco_doc_successor' => 'bioco_docs_slug'][$key] ?? 'sanitize_text_field',
             'auth_callback' => 'bioco_docs_can_edit_field',
         ]);
     }
@@ -78,6 +79,10 @@ function bioco_docs_register(): void {
 
 function bioco_docs_integer($value): int {
     return is_numeric($value) ? (int) $value : 0;
+}
+
+function bioco_docs_slug($value): string {
+    return is_string($value) ? sanitize_title($value) : '';
 }
 
 /** YYYY-MM-DD, or empty for a page that is not archived. */
@@ -135,6 +140,12 @@ function bioco_docs_order(WP_Post $page): int {
 
 function bioco_docs_archived(WP_Post $page): string {
     return (string) get_post_meta($page->ID, '_bioco_doc_archived', true);
+}
+
+/** Page that replaces an archived one. Stored as its address, so it may also follow later. */
+function bioco_docs_successor(WP_Post $page): ?WP_Post {
+    $slug = (string) get_post_meta($page->ID, '_bioco_doc_successor', true);
+    return $slug === '' || $slug === $page->post_name ? null : bioco_docs_find($slug);
 }
 
 /** Section of a page. Archived pages leave their section, and it comes back with them. */

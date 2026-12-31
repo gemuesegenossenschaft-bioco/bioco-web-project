@@ -44,7 +44,7 @@ $sections = bioco_docs_by_section($pages);
         <?php if ($version) : ?><a href="<?php echo esc_url(admin_url('revision.php?revision=' . $version->ID)); ?>">Versionen</a><?php endif; ?>
     </p>
     <?php if ($page->post_status !== 'private') : ?><p class="notice">Entwurf. Diese Seite steht noch nicht in der Navigation.</p><?php endif; ?>
-    <?php if ($archived !== '') : ?><p class="notice">Archiviert am <?php echo esc_html(bioco_docs_format_date($archived)); ?>. Der Inhalt kann veraltet sein.</p><?php endif; ?>
+    <?php if ($archived !== '') : ?><p class="notice">Archiviert am <?php echo esc_html(bioco_docs_format_date($archived)); ?>. Der Inhalt kann veraltet sein.<?php if ($successor = bioco_docs_successor($page)) : ?> Aktuell ist: <a href="<?php echo esc_url(bioco_docs_page_url($successor)); ?>"><?php echo esc_html(bioco_docs_title($successor)); ?></a>.<?php endif; ?></p><?php endif; ?>
     <?php if (count($headings) > 1) : ?>
     <nav class="toc" aria-label="Auf dieser Seite"><strong>Auf dieser Seite</strong><ul>
         <?php foreach ($headings as $anchor => $heading) : ?><li><a href="#<?php echo esc_attr($anchor); ?>"><?php echo esc_html($heading); ?></a></li><?php endforeach; ?>
