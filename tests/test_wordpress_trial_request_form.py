@@ -378,10 +378,61 @@ def test_reload_is_safe_without_usable_browser_storage(browser, rendered, storag
         page.reload()
         fill(page)
         assert send(page, 1, 'success') == first
-        # Only the own entry goes; other scripts keep their state.
-        assert page.evaluate('history.state') == {'other': 1}
+        # Other scripts keep their state, the id itself is gone.
+        state = page.evaluate('history.state')
+        assert state['other'] == 1 and first not in json.dumps(state)
         page.reload()
         assert page.locator('[name="submissionId"]').input_value() not in ('', first)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('fault', [
+    'Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});',
+    'Storage.prototype.getItem=()=>"d".repeat(32);',
+], ids=['blocked later', 'other id'])
+def test_the_history_entry_decides_when_the_storage_changes_before_the_reload(browser, rendered, fault):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        context.add_init_script(fault)
+        page.reload()
+        fill(page)
+        assert send(page, 1, 'success') == first
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('answer', ['{status:200,body:{success:true,receipt:"x"}}', '{status:400,body:{success:false,conflict:true}}'])
+@pytest.mark.parametrize('fault', ['()=>{}', '()=>{throw new Error("blocked");}'])
+def test_an_answered_request_ends_even_if_the_storage_cannot_forget_it(browser, rendered, answer, fault):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        context.add_init_script('Storage.prototype.removeItem=' + fault)
+        page.reload()
+        fill(page)
+        page.evaluate('window.answers.push(' + answer + ')')
+        first = send(page, 1, 'success' if '200' in answer else 'error')
+        page.reload()
+        assert page.locator('[name="submissionId"]').input_value() not in ('', first)
+    finally:
+        context.close()
+
+
+def test_the_request_is_sent_even_if_the_browser_can_remember_nothing(browser, rendered):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        context.add_init_script('Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});'
+                                'History.prototype.replaceState=()=>{throw new DOMException("limit","SecurityError");};')
+        page.reload()
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        page.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('window.traffic.length===2 && document.querySelector(".bioco-form-scope").dataset.biocoFormState==="success"')
+        assert page.evaluate('window.traffic[1].submissionId') == first
     finally:
         context.close()
 
