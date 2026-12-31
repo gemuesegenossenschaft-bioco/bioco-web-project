@@ -355,15 +355,57 @@ def test_reload_after_a_conflict_starts_a_new_request(browser, rendered):
         context.close()
 
 
-@pytest.mark.parametrize('storage', ['blocked', 'damaged'])
-def test_unusable_browser_storage_does_not_stop_the_form(browser, rendered, storage):
+@pytest.mark.parametrize('storage', [
+    'Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});',
+    'Storage.prototype.setItem=()=>{throw new Error("full");};',
+    'Storage.prototype.setItem=()=>{};',
+    'Storage.prototype.getItem=()=>"kaputt";',
+], ids=['blocked', 'full', 'ignored', 'damaged'])
+def test_reload_is_safe_without_usable_browser_storage(browser, rendered, storage):
     page, context = open_page(browser, rendered['public'])
     try:
-        context.add_init_script('Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});' if storage == 'blocked'
-                                else 'Storage.prototype.getItem=()=>"kaputt";')
+        context.add_init_script(storage)
+        page.reload()
+        page.evaluate('history.replaceState({other:1},"")')
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        assert re.fullmatch('[a-f0-9]{32}', first)
+        # A second lost answer must not drop the identity again.
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        page.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('window.traffic.length===2 && document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
         page.reload()
         fill(page)
-        assert re.fullmatch('[a-f0-9]{32}', send(page, 1, 'success'))
+        assert send(page, 1, 'success') == first
+        # Only the own entry goes; other scripts keep their state.
+        assert page.evaluate('history.state') == {'other': 1}
+        page.reload()
+        assert page.locator('[name="submissionId"]').input_value() not in ('', first)
+    finally:
+        context.close()
+
+
+def test_retry_on_a_later_day_reaches_the_server_with_the_original_date(browser, rendered):
+    later = rendered['public'].replace('min="2026-12-30"', 'min="2027-03-02"')
+    assert later != rendered['public']
+    pages = {'/': rendered['public']}
+    page, context = open_page(browser, '', pages=pages)
+    try:
+        fill(page)
+        page.evaluate('window.answers.push({status:502,body:{success:false}})')
+        first = send(page, 1, 'error')
+        pages['/'] = later
+        page.reload()
+        fill(page)
+        assert send(page, 1, 'success') == first
+        # A fresh request still refuses a past date in the browser.
+        page.reload()
+        fill(page)
+        page.get_by_role('button', name='Unverbindlich anfragen').click()
+        assert page.evaluate('document.querySelector("[type=date]").validity.rangeUnderflow') is True
+        page.wait_for_timeout(200)
+        assert page.evaluate('window.traffic.length') == 0
     finally:
         context.close()
 

@@ -58,7 +58,8 @@ function update_option($key,$value,$autoload=null) {
 }
 function get_posts($args) {
     $found=array_filter($GLOBALS['scenario']['depots'],fn($d)=>in_array($d['status'] ?? 'publish',(array)$args['post_status'],true)
-        && (!isset($args['has_password']) || $args['has_password']===(($d['password'] ?? '')!=='')));
+        // Like MySQL: the collation treats blank and invisible characters as equal to an empty password.
+        && (!isset($args['has_password']) || $args['has_password']===(preg_replace('/[\s\p{Z}\p{C}]+/u','',$d['password'] ?? '')!=='')));
     return array_map(fn($d,$i)=>(object)['ID'=>$i,'post_title'=>$d['name'],'post_password'=>$d['password'] ?? ''],$found,array_keys($found));
 }
 function metadata_exists($type,$id,$key) {return $key==='depot_public' && isset($GLOBALS['scenario']['depots'][$id]['public']);}
@@ -134,7 +135,8 @@ echo json_encode(['method'=>$route['methods'],'responses'=>$responses,'mails'=>$
 
 DEPOTS = [{'name': 'Baden'}, {'name': 'Müller &amp; Co'}, {'name': 'Intern', 'public': ''},
           {'name': 'Entwurf', 'status': 'draft'}, {'name': 'Geschützt', 'public': '1', 'password': 'geheim'},
-          {'name': 'Geschützt Null', 'public': '1', 'password': '0'}]
+          {'name': 'Geschützt Null', 'public': '1', 'password': '0'},
+          *[{'name': f'Geschützt {code}', 'public': '1', 'password': chr(code)} for code in (0x20, 0xA0, 0x200B)]]
 
 
 def valid(**changes):
@@ -222,7 +224,7 @@ def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported(
 @pytest.mark.parametrize('field,value', [
     *[(field, value) for field in ('name', 'email', 'phone', 'depot', 'start_date') for value in (None, '', '  ', [], ['Baden'], 5, True)],
     ('name', '<b></b>'), ('email', 'keine-adresse'), ('email', 'gabi müller@example.test'), ('email', 'gabi(x)@example.test'), ('email', 'gabi@exam ple.test'),
-    ('depot', 'Erfundenes Depot'), ('depot', 'Intern'), ('depot', 'Entwurf'), ('depot', 'Geschützt'), ('depot', 'Geschützt Null'), ('depot', 'baden'), ('depot', 'Baden\n'),
+    ('depot', 'Erfundenes Depot'), ('depot', 'Intern'), ('depot', 'Entwurf'), ('depot', 'Geschützt'), ('depot', 'Geschützt Null'), *[('depot', f'Geschützt {code}') for code in (0x20, 0xA0, 0x200B)], ('depot', 'baden'), ('depot', 'Baden\n'),
     ('start_date', '2027-02-30'), ('start_date', '2027-03'), ('start_date', '01.03.2027'), ('start_date', '2026-12-29'),
     ('start_date', '2027-03-01\n'), ('start_date', '0000-00-00'),
     ('start_date', '\0'), ('start_date', '\x002027-03-01'), ('start_date', '2027-\x0003-01'), ('start_date', '2027-03-01\0'),

@@ -66,28 +66,48 @@
     if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = errorText(form, json);});
     if (state === 'pending') fieldErrors(form, null);
     if (form.getAttribute('data-form') === 'trial-request') {
-      if (state === 'pending') pendingIdentity(form, 'setItem', form.querySelector('[name="submissionId"]').value);
+      if (state === 'pending') pendingWrite(form, form.querySelector('[name="submissionId"]').value);
       // A conflict says that the request is stored, so a reload may start a new one.
-      if (state === 'success' || (json && json.conflict)) pendingIdentity(form, 'removeItem');
+      if (state === 'success' || (json && json.conflict)) pendingWrite(form, '');
     }
     if (state === 'success') {
       own(scope, '[data-native-form-control]').forEach(function (input) {input.disabled = true;});
     }
   }
   /** Unanswered requests keep their identity across a reload. The browser stores nothing else about them. */
-  function pendingIdentity(form, action, value) {
+  function pendingKey(form) {
     // Copies of one form carry no saved difference, so their order among themselves tells them apart.
     var copies = document.querySelectorAll('form[data-native-controller][data-form="trial-request"]');
-    var key = ['bioco-form-pending', window.location.pathname, form.getAttribute('data-bioco-page'), Array.from(copies).indexOf(form)].join(':');
-    try { return window.sessionStorage[action](key, value); }
+    return ['bioco-form-pending', window.location.pathname, form.getAttribute('data-bioco-page'), Array.from(copies).indexOf(form)].join(':');
+  }
+  function pendingStored(key) {
+    try { return window.sessionStorage.getItem(key); }
     catch (error) { return null; }
+  }
+  function pendingRead(form) {
+    var key = pendingKey(form);
+    return [pendingStored(key), (window.history.state || {})[key]].find(function (id) {return /^[a-f0-9]{32}$/.test(id);}) || '';
+  }
+  /** An empty id forgets the request. Without usable storage, the history entry carries the id across a reload. */
+  function pendingWrite(form, id) {
+    var key = pendingKey(form);
+    try {
+      if (id) window.sessionStorage.setItem(key, id);
+      else window.sessionStorage.removeItem(key);
+    } catch (error) { /* Blocked or full. */ }
+    var state = Object.assign({}, window.history.state);
+    delete state[key];
+    if (id && pendingStored(key) !== id) state[key] = id;
+    if (state[key] !== (window.history.state || {})[key]) window.history.replaceState(state, '');
   }
   /** A retry repeats the identity, the backend then keeps a single record. */
   function identify(form) {
     var identity = form.querySelector('[name="submissionId"]');
     if (!identity || identity.value) return;
-    var pending = pendingIdentity(form, 'getItem');
-    identity.value = /^[a-f0-9]{32}$/.test(pending) ? pending : Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
+    var pending = pendingRead(form);
+    // The original date may have passed since; the server knows whether the request is stored.
+    if (pending) own(scopeFor(form), '[data-bioco-field="trial-request.start_date"]').forEach(function (input) {input.removeAttribute('min');});
+    identity.value = pending || Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
   }
   function connect(scope) {
     var forms = own(scope, 'form[data-native-controller]');

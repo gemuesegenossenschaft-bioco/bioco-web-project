@@ -22,9 +22,10 @@ add_action('init', function () {
 /** null retains module-local data before migration; [] preserves an emptied catalog. */
 function bioco_catalog_rows(string $kind): ?array {
     $type = bioco_catalog_type($kind);
-    // The list is the same for everyone, so a depot with a password never enters it.
-    $public = $kind === 'depots' ? ['has_password' => false] : [];
-    $posts = get_posts($public + ['post_type' => $type, 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => ['menu_order' => 'ASC', 'title' => 'ASC']]);
+    $posts = get_posts(['post_type' => $type, 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => ['menu_order' => 'ASC', 'title' => 'ASC']]);
+    // The list is the same for everyone, so a depot with a password never enters it. PHP compares exactly;
+    // for the database, a password of blanks equals none.
+    if ($kind === 'depots') $posts = array_filter($posts, static fn($post): bool => (string) ($post->post_password ?? '') === '');
     if (!$posts && !get_option('bioco_catalog_initialized_' . $kind, false)) {
         $existing = get_posts(['post_type' => $type, 'post_status' => ['publish', 'draft', 'pending', 'private', 'future', 'trash'], 'numberposts' => 1]);
         if (!$existing) return null;
