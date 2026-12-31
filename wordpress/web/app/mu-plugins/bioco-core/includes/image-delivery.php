@@ -16,100 +16,59 @@ function bioco_image_delivery_use_core_responsive_sizes(): void {
 add_action('wp_loaded', 'bioco_image_delivery_use_core_responsive_sizes', 100);
 
 /**
- * Converter for Media rewrites every upload URL of the finished page in its
- * "Pass Thru" mode, including the ones that only machines read. Give those the
- * canonical upload URL back (#300). Visible images stay with the plugin.
+ * In its "Pass Thru" mode, Converter for Media rewrites every upload URL of the
+ * finished page and offers no way to exempt a part of it. Machines need the
+ * canonical upload URL (#300), so the plugin never gets to see the head tags of
+ * Rank Math: it sees a marker, which an enclosing buffer exchanges for them.
  */
-function bioco_image_delivery_restore_metadata_urls(string $page, string $loader, array $extensions): string {
-    if (!str_contains($page, $loader . '?src=')) {
-        return $page;
-    }
-    // Only machines read a sitemap. Feeds, JSON and text stay as they are.
-    $prolog = '~^(?:\xEF\xBB\xBF)?(?:\s++|<\?[^>]*+>|<!--(?:[^-]++|-(?!->))*+-->)*+';
-    if (preg_match($prolog . '<urlset[\s>]~', $page)) {
-        return bioco_image_delivery_unwrap_urls($page, $loader, $extensions);
-    }
-    if (!preg_match($prolog . '<(?:!doctype\s+html|html)\b~i', $page)) {
-        return $page;
-    }
+final class Bioco_Converter_Metadata {
+    /** Head tags by marker, null while no enclosing buffer is open. */
+    private static ?array $held = null;
 
-    // One pass over all start tags. Attributes, comments and raw text elements
-    // are stepped over as a whole, so markup inside them does not count.
-    $raw = ['script', 'style', 'textarea', 'title', 'template'];
-    $attributes = '((?:[^"\'>]++|"[^"]*+"|\'[^\']*+\')*+)>';
-    $restored = '';
-    $offset = 0;
-    while (preg_match('~<!--|<([a-z][^\s/>]*+)' . $attributes . '~i',
-        $page, $match, PREG_OFFSET_CAPTURE, $offset)) {
-        [$tag, $start] = $match[0];
-        $element = strtolower($match[1][0] ?? '');
-        $end = $start + strlen($tag);
-        if ($element === '' || in_array($element, $raw, true)) {
-            $closing = $element === '' ? '~-->~' : '~</' . $element . '(?=[\s/>])~i';
-            $end = preg_match($closing, $page, $close, PREG_OFFSET_CAPTURE, $end) ? $close[0][1] : strlen($page);
+    /** The plugin opens its buffer on init 10, this one has to be open by then. */
+    public static function enclose_converter(): void {
+        $settings = get_option('webpc_settings');
+        if (is_admin() || !is_array($settings) || ($settings['loader_type'] ?? '') !== 'passthru'
+            || !class_exists('WebpConverter\Loader\PassthruLoader')) {
+            return;
         }
-        $token = substr($page, $start, $end - $start);
-        if ($element === 'meta' || ($element === 'script' && bioco_image_delivery_is_json_ld($match[2][0]))) {
-            $token = bioco_image_delivery_unwrap_urls($token, $loader, $extensions);
-        }
-        $restored .= substr($page, $offset, $start - $offset) . $token;
-        $offset = $end;
+
+        self::$held = [];
+        ob_start(static function (string $page, int $phase): string {
+            $page = strtr($page, self::$held ?? []);
+            if ($phase & PHP_OUTPUT_HANDLER_FINAL) {
+                self::$held = null;
+            }
+
+            return $page;
+        });
     }
 
-    return $restored . substr($page, $offset);
-}
+    /** Only in a rendered page: Rank Math also serves its head tags as JSON by REST. */
+    private static function holds(): bool {
+        return self::$held !== null && did_action('template_redirect');
+    }
 
-function bioco_image_delivery_is_json_ld(string $attributes): bool {
-    preg_match_all('~([^\s"\'>/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'>]+)))?~', $attributes, $found, PREG_SET_ORDER);
-    foreach ($found as $attribute) {
-        if (strtolower($attribute[1]) === 'type') {
-            return strtolower(trim(implode('', array_slice($attribute, 2)))) === 'application/ld+json';
+    public static function hold(): void {
+        if (self::holds()) {
+            ob_start();
         }
     }
 
-    return false;
-}
-
-/**
- * Undo the plugin's replacement: own loader + longest run up to one of the
- * enabled source extensions + suffix. The filter webpc_passthru_url_nocache
- * drops the suffix.
- */
-function bioco_image_delivery_unwrap_urls(string $text, string $loader, array $extensions): string {
-    $extensions = implode('|', array_map(static fn ($extension) => preg_quote($extension, '~'), $extensions));
-    $suffix = '&(?:amp;|#0*38;)nocache=1';
-    $has_suffix = (bool) apply_filters('webpc_passthru_url_nocache', true);
-
-    return preg_replace_callback(
-        '~((?:' . preg_quote($loader, '~') . '\?src=)+)'
-        . '(https?://[^\s()"\']+/wp-content/[^\s()"\']+\.(?:' . $extensions . '))((?:' . $suffix . ')*)~',
-        static function (array $match) use ($suffix, $has_suffix): string {
-            // Text that went through the plugin more than once has one loader
-            // and one suffix per pass. Any further nocache belongs to the URL.
-            $passes = $has_suffix ? substr_count($match[1], '?src=') : 0;
-
-            return $match[2] . preg_replace('~' . $suffix . '~', '', $match[3], $passes);
-        },
-        $text
-    ) ?? $text;
-}
-
-function bioco_image_delivery_buffer_metadata_urls(): void {
-    $settings = get_option('webpc_settings');
-    if (is_admin() || !is_array($settings) || ($settings['loader_type'] ?? '') !== 'passthru'
-        || !class_exists('WebpConverter\Loader\PassthruLoader')
-        // The plugin leaves pages alone while it reports a server error.
-        || apply_filters('webpc_server_errors', [], true) !== []) {
-        return;
+    public static function mark(): void {
+        if (self::holds()) {
+            $marker = '<!-- bioco-metadata ' . wp_generate_uuid4() . ' -->';
+            self::$held[$marker] = (string) ob_get_clean();
+            echo $marker;
+        }
     }
 
-    $loader = \WebpConverter\Loader\PassthruLoader::get_loader_url();
-    // The plugin's default applies while the setting has never been saved.
-    $extensions = $settings['extensions'] ?? ['jpg', 'jpeg', 'png', 'webp'];
-    if ($loader && $extensions) {
-        ob_start(static fn (string $page): string => bioco_image_delivery_restore_metadata_urls($page, $loader, $extensions));
+    /** Only machines read a sitemap. Without a directory the plugin leaves it unchanged. */
+    public static function exempt_sitemap($directory) {
+        return get_query_var('sitemap') ? '' : $directory;
     }
 }
-// The plugin opens its buffer on init 10. An earlier buffer encloses it and
-// therefore receives the rewritten page.
-add_action('init', 'bioco_image_delivery_buffer_metadata_urls', 5);
+add_action('init', 'Bioco_Converter_Metadata::enclose_converter', 5);
+add_action('rank_math/head', 'Bioco_Converter_Metadata::hold', PHP_INT_MIN);
+add_action('rank_math/head', 'Bioco_Converter_Metadata::mark', PHP_INT_MAX);
+add_filter('webpc_dir_name', 'Bioco_Converter_Metadata::exempt_sitemap', PHP_INT_MAX);

@@ -1,6 +1,6 @@
 # Image delivery with Divi and Modern Image Formats
 
-> Superseded for the plugin choice: production uses Converter for Media, see [ADR 0011](0011-converter-for-media.md).
+> Superseded for the plugin choice: production uses Converter for Media, see [ADR 0012](0012-converter-for-media.md).
 
 ## Design target
 

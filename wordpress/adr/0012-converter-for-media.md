@@ -10,7 +10,7 @@ Regeln für den Betrieb:
 
 - Ziel ist der Modus «per .htaccess»: Seiten enthalten die normale Upload-URL, Apache wählt anhand des `Accept`-Headers WebP oder Original.
 - Produktion bleibt auf «Pass Thru», bis das Routing angepasst ist (siehe unten).
-- `bioco-core/includes/image-delivery.php` stellt die Upload-URL in `<meta>`, JSON-LD und Bild-Sitemap wieder her, solange das Plugin Seiten im Modus «Pass Thru» umschreibt. Sonst tut der Code nichts.
+- `bioco-core/includes/image-delivery.php` hält im Modus «Pass Thru» die Kopfdaten und die Sitemap von Rank Math vom Plugin fern (siehe [Metadaten](#metadaten-im-modus-pass-thru)). In anderen Modi greift der Code nicht ein.
 - Releases übertragen keine Plugins. Composer bestimmt nur, was ein Neuaufbau installiert. Eine neue Plugin-Version braucht deshalb zwei Schritte: Update auf dem Server und Anpassung in `wordpress/composer.json` samt Lockdatei.
 
 ## Warum Produktion «Pass Thru» braucht
@@ -27,7 +27,16 @@ Nachgestellt mit Apache 2.4.58, WordPress 7.2, Rank Math 1.0.285 und dem Plugin 
 
 Der Labortest lief nicht auf dem Hosting (lsapi). Der Nachweis auf Staging steht aus. `tests/test_wordpress_editor_routing_http.py` hält die ersten beiden Zeilen fest.
 
-Rank Math ist nicht die Ursache der falschen `og:image`-Adresse. «Pass Thru» ersetzt alle Upload-URLs im fertigen HTML, also nach jedem Rank-Math-Filter. Der Fix öffnet deshalb einen äusseren Ausgabepuffer.
+## Metadaten im Modus «Pass Thru»
+
+«Pass Thru» ersetzt alle Upload-URLs im fertigen HTML, also nach jedem Rank-Math-Filter. Darum enthielten `og:image`, `twitter:image`, JSON-LD und Sitemap Pass-Thru-Adressen. Das Plugin hat keinen Filter, der einen Teil einer Seite ausnimmt.
+
+Der Code greift deshalb vor dem Plugin ein und sucht keine URLs:
+
+- **Kopfdaten:** Die Ausgabe von `rank_math/head` wird beiseitegelegt. Im HTML steht an ihrer Stelle eine Marke, bis das Plugin fertig ist. Ein Ausgabepuffer, der den des Plugins umschliesst, setzt danach das unveränderte Original ein.
+- **Sitemap:** Bei einer Sitemap-Anfrage liefert der Plugin-Filter `webpc_dir_name` kein Verzeichnis. Das Plugin gibt die Sitemap dann unverändert aus.
+
+Metadaten, die nicht über `rank_math/head` laufen, schreibt das Plugin weiterhin um. Eine Pass-Thru-Adresse, die schon im Seiteninhalt gespeichert ist, korrigiert der Code nicht. Ein solches Bild steht im Inhalt von `/mitmachen`; dort das Bild neu auswählen.
 
 ## Umstellung auf Staging
 
@@ -74,7 +83,7 @@ Originale bleiben bei jedem Schritt unverändert. Die WebP-Kopien liegen getrenn
 
 6.7.0 enthält Sicherheitslücken, die 6.7.3 und 6.7.6 schliessen (CVE-2026-135006, CVE-2026-159877, CVE-2026-159878). Das Update auf 6.7.7 ist ein eigener Schritt und braucht die Freigabe der Projektleitung. Zuerst auf Staging, dann auf Produktion, nie während eines Releases: Der Release bricht ab, wenn sich eine Plugin-Version ändert.
 
-1. Datenbank und `wp-content/plugins/webp-converter-for-media` sichern, dazu `wp option get webpc_settings --format=json`.
+1. Datenbank, `wp-content/plugins/webp-converter-for-media` und `wp-content/uploads-webpc` sichern, dazu `wp option get webpc_settings --format=json`.
 2. Update:
 
    ```sh
@@ -90,9 +99,9 @@ Originale bleiben bei jedem Schritt unverändert. Die WebP-Kopien liegen getrenn
 
 Ab 6.7.3 wandelt das Plugin Bilder in Verzeichnissen mit einer Sperre per `.htaccess` nicht mehr um und löscht deren alte WebP-Kopien. Originale bleiben erhalten.
 
-Rollback: `wp plugin install webp-converter-for-media --version=6.7.0 --force`, danach die Schritte 3 bis 5. Einstellungen und WebP-Kopien bleiben dabei erhalten. Der Rollback bringt die Sicherheitslücken zurück und ist nur eine Übergangslösung.
+Rollback: `wp plugin install webp-converter-for-media --version=6.7.0 --force`, danach die Schritte 3 bis 5. Der Wechsel selbst ändert weder Einstellungen noch vorhandene WebP-Kopien. Kopien, die das Plugin seit dem Update gelöscht hat, bringt er nicht zurück. Dafür braucht es eine Sicherung von `wp-content/uploads-webpc` oder eine neue Massenoptimierung. Der Rollback bringt die Sicherheitslücken zurück und ist nur eine Übergangslösung.
 
-Der Pass-Thru-Code ist in 6.7.0 und 6.7.7 identisch, die Korrektur in `image-delivery.php` passt zu beiden.
+Der Pass-Thru-Code ist in 6.7.0 und 6.7.7 identisch. `image-delivery.php` lief im Nachbau mit beiden Versionen.
 
 ## Bilder hochladen
 

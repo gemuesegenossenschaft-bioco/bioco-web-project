@@ -356,7 +356,7 @@ def test_image_plugin_rewrites_deliver_webp_on_the_staging_layout(apache_site):
 
 def test_documented_routing_rule_enables_the_plugin_on_the_production_layout(apache_site):
     base, docroot, production_config, _ = apache_site
-    adr = (ROOT / 'wordpress/adr/0011-converter-for-media.md').read_text()
+    adr = (ROOT / 'wordpress/adr/0012-converter-for-media.md').read_text()
     rule = re.search(r'`(RewriteRule \^\(wp-content/uploads/[^`]+)`', adr)[1]
     wordpress = (docroot / '_bioco_wp').resolve()
     jpg = IMAGE_PLUGIN_RULES.format(root=f'{wordpress}/', output='/')
@@ -383,7 +383,7 @@ def test_production_routing_ignores_image_plugin_rewrites_until_it_changes(apach
     """Why production needs Pass Thru: [END] stops every rewrite below uploads.
 
     Images stay reachable, but no browser gets WebP. The routing change named in
-    ADR 0011 must turn the first assertion around.
+    ADR 0012 must turn the first assertion around.
     """
     base, docroot, _, _ = apache_site
     wordpress = (docroot / '_bioco_wp').resolve()

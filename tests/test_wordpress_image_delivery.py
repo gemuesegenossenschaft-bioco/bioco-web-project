@@ -14,6 +14,7 @@ def test_late_theme_filters_are_removed_only_for_frontend_conversion(plugin, adm
     code = '''
 define('ABSPATH', '/fixture/');
 $actions = []; $filters = [];
+function add_filter() {}
 function add_action($hook, $callback, $priority = 10) { $GLOBALS['actions'][$hook][] = $callback; }
 function remove_filter($hook, $callback, $priority = 10) { unset($GLOBALS['filters'][$hook][$callback]); }
 function is_admin() { return ADMIN_REQUEST; }
@@ -42,191 +43,126 @@ echo json_encode($filters);
         assert ('et_filter_wp_calculate_image_' + hook not in values) == removed
 
 
-PASSTHRU = 'https://bioco.ch/wp-content/webpc-passthru.php?src='
+LOADER = 'https://bioco.ch/wp-content/webpc-passthru.php'
 UPLOADS = 'https://bioco.ch/wp-content/uploads/2026/08/'
 PHOTO = UPLOADS + 'hof.jpg'
-WRAPPED = f'{PASSTHRU}{PHOTO}&amp;nocache=1'
-DOCTYPE = '<!DOCTYPE html>\n<html lang="de">\n'
+WRAPPED = f'{LOADER}?src={PHOTO}&amp;nocache=1'
+IMAGE = f'<img src="{PHOTO}">'
+CONVERTED = f'<img src="{WRAPPED}">'
+HEAD = (f'<title>Hof $1 \\0</title><meta property="og:image" content="{PHOTO}" />\n'
+        f'<script type="application/ld+json">{{"url":"{PHOTO}"}}</script>\n')
 
 
-def rendered_page(page, *, mode='passthru', errors=(), plugin=True, admin=False, suffix=True,
-                  extensions=('jpg', 'png', 'webp', 'jpeg')):
-    """Send a page through both buffers in the order the hooks open them.
+def response(steps, *, mode='passthru', errors=False, plugin=True, admin=False, sitemap=''):
+    """Run WordPress hooks around the buffer of Converter for Media.
 
-    The second buffer applies the URL pattern of Converter for Media (the same in
-    6.7.0 and 6.7.7; `suffix` is its filter webpc_passthru_url_nocache). The
-    plugin registers it on init 10, unless a server error or another loading
-    mode keeps it off. The second value counts the buffers opened before that.
+    The stub follows PassthruLoader (the same in 6.7.0 and 6.7.7): it opens its
+    buffer on init 10, asks webpc_dir_name for the directories when the buffer
+    closes, and wraps every upload URL it finds. Returns the response and the
+    number of buffers that were open before the plugin.
     """
-    code = """
-namespace WebpConverter\\Loader {
-    if (PLUGIN_ACTIVE) { class PassthruLoader {
-        public static function get_loader_url() { return 'LOADER_URL'; }
+    code = r"""
+namespace WebpConverter\Loader {
+    if (PLUGIN) { class PassthruLoader {
         public function start_buffering() {
-            $GLOBALS['before_plugin'] = ob_get_level();
-            ob_start(fn($html) => preg_replace(
-                '/(https?:\\/\\/(?:[^\\s()"\\']+)(?:wp-content\\/uploads)(?:[^\\s()"\\']+)\\.(?:EXTENSIONS))/',
-                'LOADER_URL?src=$1NOCACHE_SUFFIX', $html));
+            ob_start(function ($html) {
+                $dir = apply_filters('webpc_dir_name', 'wp-content/uploads', 'uploads');
+                if (!$dir) return $html;
+                return preg_replace('/(https?:\/\/(?:[^\s()"\']+)(?:' . str_replace('/', '\/', $dir) . ')(?:[^\s()"\']+)\.(?:jpg|png))/',
+                    LOADER . '?src=$1&amp;nocache=1', $html);
+            });
         }
     } }
 }
 namespace {
 define('ABSPATH', '/fixture/');
-$callbacks = [];
-function add_action($hook, $callback, $priority = 10) {
-    if ($hook === 'init') $GLOBALS['callbacks'][$priority][] = $callback;
+$hooks = []; $done = [];
+function add_filter($hook, $callback, $priority = 10) { $GLOBALS['hooks'][$hook][$priority][] = $callback; }
+function add_action($hook, $callback, $priority = 10) { add_filter($hook, $callback, $priority); }
+function apply_filters($hook, $value) {
+    $callbacks = $GLOBALS['hooks'][$hook] ?? [];
+    ksort($callbacks);
+    foreach ($callbacks as $group) foreach ($group as $callback) $value = $callback($value);
+    return $value;
 }
-function is_admin() { return ADMIN_REQUEST; }
-function get_option($name) { return $name === 'webpc_settings' ? ['loader_type' => 'LOADING_MODE', 'extensions' => explode('|', 'EXTENSIONS')] : false; }
-function apply_filters($hook, $value) { return $hook === 'webpc_server_errors' ? json_decode('SERVER_ERRORS') : ($hook === 'webpc_passthru_url_nocache' ? 'NOCACHE_SUFFIX' !== '' : $value); }
-require 'CALLBACK';
-if (PLUGIN_ACTIVE && 'LOADING_MODE' === 'passthru' && 'SERVER_ERRORS' === '[]') {
-    add_action('init', [new \\WebpConverter\\Loader\\PassthruLoader(), 'start_buffering']);
+function do_action($hook) { $GLOBALS['done'][$hook] = true; apply_filters($hook, null); }
+function did_action($hook) { return (int) isset($GLOBALS['done'][$hook]); }
+function is_admin() { return ADMIN; }
+function get_option($name) { return $name === 'webpc_settings' ? ['loader_type' => MODE] : false; }
+function get_query_var($name) { return $name === 'sitemap' ? SITEMAP : ''; }
+function wp_generate_uuid4() { return bin2hex(random_bytes(16)); }
+require CALLBACK;
+if (PLUGIN && MODE === 'passthru' && !ERRORS) {
+    add_action('init', [new \WebpConverter\Loader\PassthruLoader(), 'start_buffering']);
 }
-ksort($callbacks);
-foreach ($callbacks as $group) foreach ($group as $callback) $callback();
-fwrite(STDERR, (string) ($before_plugin ?? ob_get_level()));
-echo stream_get_contents(STDIN);
+add_action('init', function () { fwrite(STDERR, (string) ob_get_level()); }, 9);
+add_action('rank_math/head', function () { echo HEAD; });
+STEPS
 while (ob_get_level()) ob_end_flush();
 }
 """
-    for name, value in (('LOADER_URL', PASSTHRU.removesuffix('?src=')),
-                        ('NOCACHE_SUFFIX', '&amp;nocache=1' if suffix else ''), ('CALLBACK', str(CALLBACK)),
-                        ('ADMIN_REQUEST', str(admin).lower()), ('PLUGIN_ACTIVE', str(plugin).lower()),
-                        ('LOADING_MODE', mode), ('EXTENSIONS', '|'.join(extensions)), ('SERVER_ERRORS', json.dumps(list(errors)))):
-        code = code.replace(name, value)
-    result = subprocess.run(['php', '-d', 'output_buffering=0', '-r', code], input=page, text=True,
-                            capture_output=True, check=True)
+    php = lambda value: json.dumps(value).replace('$', '\\$') if isinstance(value, str) else str(value).lower()
+    constants = {'LOADER': LOADER, 'HEAD': HEAD, 'CALLBACK': str(CALLBACK), 'PLUGIN': plugin, 'MODE': mode,
+                 'ERRORS': errors, 'ADMIN': admin, 'SITEMAP': sitemap}
+    defines = ''.join(f"define('{name}', {php(value)});\n" for name, value in constants.items())
+    code = 'namespace {\n' + defines + '}' + code.replace('STEPS', steps)
+    result = subprocess.run(['php', '-d', 'output_buffering=0', '-r', code], text=True, capture_output=True, check=True)
     return result.stdout, int(result.stderr)
 
 
-def json_ld(url):
-    return json.dumps({'@type': 'ImageObject', '@id': url, 'url': url}, separators=(',', ':'))
+def page(body=IMAGE):
+    return ("do_action('init'); do_action('template_redirect'); echo '<head>';"
+            f"do_action('rank_math/head'); echo '</head>{body}';")
 
 
-@pytest.mark.parametrize('extensions', [('jpg', 'png', 'webp', 'jpeg'), ('jpg', 'png', 'gif', 'jpeg')])
-@pytest.mark.parametrize('suffix', [True, False])
-@pytest.mark.parametrize('name', [
-    'hof.jpg', 'hof.jpg?v=1', 'hof.jpg?fallback=mini.jpg', 'obst&amp;gemuese.jpg', 'a&#038;b.png', 'hof.jpg?a=1&amp;nocache=1&amp;fallback=mini.jpg',
-    'hof.jpg.gif', 'hof.jpg?preview=small.gif', 'hof.gif', 'hof.gif?poster=hof.jpg',
-    'hof.jpg?fallback=mini.jpg&amp;nocache=12', 'hof.jpg?fallback=mini.jpg&amp;nocache=1',
-    'hof.jpg?fallback=mini.jpg&amp;nocache=1&amp;nocache=1', 'hof.jpg2',
-    'hof.1600x0.jpeg',
-])
-def test_passthru_mode_keeps_canonical_urls_in_metadata_and_converts_visible_images(name, suffix, extensions):
-    url = UPLOADS + name
-    head = DOCTYPE + (f'<meta property="og:image" content="{url}" />\n'
-                      f"<meta name='twitter:image' content='{url}'>\n"
-                      f'<script type="application/ld+json" class="rank-math-schema">{json_ld(url)}</script>\n')
-    page, _ = rendered_page(head + f'<img src="{PHOTO}">', suffix=suffix, extensions=extensions)
-    assert page == head + f'<img src="{WRAPPED if suffix else PASSTHRU + PHOTO}">'
+def test_stub_wraps_metadata_without_the_fix():
+    """Head tags printed outside rank_math/head show what the plugin does."""
+    output, _ = response(page('<meta content="' + PHOTO + '">'))
+    assert output.endswith(f'</head><meta content="{WRAPPED}">')
 
 
-@pytest.mark.parametrize('suffix', [True, False])
-@pytest.mark.parametrize('prolog', [
-    '<?xml version="1.0" encoding="UTF-8"?><?xml-stylesheet href="//bioco.ch/main.xsl"?>\n', '',
-    pytest.param('<?xml version="1.0"?><!--' + 'x' * 6_000_000 + '-->', id='large comment'),
-    '\ufeff<?xml version="1.0"?>',
-])
-@pytest.mark.parametrize('entries', [
-    f'<image:loc>{PHOTO}</image:loc>\n<image:loc>{UPLOADS}b.png</image:loc>',
-    f'<image:loc>{PHOTO}</image:loc><image:loc>{UPLOADS}b.png</image:loc>',
-    f'<image:loc><![CDATA[{PHOTO}]]></image:loc>',
-])
-def test_passthru_mode_keeps_canonical_urls_in_the_image_sitemap(prolog, entries, suffix):
-    sitemap = f'{prolog}<urlset>{entries}</urlset>'
-    unchanged = rendered_page(sitemap, suffix=suffix)[0] == sitemap
-    assert unchanged
+def test_passthru_mode_keeps_head_tags_and_converts_visible_images():
+    assert response(page())[0] == f'<head>{HEAD}</head>{CONVERTED}'
 
 
-@pytest.mark.parametrize('name', ['hof.jpg', 'hof.jpg?fallback=mini.jpg&amp;nocache=12',
-                                  'hof.jpg?fallback=mini.jpg&#038;nocache=1'])
-@pytest.mark.parametrize('suffix', ['&amp;nocache=1', '&#038;nocache=1', ''])
-@pytest.mark.parametrize('earlier', [1, 5])
-def test_each_earlier_pass_of_the_plugin_is_undone_once(earlier, suffix, name):
-    """/mitmachen holds an image that went through the plugin six times."""
-    end = name.rindex('.jpg') + 4
-    wrapped = PASSTHRU * earlier + UPLOADS + name[:end] + suffix * earlier + name[end:]
-    page = f'{DOCTYPE}<meta property="og:image" content="{wrapped}">'
-    assert rendered_page(page, suffix=bool(suffix))[0] == f'{DOCTYPE}<meta property="og:image" content="{UPLOADS}{name}">'
+def test_head_tags_survive_an_early_flush():
+    steps = page().replace("echo '</head>", "ob_flush(); ob_end_flush(); ob_flush(); echo '</head>", 1)
+    # The plugin's buffer is closed by then, so only the head tags count here.
+    assert response(steps)[0] == f'<head>{HEAD}</head>{IMAGE}'
 
 
-@pytest.mark.parametrize('url', [
-    'https://bilder.example/wp-content/webpc-passthru.php?src=https://bilder.example/wp-content/uploads/a.jpg',
-    'https://bilder.example/webpc-passthru.php?src=https://bilder.example/a.jpg&amp;nocache=1',
-    'https://bioco.ch.example/wp-content/webpc-passthru.php?src=https://bioco.ch.example/wp-content/uploads/a.jpg',
-    'https://bioco.ch/andere/webpc-passthru.php?src=https://bilder.example/a.jpg',
-    'https://proxy.example/?url=https://bioco.ch/wp-content/uploads/a.jpg',
-    'https://bioco.ch/wp-content/webpc-passthru.php?src=https://bilder.example/a.jpg',
-])
-@pytest.mark.parametrize('suffix', [True, False])
-def test_image_proxies_of_others_stay_in_metadata(url, suffix):
-    # The own photo makes sure that the page is processed at all.
-    page = f'{DOCTYPE}<meta property="og:image" content="{url}"><meta name="twitter:image" content="{PHOTO}">'
-    assert rendered_page(page, suffix=suffix)[0] == page
+def test_page_after_discarded_buffers_has_its_head_tags():
+    steps = page().replace("do_action('template_redirect');",
+                           "do_action('template_redirect'); while (ob_get_level()) ob_end_clean();")
+    assert response(steps)[0] == f'<head>{HEAD}</head>{IMAGE}'
 
 
-@pytest.mark.parametrize('prolog', ['\ufeff', '\ufeff<!-- a -->', '<!-- Cache -->\n', '\n <!-- a --> <!-- <html> -->', '<?xml version="1.0"?>\n'])
-def test_page_is_restored_when_something_precedes_the_doctype(prolog):
-    page = f'{prolog}{DOCTYPE}<meta property="og:image" content="{PHOTO}">'
-    assert rendered_page(page)[0] == page
+def test_head_tags_in_a_rest_response_stay_valid_json():
+    """Rank Math's getHead route captures rank_math/head and returns it as JSON."""
+    output, _ = response("do_action('init'); ob_start(); do_action('rank_math/head');"
+                         "echo json_encode(['head' => ob_get_clean()]);")
+    assert json.loads(output) == {'head': HEAD}
 
 
-@pytest.mark.parametrize('markup', [
-    '<meta data-note="a > b" property="og:image" content="{}">',
-    '<META PROPERTY="og:image" CONTENT="{}">',
-    '<script type="application/ld+json">{}</script >',
-    "<script class='x' type='Application/LD+JSON' id=\"y\">{}</script>",
-    '<script type=application/ld+json>{}</script>',
-    '<div data-template="<!--"></div><meta content="{}">',
-    '<div data-template="<script>"></div><meta content="{}">',
-    '<p>1 < 2</p><meta content="{}">',
-])
-def test_every_spelling_of_the_metadata_elements_is_restored(markup):
-    page = DOCTYPE + markup.format(PHOTO)
-    assert rendered_page(page)[0] == page
+@pytest.mark.parametrize('sitemap,address', [('1', PHOTO), ('page', PHOTO), ('', WRAPPED)])
+def test_only_the_sitemap_is_exempt_as_a_whole(sitemap, address):
+    entry = '<urlset><image:loc>{}</image:loc></urlset>'
+    # Rank Math prints it on parse_query and exits, before template_redirect.
+    output, _ = response(f"do_action('init'); echo '{entry.format(PHOTO)}'; exit;", sitemap=sitemap)
+    assert output == entry.format(address)
 
 
-@pytest.mark.parametrize('markup', [
-    '<img src="{}">', '<a href="{}">Foto</a>',
-    '<script>const a = \'<meta content="{}">\';</script>',
-    '<script data-format="application/ld+json">"{}"</script>',
-    '<script data-x=\' type="application/ld+json"\'>"{}"</script>',
-    '<script type="application/json">"{}"</script>',
-    '<!-- <meta property="og:image" content="{}"> -->',
-    '<textarea><meta content="{}"></textarea>',
-    '<template><meta content="{}"></template>',
-    '<metadata content="{}"></metadata>',
-    '<a title=\'<meta content="{}">\'>Foto</a>',
-])
-def test_everything_else_stays_as_the_plugin_wrote_it(markup):
-    assert rendered_page(DOCTYPE + markup.format(PHOTO))[0] == DOCTYPE + markup.format(WRAPPED)
+def test_enclosing_buffer_is_open_before_the_plugin_starts():
+    assert response(page())[1] == 1
 
 
-@pytest.mark.parametrize('response', [
-    '{{"html":"<meta content=\'{}\'>"}}',
-    'Text <meta content="{}">',
-    '<?xml version="1.0"?><rss><channel><image:loc>{}</image:loc></channel></rss>',
-])
-def test_other_responses_stay_as_the_plugin_wrote_them(response):
-    assert rendered_page(response.format(PHOTO))[0] == response.format(WRAPPED)
+@pytest.mark.parametrize('state', [{'mode': 'htaccess'}, {'plugin': False}, {'admin': True}])
+def test_nothing_is_buffered_when_the_plugin_leaves_pages_alone(state):
+    output, buffers = response(page(), **state)
+    assert buffers == 0
+    if not state.get('admin'):
+        assert output == f'<head>{HEAD}</head>{IMAGE}'
 
 
-@pytest.mark.parametrize('filler', ['x', '<b>', '-'])
-def test_large_schema_does_not_cancel_the_repair(filler):
-    size = 6_000_000 // len(filler)
-    page = (f'{DOCTYPE}<meta property="og:image" content="{PHOTO}">'
-            f'<script type="application/ld+json">"{filler * size}" "{PHOTO}"</script><!--{filler * size}-->')
-    unchanged = rendered_page(page)[0] == page
-    assert unchanged  # Comparing here would make pytest diff twelve megabytes.
-
-
-def test_buffer_opens_in_passthru_mode():
-    assert rendered_page('')[1] == 1
-
-
-@pytest.mark.parametrize('state', [
-    {'mode': 'htaccess'}, {'plugin': False}, {'admin': True}, {'errors': ['passthru_not_working']},
-])
-def test_no_buffer_opens_when_the_plugin_leaves_pages_alone(state):
-    assert rendered_page('', **state)[1] == 0
+def test_page_is_unchanged_while_the_plugin_reports_a_server_error():
+    assert response(page(), errors=True)[0] == f'<head>{HEAD}</head>{IMAGE}'
