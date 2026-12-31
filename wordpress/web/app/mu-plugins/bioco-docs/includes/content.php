@@ -58,7 +58,9 @@ function bioco_docs_register(): void {
         'has_archive' => false,
         'rewrite' => false,
         'query_var' => false,
-        'can_export' => true,
+        // The export contains former addresses and names of accounts. Without an account only
+        // WP-CLI and cron can export.
+        'can_export' => !is_user_logged_in() || current_user_can('manage_options'),
         'delete_with_user' => false,
         'capability_type' => ['bioco_doc', 'bioco_docs'],
         'map_meta_cap' => true,

@@ -19,7 +19,7 @@ def pages(bundle):
 def convert(source, markdown):
     """Blocks of one plain page."""
     source.write('neu.md', markdown)
-    source.mapping.write_text('source = "x"\n[[pages]]\npath = "neu.md"\ntitle = "Neu"\nslug = "neu"\nsection = "Redaktion"\n')
+    source.mapping.write_text('source = "x"\n[[pages]]\nkey = "neu"\npath = "neu.md"\ntitle = "Neu"\nslug = "neu"\nsection = "Redaktion"\n')
     return source.build()['pages'][0]['content']
 
 
@@ -110,7 +110,7 @@ def test_images_are_marked_and_listed(source):
 def test_plain_markdown_without_git_history(source):
     source.history()
     source.write('neu/anleitung.md', '---\ntags: [a]\n---\n# Anleitung\n\nSiehe [Regeln](../garten/regeln.md) und [Archiv](../frueher.md).\n')
-    source.mapping.write_text('source = "neu"\n[[pages]]\npath = "neu/anleitung.md"\ntitle = "Anleitung"\nslug = "anleitung"\n'
+    source.mapping.write_text('source = "neu"\n[[pages]]\nkey = "neu"\npath = "neu/anleitung.md"\ntitle = "Anleitung"\nslug = "anleitung"\n'
                               'section = "Redaktion"\n[links]\n"frueher.md" = "alter-plan"\n')
     page = source.build()['pages'][0]
     assert page['versions'] == [] and page['old_paths'] == []
@@ -138,6 +138,12 @@ def test_uncommitted_change_of_a_page_with_history_stops(source):
     ('path = "garten/regeln.md"', 'path = "garten/keine.md"', 'keine.md'),
     ('archived = "2026-12-30"', 'archived = "2026-02-31"', '2026-02-31'),
     ('order = 3', 'reihenfolge = 3', 'reihenfolge'),
+    ('key = "regeln"', 'key = "start"', 'start'),
+    ('key = "regeln"\n', '', 'key'),
+    ('source = "beispiel"', 'source = "beispiel"\ndocs_dir = ".."', 'docs_dir'),
+    ('source = "beispiel"', 'source = "beispiel"\ndocs_dir = "/etc"', 'docs_dir'),
+    ('slug = "regeln"', 'slug = "' + 'a' * 201 + '"', '200'),
+    ('title = "Regeln"', 'title = "' + 'a' * 201 + '"', '200'),
 ])
 def test_wrong_mapping_stops_with_a_reason(source, old, new, reason):
     source.history()
@@ -193,3 +199,89 @@ def test_bundle_is_private_and_never_written_into_this_repository(source):
         assert source.run().returncode != 0 and not inside.exists()
     finally:
         inside.unlink(missing_ok=True)
+
+
+def test_key_stays_when_the_file_moves(source):
+    source.history()
+    before = pages(source.build())['regeln']['key']
+    source.git('mv', 'docs/garten/regeln.md', 'docs/hausordnung.md')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.mapping.write_text(source.mapping.read_text().replace('garten/regeln.md', 'hausordnung.md'))
+    page = pages(source.build())['regeln']
+    assert page['key'] == before == 'regeln' and page['old_paths'] == ['/hausordnung/', '/garten/regeln/']
+
+
+@pytest.mark.parametrize('git', [True, False])
+@pytest.mark.parametrize('kind', ['file', 'directory', 'docs'])
+def test_symbolic_links_never_lead_out_of_the_source(source, tmp_path, kind, git):
+    secret = tmp_path / 'geheim'
+    secret.mkdir()
+    (secret / 'neu.md').write_text('# Geheim\n\nPasswort\n')
+    docs = source.root / 'docs'
+    path = 'neu.md'
+    if kind == 'docs':
+        docs.symlink_to(secret)
+    else:
+        docs.mkdir()
+        (docs / 'neu.md' if kind == 'file' else docs / 'unter').symlink_to(secret / 'neu.md' if kind == 'file' else secret)
+        path = 'neu.md' if kind == 'file' else 'unter/neu.md'
+    source.mapping.write_text(f'source = "x"\n[[pages]]\nkey = "neu"\npath = "{path}"\ntitle = "Neu"\nslug = "neu"\nsection = "R"\n')
+    if git:
+        source.commit('2026-01-01T00:00:00+01:00')
+    result = source.run()
+    assert result.returncode != 0 and ('Symbolische' in result.stderr or 'nicht gefunden: ' + path in result.stderr) and 'Traceback' not in result.stderr
+    assert not source.bundle.exists()
+
+
+def test_merge_with_its_own_text_is_a_version_in_defined_order(source):
+    source.history()
+    path = 'garten/giessplan.md'
+    source.git('checkout', '-q', '-b', 'zweig')
+    source.write(path, '# Plan\n\nVom Zweig\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.git('checkout', '-q', 'main')
+    source.write(path, '# Plan\n\nVom Hauptzweig\n')
+    source.commit('2026-02-02T00:00:00+01:00')
+    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
+           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': '2026-02-03T00:00:00+01:00'}.items()}
+    source.git('merge', '-q', '--no-ff', '-s', 'ours', '--no-commit', 'zweig', **env)
+    source.write(path, '# Plan\n\nBeides vereint\n')
+    source.git('commit', '-qam', 'merge', **env)
+    source.write(path, '# Plan\n\nDanach\n')
+    source.commit('2026-02-04T00:00:00+01:00')
+    texts = [re.search('<p>(.*?)</p>', entry['content'])[1] for entry in pages(source.build())['giessplan']['versions']]
+    assert texts[3:] == ['Vom Zweig', 'Vom Hauptzweig', 'Beides vereint', 'Danach']
+
+
+def test_links_to_the_title_lead_to_the_top_of_the_page(source):
+    source.history()
+    source.write('index.md', '# Start\n\n[Oben](#start) [Regeln](garten/regeln.md#regeln) [Punkt](garten/regeln.md#die-regel)\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    page = pages(source.build())['start']
+    assert '<a href="#inhalt">Oben</a>' in page['content'] and '<a href="bioco-doc:regeln#inhalt">Regeln</a>' in page['content']
+    assert 'bioco-doc:regeln#die-regel' in page['content'] and page['unresolved'] == []
+    assert page['content'] == page['versions'][-1]['content']
+
+
+def test_absolute_links_to_the_old_site_lead_to_the_new_page(source):
+    source.history()
+    source.write('index.md', '# Start\n\n[Neu](https://alt.example.test/garten/regeln/#die-regel) [Früher](http://alt.example.test/plan/) '
+                             '[Weg](https://alt.example.test/weg/) <https://alt.example.test/garten/regeln/>\n')
+    source.commit('2026-02-01T00:00:00+01:00')
+    page = pages(source.build())['start']
+    assert '"bioco-doc:regeln#die-regel">Neu<' in page['content'] and '"bioco-doc:giessplan">Früher<' in page['content']
+    assert '"bioco-doc:regeln">https' in page['content']
+    assert page['unresolved'] == ['https://alt.example.test/weg/']
+
+
+def test_spaces_in_code_and_between_words_stay(source):
+    content = convert(source, '# Neu\n\nText `a  b`  Ende\n\n- **eins** *zwei* `drei`\n- vier\n  fünf\n- **sechs** [sieben](#x)\n    - acht\n')
+    assert '<p>Text <code>a  b</code> Ende</p>' in content
+    assert '<li><strong>eins</strong> <em>zwei</em> <code>drei</code></li>' in content
+    assert '<li>vier fünf</li>' in content and '<strong>sechs</strong> <a href="#x">sieben</a><!-- wp:list' in content
+
+
+def test_code_block_directly_below_a_sentence_is_a_block(source):
+    content = convert(source, '# Neu\n\nBeispiel:\n```json\n{\n  "a": 1\n}\n```\n\nIm `Text\numbrochen`\n')
+    assert '<p>Beispiel:</p>' in content and '<code>{\n  "a": 1\n}</code></pre>' in content
+    assert '<code>Text umbrochen</code>' in content

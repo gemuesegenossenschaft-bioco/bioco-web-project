@@ -22,9 +22,11 @@ Die Zuordnung:
 ```toml
 source = "anleitungen"        # Name der Quelle, danach nicht mehr ändern
 docs_dir = "docs"             # Verzeichnis der Seiten in der Quelle
+site_url = "https://docs.example.org/"  # freiwillig: volle Links dorthin führen zur neuen Seite
 
 [[pages]]
-path = "garten/giessplan.md"  # heutiger Pfad, auch die Identität der Seite
+key = "giessplan"             # Identität der Seite, nach dem ersten Import nie mehr ändern
+path = "garten/giessplan.md"  # heutiger Pfad, darf sich ändern
 title = "Giessplan"
 slug = "giessplan"            # Adresse /dokumentation/giessplan/
 section = "Garten"
@@ -38,6 +40,9 @@ old_paths = ["/giessen/"]     # weitere alte Adressen
 "regeln.md" = "regeln"
 ```
 
+Titel, Adresse, Bereich und Schlüssel haben höchstens 200 Zeichen. Symbolische Links liest das
+Werkzeug nicht.
+
 Seiten ohne Commit und Verzeichnisse ohne Git ergeben Seiten ohne Verlauf. So kommen auch neue
 Anleitungen in die Dokumentation.
 
@@ -48,7 +53,8 @@ Markdown erscheint als Text, ausser `<br>`. Die erste Überschrift wird zum Tite
 ## 2. Importieren
 
 **Im Browser:** als Administrator «Dokumentation > Import» öffnen, Paket wählen, Vorschau prüfen,
-dann importieren. Nach dem Import wird das Paket entfernt, ohne Import nach einer Stunde.
+dann importieren. Nach dem Import wird das Paket entfernt, ohne Import nach rund einer Stunde.
+Erlaubt sind 10 MB und 200 Seiten. Wer während des Imports speichert, wartet kurz.
 
 **Mit WP-CLI:** zuerst ohne `--apply` für die Vorschau. Die Datei ausserhalb des
 Web-Verzeichnisses ablegen und danach löschen.

@@ -13,21 +13,39 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   trusts nothing: it sanitises every text and refuses blocks that the reading view does not know.
 - **Beside WP-CLI there is a screen** under «Dokumentation > Import», because the person who
   imports has no SSH access. Both always show a preview first. Only administrators reach them.
-- **The bundle is never a file on the server.** PHP deletes the upload with the request. Until
-  the import it waits compressed in the database, for one person and at most one hour.
+- **The bundle is not kept as a file on the server.** PHP deletes the upload with the request.
+  Until the import it waits compressed in the database, for one person. Import and «Paket
+  verwerfen» delete it, and a scheduled task deletes a forgotten one after an hour. That task
+  needs a visit to the site, like everything WP-Cron does.
+- **Backups can contain the bundle.** A database backup made while the bundle waits includes it
+  for as long as that backup is kept. The bundle holds nothing beyond the imported texts except
+  file paths and hashes. The pages with all versions are in every later backup anyway.
+- **Limits apply before any conversion or write:** 10 MB, 200 pages, 500 versions per page and
+  2000 in all, 1 MB per text, 200 characters for titles, addresses, sections and keys.
 - **Each version from Git becomes a revision** with date, author name, commit and position. The
   name is only text: author 0, no account, also if name or address match one. Email addresses
   do not enter the bundle.
 - **WordPress sorts versions by date.** If a commit is not later than the newest version of its
   page, the revision gets the next free second, and the original date is shown.
 - **Archiving is a version of its own** by the importing person. The Git author did not do it.
-- **The identity of a page is its source and path**, not its title or address. The history is
-  compared by the text of each version. A squashed commit is therefore the same version.
+- **The identity of a page is its source and a key from the mapping**, not its path, title or
+  address. A moved file stays the same page. The history is compared by the text of each
+  version. A squashed commit is therefore the same version.
+- **A merge counts as a version if it introduces its own text**, for example a resolved
+  conflict. Commits are in date order, but never before their parents.
 - **A page changed in WordPress is a conflict.** The import stores the state it wrote. Any
   difference, also trash or a new address, stops that page and only that page.
+- **Saving and importing exclude each other** with one lock of the database connection
+  (`lock.php`). A save waits up to ten seconds and then answers with 409. A save that read the
+  page before an import and writes it back afterwards is refused, too.
 - **No transactions.** Staging uses MyISAM. A new page stays an automatic draft until its
-  history is complete, and starts again after an interruption. An update first notes the old
-  and new state, writes the text only if it is unchanged, and can be completed later.
+  history is complete, and starts again after an interruption. It gets the date of its first
+  commit only with the last step, because WordPress removes automatic drafts after a week,
+  also without this plugin. An update first notes the old and new state, writes the text only
+  if it is unchanged, and can be completed later.
+- **A version counts only when it is complete.** Every field is read back from the database.
+  The mark `_bioco_doc_version_complete` follows last.
+- **Only administrators export the documentation** under «Werkzeuge > Daten exportieren».
 
 ## Seams
 
@@ -41,6 +59,8 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
 - Links between pages are stored as full addresses, like links made in the editor. If the
   address of the documentation changes, a new import updates pages that nobody has edited.
 - After a conflict the page is maintained in WordPress. Nothing merges the two texts.
-- The successor of an archived page is stored as its address and may follow later.
+- The successor of an archived page is stored as its address and may follow later. The link
+  then appears by itself. The preview names missing successors and archived pages without one.
+- The title is not part of the text. Links to the anchor of the first heading lead to the top.
 - Restoring a version from before the archive date also takes the page out of the archive.
 - Checklists become list entries with ☑ and ☐, because WordPress has no core block for them.

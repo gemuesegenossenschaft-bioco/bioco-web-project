@@ -13,6 +13,7 @@ const BIOCO_DOCS_TYPE = 'bioco_doc';
 
 require_once __DIR__ . '/includes/content.php';
 require_once __DIR__ . '/includes/access.php';
+require_once __DIR__ . '/includes/lock.php';
 require_once __DIR__ . '/includes/history.php';
 require_once __DIR__ . '/includes/editor.php';
 require_once __DIR__ . '/includes/site.php';

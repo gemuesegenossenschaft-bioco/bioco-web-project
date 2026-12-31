@@ -2,6 +2,9 @@
 from html import unescape
 import json
 import re
+import subprocess
+import threading
+import time
 import uuid
 
 import pytest
@@ -258,7 +261,7 @@ def test_plain_page_without_history_and_its_next_edition(site, source):
     admin = site.client('administrator')
     apply(admin, source.build())
     source.write('neu/pflanzen.md', '# Pflanzen\n\nErster Text, siehe [Plan](../alt.md) und [Weg](../weg.md).\n')
-    source.mapping.write_text(f'source = "{source.tag}-neu"\n[[pages]]\npath = "neu/pflanzen.md"\ntitle = "Pflanzen"\nslug = "{source.tag}-pflanzen"\n'
+    source.mapping.write_text(f'source = "{source.tag}-neu"\n[[pages]]\nkey = "pflanzen"\npath = "neu/pflanzen.md"\ntitle = "Pflanzen"\nslug = "{source.tag}-pflanzen"\n'
                               f'section = "Garten"\n[links]\n"alt.md" = "{source.tag}-regeln"\n"weg.md" = "{source.tag}-gibt-es-nicht"\n')
     html = preview(admin, source.build())
     assert f'{source.tag}-gibt-es-nicht' in rows(html)['pflanzen'][1] and f'{source.tag}-regeln' not in rows(html)['pflanzen'][1]
@@ -337,6 +340,11 @@ def changed(bundle, **values):
     lambda b: changed(b, content='<!-- wp:latest-posts /-->'),
     lambda b: changed(b, content='<!-- wp:group --><div class="wp-block-group"><!-- wp:shortcode -->[x]<!-- /wp:shortcode --></div><!-- /wp:group -->'),
     lambda b: changed(b, versions=[{'date': 'x'}]),
+    lambda b: changed(b, slug='a' * 201), lambda b: changed(b, section='a' * 201), lambda b: changed(b, title='a' * 201),
+    lambda b: changed(b, key='a' * 201), lambda b: changed(b, old_paths=['/' + 'a' * 201]), lambda b: changed(b, old_paths=['/a/'] * 101),
+    lambda b: changed(b, unresolved=['x'] * 1001), lambda b: changed(b, content='<!-- wp:paragraph --><p>' + 'a' * 1_100_000 + '</p><!-- /wp:paragraph -->'),
+    lambda b: b | {'pages': [b['pages'][0] | {'slug': f's{n}', 'key': f's{n}'} for n in range(201)]},
+    lambda b: changed(b, versions=b['pages'][1]['versions'][:1] * 501), lambda b: changed(b, key=b['pages'][1]['key']),
 ])
 def test_unusable_bundles_are_refused_with_a_reason(site, source, break_it):
     admin = site.client('administrator')
@@ -465,6 +473,238 @@ def test_images_are_named_in_preview_and_page(site, source):
     assert 'Bild nicht übernommen: Ein Beet (bild.png)' in admin.get(f'/dokumentation/{source.tag}-regeln/').text
 
 
+def test_failed_writes_never_count_as_done(site, source):
+    """One write fails and all later ones work, for each write of a new page and of an update."""
+    source.mapping.write_text(source.mapping.read_text().replace('successor = "' + source.tag + '-regeln"', ''))
+    old = source.build()
+    source.write('garten/giessplan.md', '# Giessplan vier\n\nVierte Fassung.\n')
+    source.commit('2026-02-10T08:00:00+01:00')
+    source.mapping.write_text(source.mapping.read_text().replace('order = 2', 'order = 20'))
+    new = source.build()
+    source.bundle.write_text(json.dumps([old, new]))
+    wrong = json.loads(site.php("""
+        wp_set_current_user(get_user_by('login', 'administrator')->ID);
+        [$old, $new] = json_decode(file_get_contents('%s'), true);
+        $read = function ($bundle, $tag) {
+            $page = $bundle['pages'][1]; $page['slug'] = $tag;
+            return bioco_docs_import_read(json_encode(['source' => $tag, 'pages' => [$page]] + $bundle));
+        };
+        $left = -1;
+        add_filter('query', function ($sql) use (&$left) {
+            return preg_match('/^\\s*(INSERT|UPDATE|DELETE|REPLACE)/i', $sql) && $left-- === 0 ? '' : $sql;
+        });
+        $state = function ($tag) use ($wpdb) {
+            $ids = $wpdb->get_col("SELECT ID FROM wp_posts WHERE post_type = 'bioco_doc' AND post_status <> 'auto-draft' AND post_name = '$tag'");
+            wp_cache_flush(); $out = [count($ids)];
+            foreach ($ids as $id) foreach (array_merge([get_post($id)], wp_get_post_revisions($id, ['order' => 'ASC'])) as $p) {
+                $meta = get_metadata('post', $p->ID); ksort($meta); foreach ($meta as &$v) sort($v);
+                $out[] = [$p->post_title, $p->post_content, $p->post_status, $p->post_type === 'revision' ? '' : $p->post_date_gmt, $meta];
+            }
+            return str_replace($tag, 'TAG', preg_replace('/s:\\d+:/', 's:', json_encode($out)));
+        };
+        $wrong = []; $wpdb->suppress_errors(true);
+        foreach (['neu' => [], 'aktualisiert' => [$old]] as $kind => $before) {
+            $expected = null;
+            for ($n = -1; $n < 200; $n++) {
+                $tag = "%s-$kind[0]" . ($n + 1); $left = -1;
+                foreach ($before as $bundle) bioco_docs_import_apply($read($bundle, $tag));
+                $left = $n; $first = bioco_docs_import_apply($read($new, $tag))[0]['action'];
+                $done = $left >= 0; $left = -1;
+                if ($n < 0) { $expected = $state($tag); continue; }
+                if ($first !== 'fehler' && $state($tag) !== $expected) $wrong[] = "$kind $n: reported $first";
+                $again = bioco_docs_import_apply($read($new, $tag))[0]['action'];
+                if ($state($tag) !== $expected) $wrong[] = "$kind $n: $first, then $again, still different";
+                if ($done) break;
+            }
+            if ($n < 20) $wrong[] = "$kind only $n writes";
+        }
+        echo json_encode($wrong);
+    """ % (source.bundle, source.tag)))
+    assert wrong == []
+
+
+def test_cleanup_of_wordpress_keeps_a_running_import(site, source):
+    """Its oldest commit is from last year, but the page was created just now."""
+    source.mapping.write_text('\n[['.join(source.mapping.read_text().split('\n[[')[:1] + source.mapping.read_text().split('\n[[')[2:3]))
+    source.build()
+    assert interrupted(site, source, 40) == 'UNTERBROCHEN'
+    clean = "require_once ABSPATH . 'wp-admin/includes/post.php'; wp_delete_auto_drafts();"
+    count = f"SELECT COUNT(*) n FROM wp_posts p JOIN wp_postmeta m ON m.post_id = p.ID AND m.meta_value = '{source.tag}:giessplan' WHERE p.post_status = 'auto-draft'"
+    site.php(clean)
+    with site.without_plugin():
+        site.php(clean)
+    assert site.sql(count)[0]['n'] == '1'
+    # After a week nobody continues it. WordPress may remove it, with its versions.
+    site.sql("UPDATE wp_posts SET post_date = '2026-01-01 00:00:00' WHERE post_status = 'auto-draft'")
+    site.php(clean)
+    assert site.sql(count)[0]['n'] == '0'
+    assert json.loads(interrupted(site, source, 10**6)) == ['neu']
+    page = site.sql(f"SELECT post_date_gmt d FROM wp_posts WHERE ID = {page_id(site, source, 'giessplan')}")
+    assert page[0]['d'] == '2025-10-23 07:00:00'
+
+
+class Background:
+    """A second request that stops at a given point until it may go on."""
+
+    PAUSE = """$pause = function ($value) { static $once = false;
+        if (!$once) { $once = true; touch('%s.ready'); for ($i = 0; $i < 200 && !file_exists('%s.go'); $i++) { usleep(50000); clearstatcache(); } }
+        return $value; };"""
+
+    def __init__(self, site, directory, code):
+        self.base = directory / uuid.uuid4().hex
+        script = self.base.with_suffix('.php')
+        script.write_text(f"<?php $_SERVER['HTTP_HOST'] = '127.0.0.1:{site.port}'; require '{site.root}/wp-load.php';\n"
+                          + self.PAUSE % (self.base, self.base) + code)
+        self.process = subprocess.Popen(['php', str(script)], cwd=site.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def wait(self):
+        deadline = time.monotonic() + 20
+        while not self.base.with_suffix('.ready').exists():
+            assert self.process.poll() is None and time.monotonic() < deadline, self.process.communicate()[0] if self.process.poll() is not None else 'timeout'
+            time.sleep(0.05)
+        return self
+
+    def finish(self):
+        self.base.with_suffix('.go').touch()
+        return self.process.communicate(timeout=60)[0]
+
+
+def import_code(source, prefix=''):
+    return IMPORT % json.dumps(str(source.bundle)) + prefix + "echo json_encode(array_column(bioco_docs_import_apply($bundle), 'action'));"
+
+
+def next_edition(source):
+    source.write('garten/giessplan.md', '# Neu\n\nAus Git.\n')
+    source.commit('2026-02-10T08:00:00+01:00')
+    source.mapping.write_text(source.mapping.read_text().replace('order = 2', 'order = 20'))
+    source.build()
+
+
+@pytest.mark.parametrize('write', [0, 1, 2, 5, 12])
+def test_save_during_an_import_waits_and_is_kept(site, source, tmp_path, write):
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, 'giessplan')
+    next_edition(source)
+    running = Background(site, tmp_path, import_code(source, f"""
+        add_filter('query', function ($sql) use ($pause) {{ static $n = 0;
+            if (preg_match('/^\\s*(INSERT|UPDATE|DELETE)/i', $sql) && $n++ === {write}) $pause(0); return $sql; }});""")).wait()
+    editor, answers = site.client('editor'), []
+    save = threading.Thread(target=lambda: answers.append(editor.rest('POST', f'{ROUTE}/{page}', {'meta': {'_bioco_doc_section': 'Von Hand'}})))
+    save.start()
+    time.sleep(1.5)
+    assert answers == [], 'the save waits'
+    assert json.loads(running.finish())[1] == 'aktualisiert'
+    save.join()
+    assert answers[0].status == 200, answers[0].text
+    now = editor.rest('GET', f'{ROUTE}/{page}?context=edit').json()
+    assert now['meta']['_bioco_doc_section'] == 'Von Hand' and 'Aus Git' in now['content']['raw']
+    last = versions(site, page)[-1]
+    assert last['meta']['_bioco_doc_section'] == 'Von Hand' and last['meta']['_bioco_doc_version_author'] == 'Name editor'
+
+
+@pytest.mark.parametrize('hook', ['update_post_metadata', 'wp_after_insert_post'])
+def test_import_during_a_save_waits_and_sees_the_whole_change(site, source, tmp_path, hook):
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, 'giessplan')
+    next_edition(source)
+    save = Background(site, tmp_path, f"""wp_set_current_user(get_user_by('login', 'editor')->ID);
+        add_filter('{hook}', $pause);
+        $request = new WP_REST_Request('POST', '{ROUTE}/{page}');
+        $request->set_body_params(['title' => 'Von Hand', 'meta' => ['_bioco_doc_section' => 'Von Hand']]);
+        echo rest_do_request($request)->get_status();""").wait()
+    running = Background(site, tmp_path, import_code(source))
+    time.sleep(1.5)
+    assert running.process.poll() is None, 'the import waits'
+    assert save.finish() == '200'
+    assert json.loads(running.finish())[1] == 'konflikt'
+    now = site.client('editor').rest('GET', f'{ROUTE}/{page}?context=edit').json()
+    assert (now['title']['raw'], now['meta']['_bioco_doc_section'], now['meta']['_bioco_doc_order']) == ('Von Hand', 'Von Hand', 2)
+
+
+def test_save_based_on_the_state_before_an_import_is_refused(site, source, tmp_path):
+    """Quick edit and similar read the whole page first and write all of it back."""
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, 'giessplan')
+    next_edition(source)
+    save = Background(site, tmp_path, f"""wp_set_current_user(get_user_by('login', 'editor')->ID);
+        add_filter('content_save_pre', $pause);
+        wp_update_post(['ID' => {page}, 'post_title' => 'Alt']); echo 'GESPEICHERT';""").wait()
+    assert json.loads(site.php(import_code(source)))[1] == 'aktualisiert'
+    before = versions(site, page)
+    output = save.finish()
+    assert 'GESPEICHERT' not in output and 'inzwischen geändert' in output
+    assert versions(site, page) == before
+    assert 'Aus Git' in site.client('editor').get(f'/dokumentation/{source.tag}-giessplan/').text
+
+
+def test_address_is_never_given_twice(site, source, tmp_path):
+    """A new page has chosen its address, then the import takes the same one."""
+    save = Background(site, tmp_path, f"""wp_set_current_user(get_user_by('login', 'editor')->ID);
+        add_filter('wp_unique_post_slug', $pause);
+        echo wp_insert_post(['post_type' => 'bioco_doc', 'post_status' => 'private', 'post_title' => 'x', 'post_name' => '{source.tag}-regeln', 'post_content' => 'Von Hand']);""").wait()
+    assert json.loads(site.php(import_code(source))) == ['neu'] * 3
+    number = int(save.finish())
+    assert page_id(site, source, 'regeln') != number
+    assert site.sql(f'SELECT post_name s FROM wp_posts WHERE ID = {number}')[0]['s'] == f'{source.tag}-regeln-2'
+
+
+def test_moved_file_stays_the_same_page(site, source):
+    admin = site.client('administrator')
+    apply(admin, source.build())
+    page, count = page_id(site, source, 'regeln'), len(everything(site, source))
+    source.git('mv', 'docs/garten/regeln.md', 'docs/hausordnung.md')
+    source.commit('2026-02-01T08:00:00+01:00')
+    source.mapping.write_text(source.mapping.read_text().replace('garten/regeln.md', 'hausordnung.md'))
+    assert actions(apply(admin, source.build()))['regeln'] == 'aktualisiert'
+    assert page_id(site, source, 'regeln') == page and len(everything(site, source)) == count
+    found = site.sql(f"SELECT meta_value v FROM wp_postmeta WHERE post_id = {page} AND meta_key = '_bioco_doc_old_path' ORDER BY meta_id")
+    assert [row['v'] for row in found] == ['/garten/regeln/', '/hausordnung/']
+
+
+def test_successor_is_named_until_a_later_import_brings_it(site, source):
+    admin = site.client('administrator')
+    source.mapping.write_text(source.mapping.read_text().replace(f'successor = "{source.tag}-regeln"', f'successor = "{source.tag}-plan-neu"'))
+    html = preview(admin, source.build())
+    assert f'Nachfolgeseite fehlt noch: {source.tag}-plan-neu' in rows(html)['giessplan'][1]
+    apply(admin, source.build())
+    archived = f'/dokumentation/{source.tag}-giessplan/'
+    assert 'Aktuell ist' not in admin.get(archived).text
+    source.write('neu.md', '# Neuer Plan\n\nText\n')
+    source.mapping.write_text(f'source = "{source.tag}-neu"\n[[pages]]\nkey = "plan"\npath = "neu.md"\ntitle = "Neuer Plan"\nslug = "{source.tag}-plan-neu"\nsection = "Garten"\n')
+    apply(admin, source.build())
+    assert f'<a href="{site.base}/dokumentation/{source.tag}-plan-neu/">Neuer Plan</a>' in admin.get(archived).text
+
+
+def test_archived_page_without_successor_is_named(site, source):
+    source.mapping.write_text(source.mapping.read_text().replace(f'successor = "{source.tag}-regeln"', ''))
+    assert 'Archivseite ohne Nachfolgeseite' in rows(preview(site.client('administrator'), source.build()))['giessplan'][1]
+
+
+def test_abandoned_bundle_is_removed_by_the_schedule(site, source):
+    admin = site.client('administrator')
+    preview(admin, source.build())
+    event = json.loads(site.php("foreach (_get_cron_array() as $time => $hooks) if (isset($hooks['bioco_docs_import_expire'])) echo json_encode($time - time());"))
+    assert 3000 < event <= 3700
+    # Also if nobody ever reads the expired value again.
+    site.php("""foreach (_get_cron_array() as $time => $hooks) foreach ($hooks['bioco_docs_import_expire'] ?? [] as $event)
+        do_action_ref_array('bioco_docs_import_expire', $event['args']);""")
+    assert stored_bundles(site) == 0
+    apply(admin, source.build())
+    assert 'bioco_docs_import_expire' not in site.sql("SELECT option_value v FROM wp_options WHERE option_name = 'cron'")[0]['v']
+
+
+def test_export_of_the_documentation_is_for_administrators(site, source):
+    apply(site.client('administrator'), source.build())
+    site.php("get_user_by('login', 'editor')->add_cap('export');")
+    try:
+        for query in ('content=all', 'content=bioco_doc'):
+            text = site.client('editor').get('/wp-admin/export.php?download=true&' + query).text
+            assert '_bioco_doc_old_path' not in text and source.tag not in text
+        assert '_bioco_doc_old_path' in site.client('administrator').get('/wp-admin/export.php?download=true&content=all').text
+    finally:
+        site.php("get_user_by('login', 'editor')->remove_cap('export');")
+
+
 def test_edit_between_interruption_and_repetition_is_kept(site, source):
     admin = site.client('administrator')
     apply(admin, source.build())
@@ -495,6 +735,8 @@ def test_command_line_previews_by_default_and_needs_an_administrator(site, sourc
     assert everything(site, source) == []
     assert 'Success' in command({'apply': True}) and len(everything(site, source)) == 3
     assert '3 unverändert' in command({'apply': True})
+    source.bundle.write_text(' ' * 10_500_000 + '{}')
+    assert 'gross' in command({})
 
 
 # --- Chromium ---------------------------------------------------------------

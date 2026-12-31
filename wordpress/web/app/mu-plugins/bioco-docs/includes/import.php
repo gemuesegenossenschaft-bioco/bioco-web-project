@@ -17,6 +17,10 @@ const BIOCO_DOCS_IMPORT = '_bioco_doc_import';
 /** Path on the old site, one value per path. For the redirects of #358. */
 const BIOCO_DOCS_OLD_PATH = '_bioco_doc_old_path';
 
+/** Far above what the documentation needs. build-docs-bundle.py names the same text length. */
+const BIOCO_DOCS_IMPORT_LIMITS = ['bytes' => 10 * 1024 * 1024, 'pages' => 200, 'versions' => 500, 'all_versions' => 2000,
+    'content' => 1024 * 1024, 'text' => 200, 'old_paths' => 100, 'images' => 1000, 'unresolved' => 1000];
+
 const BIOCO_DOCS_IMPORT_SLUG = '/^[a-z0-9]+(-[a-z0-9]+)*$/';
 
 // --- Bundle ------------------------------------------------------------------
@@ -24,22 +28,14 @@ const BIOCO_DOCS_IMPORT_SLUG = '/^[a-z0-9]+(-[a-z0-9]+)*$/';
 /** @return array|WP_Error Checked and sanitised. Nothing after this trusts the file again. */
 function bioco_docs_import_read(string $json) {
     try {
+        if (strlen($json) > BIOCO_DOCS_IMPORT_LIMITS['bytes']) throw new InvalidArgumentException('Das Paket ist zu gross. Erlaubt sind ' . size_format(BIOCO_DOCS_IMPORT_LIMITS['bytes']) . '.');
         $bundle = json_decode($json, true, 32, JSON_THROW_ON_ERROR);
         if (!is_array($bundle) || ($bundle['format'] ?? null) !== 1) throw new InvalidArgumentException('Das ist kein Paket für die Dokumentation.');
         $source = bioco_docs_import_text($bundle, 'source', BIOCO_DOCS_IMPORT_SLUG);
         if (!is_array($bundle['pages'] ?? null) || !$bundle['pages']) throw new InvalidArgumentException('Das Paket enthält keine Seiten.');
-        $pages = [];
-        foreach ($bundle['pages'] as $page) {
-            if (!is_array($page)) throw new InvalidArgumentException('Eine Seite im Paket ist unlesbar.');
-            $page = bioco_docs_import_read_page($page, $source);
-            foreach ($pages as $other) {
-                if ($other['slug'] === $page['slug'] || $other['source'] === $page['source']) {
-                    throw new InvalidArgumentException('Doppelt im Paket: ' . $page['slug']);
-                }
-            }
-            $pages[] = $page;
-        }
-        return $pages;
+        // Sizes and duplicates of the whole bundle first, before any text is converted.
+        bioco_docs_import_check($bundle['pages']);
+        return array_map(static fn($page) => bioco_docs_import_read_page($page, $source), array_values($bundle['pages']));
     } catch (JsonException $error) {
         return new WP_Error('bioco_docs_import', 'Die Datei ist kein gültiges JSON.');
     } catch (InvalidArgumentException $error) {
@@ -47,9 +43,37 @@ function bioco_docs_import_read(string $json) {
     }
 }
 
-function bioco_docs_import_text(array $data, string $key, string $pattern = '/\S/u'): string {
+function bioco_docs_import_check(array $pages): void {
+    $limits = BIOCO_DOCS_IMPORT_LIMITS;
+    if (count($pages) > $limits['pages']) throw new InvalidArgumentException('Das Paket enthält zu viele Seiten.');
+    $seen = [];
+    $versions = 0;
+    foreach ($pages as $page) {
+        if (!is_array($page)) throw new InvalidArgumentException('Eine Seite im Paket ist unlesbar.');
+        $slug = bioco_docs_import_text($page, 'slug', BIOCO_DOCS_IMPORT_SLUG);
+        foreach (['Adresse ' . $slug, 'Schlüssel ' . bioco_docs_import_text($page, 'key')] as $value) {
+            if (isset($seen[$value])) throw new InvalidArgumentException('Doppelt im Paket: ' . $value);
+            $seen[$value] = true;
+        }
+        foreach (['versions', 'old_paths', 'images', 'unresolved'] as $key) {
+            if (!is_array($page[$key] ?? null) || !array_is_list($page[$key])) throw new InvalidArgumentException(sprintf('Ungültige Angabe «%s» bei %s.', $key, $slug));
+            if (count($page[$key]) > $limits[$key]) throw new InvalidArgumentException(sprintf('Zu viele Einträge in «%s» bei %s.', $key, $slug));
+        }
+        foreach ($page['old_paths'] as $path) {
+            if (!is_string($path) || mb_strlen($path) > $limits['text']) throw new InvalidArgumentException('Ungültige alte Adresse bei ' . $slug . '.');
+        }
+        foreach ([$page, ...$page['versions']] as $version) {
+            if (!is_array($version)) throw new InvalidArgumentException('Ungültige Fassung bei ' . $slug . '.');
+            bioco_docs_import_text($version, 'content', '/^/', $limits['content']);
+        }
+        $versions += count($page['versions']);
+    }
+    if ($versions > $limits['all_versions']) throw new InvalidArgumentException('Das Paket enthält zu viele Fassungen.');
+}
+
+function bioco_docs_import_text(array $data, string $key, string $pattern = '/\S/u', int $length = BIOCO_DOCS_IMPORT_LIMITS['text']): string {
     $value = $data[$key] ?? null;
-    if (!is_string($value) || !preg_match($pattern, $value)) {
+    if (!is_string($value) || mb_strlen($value) > $length || !preg_match($pattern, $value)) {
         throw new InvalidArgumentException(sprintf('Ungültige Angabe «%s»%s.', $key, isset($data['slug']) && is_string($data['slug']) ? ' bei ' . $data['slug'] : ''));
     }
     return $value;
@@ -61,12 +85,8 @@ function bioco_docs_import_read_page(array $page, string $source): array {
     if (!is_int($page['order'] ?? null)) throw new InvalidArgumentException('Ungültige Reihenfolge bei ' . $slug . '.');
     $archived = bioco_docs_import_text($page, 'archived', '/^$|^\d{4}-\d{2}-\d{2}$/');
     if ($archived !== bioco_docs_date($archived)) throw new InvalidArgumentException('Ungültiges Archivdatum bei ' . $slug . '.');
-    foreach (['versions', 'old_paths', 'images', 'unresolved'] as $key) {
-        if (!is_array($page[$key] ?? null) || !array_is_list($page[$key])) throw new InvalidArgumentException(sprintf('Ungültige Angabe «%s» bei %s.', $key, $slug));
-    }
     $versions = [];
     foreach ($page['versions'] as $version) {
-        if (!is_array($version)) throw new InvalidArgumentException('Ungültige Fassung bei ' . $slug . '.');
         $date = bioco_docs_import_text($version, 'date', '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/');
         if (!strtotime($date)) throw new InvalidArgumentException('Ungültiges Datum bei ' . $slug . '.');
         $author = sanitize_text_field(bioco_docs_import_text($version, 'author'));
@@ -76,10 +96,10 @@ function bioco_docs_import_read_page(array $page, string $source): array {
             'commit' => bioco_docs_import_text($version, 'commit', '/^[0-9a-f]{40,64}$/'),
             'hash' => bioco_docs_import_text($version, 'hash', '/^[0-9a-f]{64}$/'),
             'title' => bioco_docs_import_title(bioco_docs_import_text($version, 'title')),
-            'content' => bioco_docs_import_content(bioco_docs_import_text($version, 'content', '/^/'), $slug),
+            'content' => bioco_docs_import_content($version['content'], $slug),
         ];
     }
-    $content = bioco_docs_import_text($page, 'content', '/^/');
+    $content = $page['content'];
     preg_match_all('/href="bioco-doc:([a-z0-9-]+)/', $content, $links);
     $strings = static fn(array $values) => array_values(array_filter($values, 'is_string'));
     return [
@@ -216,6 +236,7 @@ function bioco_docs_import_preview(array $bundle): array {
         foreach ($page['unresolved'] as $address) $notes[] = 'Link ohne Ziel: ' . $address;
         foreach (array_filter($page['targets'], $missing) as $slug) $notes[] = 'Verlinkte Seite fehlt noch: ' . $slug;
         if ($page['state']['successor'] !== '' && $missing($page['state']['successor'])) $notes[] = 'Nachfolgeseite fehlt noch: ' . $page['state']['successor'];
+        if ($page['state']['archived'] !== '' && $page['state']['successor'] === '') $notes[] = 'Archivseite ohne Nachfolgeseite';
         foreach ($page['images'] as $path) $notes[] = 'Bild nicht übernommen: ' . $path;
         if ($page['old_images'] && $plan['versions']) $notes[] = $page['old_images'] . ' Bilder in älteren Fassungen nicht übernommen';
         return ['slug' => $page['slug'], 'title' => bioco_docs_import_plain($page['state']['title']), 'section' => $page['state']['archived'] !== '' ? 'Archiv' : $page['state']['section'],
@@ -247,10 +268,8 @@ function bioco_docs_import_pause_versions($number) {
 
 /** Imports all pages without a conflict. @return array[] Like the preview, with the result. */
 function bioco_docs_import_apply(array $bundle): array {
-    global $wpdb;
     if (!current_user_can('manage_options')) throw new RuntimeException('Nur Administratoren importieren.');
-    $lock = substr('bioco_docs_' . md5(DB_NAME . $wpdb->prefix), 0, 64);
-    if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 0)', $lock)) !== '1') throw new RuntimeException('Ein anderer Import läuft gerade.');
+    if (!bioco_docs_lock()) throw new RuntimeException('Ein anderer Import läuft gerade.');
     ignore_user_abort(true);
     if (function_exists('set_time_limit')) set_time_limit(0);
     bioco_docs_import_running(true);
@@ -271,7 +290,7 @@ function bioco_docs_import_apply(array $bundle): array {
         return $rows;
     } finally {
         bioco_docs_import_running(false);
-        $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+        bioco_docs_lock(null);
     }
 }
 
@@ -280,14 +299,17 @@ function bioco_docs_import_create(array $page, array $plan): void {
     foreach ($plan['leftover'] as $id) wp_delete_post($id, true);
     $id = wp_insert_post(['post_type' => BIOCO_DOCS_TYPE, 'post_status' => 'auto-draft', 'post_title' => 'Import',
         'meta_input' => [BIOCO_DOCS_SOURCE => wp_slash($page['source'])]], true);
-    if (is_wp_error($id)) throw new RuntimeException($id->get_error_message());
+    if (is_wp_error($id) || !$id) throw new RuntimeException('Die Seite konnte nicht angelegt werden.');
+    bioco_docs_import_write_meta($id, BIOCO_DOCS_SOURCE, $page['source']);
     $draft = array_replace($page['state'], ['status' => 'auto-draft']);
     $dates = bioco_docs_import_dates($id, $page, $plan['versions']);
-    bioco_docs_import_write_row($id, $draft, $dates['page'], $dates['versions'][0] ?? $dates['page']);
+    // WordPress removes automatic drafts a week after their creation. Until the page is
+    // complete, it therefore keeps today's date and not the one of its first commit.
+    bioco_docs_import_write_row($id, $draft, $dates['page']);
     bioco_docs_import_write_fields($id, $page);
     bioco_docs_import_write_versions($id, $page, $plan['versions'], $dates);
-    update_post_meta($id, BIOCO_DOCS_IMPORT, wp_slash(['fields' => bioco_docs_import_digest($page['state'])]));
-    bioco_docs_import_write_row($id, $page['state'], $dates['page']);
+    bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => bioco_docs_import_digest($page['state'])]);
+    bioco_docs_import_write_row($id, $page['state'], $dates['page'], $dates['versions'][0] ?? $dates['page']);
     bioco_docs_import_verify($id, $page);
 }
 
@@ -297,21 +319,21 @@ function bioco_docs_import_update(array $page, array $plan): void {
     // Dates are fixed once. By its date a repetition recognises an incomplete version.
     $dates = bioco_docs_import_dates($id, $page, $plan['versions'], $plan['record']['pending']['dates'] ?? []);
     $before = bioco_docs_import_digest($plan['state']);
-    update_post_meta($id, BIOCO_DOCS_IMPORT, wp_slash(['fields' => $before,
-        'pending' => ['fields' => bioco_docs_import_digest($page['state']), 'dates' => $dates]]));
+    bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => $before,
+        'pending' => ['fields' => bioco_docs_import_digest($page['state']), 'dates' => $dates]]);
     $row = array_flip(['title', 'content', 'slug', 'status']);
     if (array_intersect_key($plan['state'], $row) !== array_intersect_key($page['state'], $row) || get_post($id)->post_modified_gmt !== $dates['page']) {
         try {
             bioco_docs_import_write_row($id, $page['state'], $dates['page'], null, $plan['state']);
         } catch (RuntimeException $error) {
-            update_post_meta($id, BIOCO_DOCS_IMPORT, wp_slash(['fields' => $before]));
+            if (empty($plan['record']['pending'])) bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => $before]);
             throw $error;
         }
     }
     bioco_docs_import_write_fields($id, $page);
     bioco_docs_import_write_versions($id, $page, $plan['versions'], $dates);
     bioco_docs_import_verify($id, $page);
-    update_post_meta($id, BIOCO_DOCS_IMPORT, wp_slash(['fields' => bioco_docs_import_digest($page['state'])]));
+    bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => bioco_docs_import_digest($page['state'])]);
 }
 
 /**
@@ -356,8 +378,18 @@ function bioco_docs_import_write_row(int $page_id, array $state, string $gmt, ?s
     if ($expected && $changed === 0) throw new RuntimeException('Die Seite wurde während des Imports geändert.');
 }
 
+/** Writes metadata of a page or version and reads it back from the database. */
+function bioco_docs_import_write_meta(int $post_id, string $key, $value): void {
+    update_metadata('post', $post_id, $key, wp_slash($value));
+    wp_cache_delete($post_id, 'post_meta');
+    $stored = get_metadata_raw('post', $post_id, $key);
+    if (!is_array($stored) || count($stored) !== 1 || maybe_serialize($stored[0]) !== (string) maybe_serialize($value)) {
+        throw new RuntimeException('Eine Angabe wurde nicht gespeichert: ' . $key);
+    }
+}
+
 function bioco_docs_import_write_fields(int $page_id, array $page): void {
-    foreach (bioco_docs_import_fields() as $name => $key) update_post_meta($page_id, $key, wp_slash($page['state'][$name]));
+    foreach (bioco_docs_import_fields() as $name => $key) bioco_docs_import_write_meta($page_id, $key, $page['state'][$name]);
     // Old addresses only grow. A redirect that once worked should keep working.
     foreach (array_diff($page['old_paths'], get_post_meta($page_id, BIOCO_DOCS_OLD_PATH)) as $path) {
         add_post_meta($page_id, BIOCO_DOCS_OLD_PATH, wp_slash($path));
@@ -378,22 +410,23 @@ function bioco_docs_import_write_versions(int $page_id, array $page, array $vers
             BIOCO_DOCS_VERSION_AUTHOR => $version['author'], BIOCO_DOCS_VERSION_USER => 0, BIOCO_DOCS_VERSION_STATUS => $state['status'],
             BIOCO_DOCS_VERSION_COMMIT => $version['commit'], BIOCO_DOCS_VERSION_DATE => $version['gmt'],
             BIOCO_DOCS_VERSION_GIT => $position . ':' . $version['hash'],
-        ]], BIOCO_DOCS_VERSION_GIT);
+        ]]);
     }
     $state = $page['state'];
+    $final = ['title' => $state['title'], 'content' => $state['content'], 'gmt' => $dates['page']];
     $latest = bioco_docs_latest_version($page_id);
-    if ($latest) {
+    if ($latest && !bioco_docs_incomplete_version($page_id, $final)) {
         $saved = ['title' => $latest->post_title, 'content' => $latest->post_content, 'slug' => $state['slug'],
             'status' => (string) get_metadata('post', $latest->ID, BIOCO_DOCS_VERSION_STATUS, true)];
         foreach (bioco_docs_import_fields() as $name => $key) $saved[$name] = (string) get_metadata('post', $latest->ID, $key, true);
         if ($saved === $state) return;
     }
     $person = wp_get_current_user();
-    bioco_docs_put_version($page_id, ['title' => $state['title'], 'content' => $state['content'], 'gmt' => $dates['page'], 'meta' => $fields($state) + [
+    bioco_docs_put_version($page_id, $final + ['meta' => $fields($state) + [
         BIOCO_DOCS_VERSION_AUTHOR => $person->display_name, BIOCO_DOCS_VERSION_USER => $person->ID, BIOCO_DOCS_VERSION_STATUS => $state['status'],
-    ]], BIOCO_DOCS_VERSION_STATUS);
+    ]]);
 }
 
 function bioco_docs_import_verify(int $page_id, array $page): void {
-    if (bioco_docs_import_live($page_id) !== $page['state']) throw new RuntimeException('Die gespeicherte Seite weicht vom Paket ab. Bitte erneut importieren und die Vorschau prüfen.');
+    if (bioco_docs_import_live($page_id) !== $page['state'] || array_diff($page['old_paths'], get_post_meta($page_id, BIOCO_DOCS_OLD_PATH))) throw new RuntimeException('Die gespeicherte Seite weicht vom Paket ab. Bitte erneut importieren und die Vorschau prüfen.');
 }

@@ -56,8 +56,10 @@ Weiter:
 
 MAPPING = '''
 source = "beispiel"
+site_url = "https://alt.example.test/"
 
 [[pages]]
+key = "start"
 path = "index.md"
 title = "Start"
 slug = "start"
@@ -65,6 +67,7 @@ section = "Redaktion"
 order = 1
 
 [[pages]]
+key = "giessplan"
 path = "garten/giessplan.md"
 title = "Giessplan (alt)"
 slug = "giessplan"
@@ -74,6 +77,7 @@ archived = "2026-12-30"
 successor = "regeln"
 
 [[pages]]
+key = "regeln"
 path = "garten/regeln.md"
 title = "Regeln"
 slug = "regeln"

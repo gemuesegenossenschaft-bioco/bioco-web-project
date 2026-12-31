@@ -10,7 +10,7 @@ internal text and must stay outside this public repository.
 import argparse
 from datetime import date
 import hashlib
-from html import escape
+from html import escape, unescape
 from html.parser import HTMLParser
 import json
 import os
@@ -27,9 +27,13 @@ from markdown.inlinepatterns import SimpleTagInlineProcessor
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 SLUG = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
-PAGE_KEYS = {'path', 'title', 'slug', 'section', 'order', 'archived', 'successor', 'old_paths', 'former'}
+PAGE_KEYS = {'key', 'path', 'title', 'slug', 'section', 'order', 'archived', 'successor', 'old_paths', 'former'}
+# The import in WordPress refuses more than this, see bioco_docs_import_read().
+LONGEST = 200
+KEY = re.compile(r'[a-z0-9]+([-/][a-z0-9]+)*')
 SCHEMES = {'http', 'https', 'mailto', 'tel'}
 INLINE = {'a', 'strong', 'em', 'code', 'del', 'sub', 'sup', 'br'}
+TOP = 'inhalt'  # id of the main part in template.php
 VOID = {'br', 'hr', 'img', 'input'}
 HINT_TITLES = {'Note': 'Hinweis', 'Warning': 'Achtung', 'Danger': 'Gefahr', 'Tip': 'Tipp', 'Success': 'Erledigt',
                'Question': 'Frage', 'Example': 'Beispiel', 'Quote': 'Zitat', 'Abstract': 'Übersicht'}
@@ -65,13 +69,20 @@ class Checkout:
 
     def files(self):
         """Paths below the documentation directory."""
-        base = self.root / self.docs
-        found = {file.relative_to(base).as_posix() for file in base.rglob('*') if file.is_file()}
+        base = self.file('')
+        found = {file.relative_to(base).as_posix() for file in base.rglob('*') if file.is_file() and file.resolve() == file}
         prefix = '' if self.docs in ('', '.') else self.name('') + '/'
         return found | {name[len(prefix):] for name in self.tracked if name and name.startswith(prefix)}
 
-    def current(self, path):
+    def file(self, path):
+        """The one way to a file on disk. The root is resolved, so any difference is a symbolic link."""
         file = self.root / self.name(path)
+        if file.resolve() != file:
+            raise Problem(f'{self.name(path)}: Symbolische Links sind nicht erlaubt.')
+        return file
+
+    def current(self, path):
+        file = self.file(path)
         return file.read_text('utf-8') if file.is_file() else None
 
     def history(self, path, former=None):
@@ -87,7 +98,7 @@ class Checkout:
             raise Problem(f'{name} hat Änderungen ohne Commit. Bitte zuerst committen oder verwerfen.')
         versions = self.walk('HEAD', name)
         if not versions or versions[-1]['text'] != committed:
-            raise Problem(f'{name}: Der letzte Commit im Verlauf enthält nicht den aktuellen Text (Merge mit eigener Änderung?).')
+            raise Problem(f'{name}: Der letzte Commit im Verlauf enthält nicht den aktuellen Text.')
         if former:
             earlier = self.walk(versions[0]['commit'] + '^', self.name(former))
             if not earlier:
@@ -96,10 +107,14 @@ class Checkout:
         return versions
 
     def walk(self, end, name):
-        log = self.run('log', '--follow', '--find-renames', '--name-status', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', name)
+        # -c lists a merge only if its text differs from all parents. Parents come before
+        # their children, and parallel branches by commit date.
+        log = self.run('log', '--follow', '--find-renames', '--date-order', '-c', '--name-status', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', name)
         versions = []
         for entry in reversed(log.split('\x1e')[1:]):
             head, _, files = entry.partition('\n')
+            if not files.strip():
+                continue  # A merge that only takes over what one side already had.
             commit, when, author = head.split('\x1f')
             old_name = files.strip().split('\t')[-1]
             versions.append({'commit': commit, 'date': when, 'author': 'Unbekannt' if '@' in author else author,
@@ -127,13 +142,19 @@ def read_mapping(file):
         mapping = tomllib.loads(file.read_text('utf-8'))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Problem(f'Zuordnung nicht lesbar: {error}')
-    unknown = set(mapping) - {'source', 'docs_dir', 'pages', 'links'}
+    unknown = set(mapping) - {'source', 'docs_dir', 'site_url', 'pages', 'links'}
     if unknown:
         raise Problem('Unbekannte Angabe in der Zuordnung: ' + ', '.join(sorted(unknown)))
     if not SLUG.fullmatch(str(mapping.get('source', ''))):
         raise Problem('source fehlt oder enthält andere Zeichen als a-z, 0-9 und Bindestrich.')
     if not mapping.get('pages'):
         raise Problem('Die Zuordnung enthält keine Seiten.')
+    docs = mapping.get('docs_dir', 'docs')
+    if not isinstance(docs, str) or PurePosixPath(docs).is_absolute() or '..' in PurePosixPath(docs).parts or PurePosixPath(docs).as_posix() != docs:
+        raise Problem(f'docs_dir muss ein Verzeichnis innerhalb der Quelle sein: {docs}')
+    site = urlsplit(str(mapping.get('site_url', 'https://none.invalid')))
+    if site.scheme not in ('http', 'https') or not site.hostname:
+        raise Problem('site_url muss mit https:// beginnen.')
     seen = set()
     for page in mapping['pages']:
         path = str(page.get('path', ''))
@@ -143,9 +164,13 @@ def read_mapping(file):
         parts = PurePosixPath(path)
         if parts.is_absolute() or '..' in parts.parts or parts.suffix != '.md' or parts.as_posix() != path:
             raise Problem(f'Ungültiger Pfad: {path or "(leer)"}')
-        for key in ('title', 'slug', 'section'):
+        for key in ('key', 'title', 'slug', 'section'):
             if not isinstance(page.get(key), str) or not page[key].strip():
                 raise Problem(f'{path}: {key} fehlt.')
+            if len(page[key]) > LONGEST:
+                raise Problem(f'{path}: {key} ist länger als {LONGEST} Zeichen.')
+        if not KEY.fullmatch(page['key']):
+            raise Problem(f'{path}: ungültiger Schlüssel {page["key"]!r}, erlaubt sind a-z, 0-9, Bindestrich und Schrägstrich.')
         for slug in filter(None, (page['slug'], page.get('successor'))):
             if not isinstance(slug, str) or not SLUG.fullmatch(slug):
                 raise Problem(f'{path}: ungültige Adresse {slug!r}, erlaubt sind a-z, 0-9 und Bindestrich.')
@@ -156,7 +181,7 @@ def read_mapping(file):
             page['archived'] = date.fromisoformat(str(archived)).isoformat() if archived else ''
         except ValueError:
             raise Problem(f'{path}: archived ist kein Datum: {archived}')
-        for value in ('path ' + path, 'slug ' + page['slug']):
+        for value in ('key ' + page['key'], 'path ' + path, 'slug ' + page['slug']):
             if value in seen:
                 raise Problem('Doppelt in der Zuordnung: ' + value)
             seen.add(value)
@@ -219,17 +244,18 @@ class LineBreak(SimpleTagInlineProcessor):
         return ElementTree.Element('br'), match.start(0), match.end(0)
 
 
-def separate_lists(text):
-    """A list directly below a sentence is a list, as on GitHub. The package wants an empty line."""
+def separate_blocks(text):
+    """A list or code block directly below a sentence is one, as on GitHub. The package wants an empty line."""
     result, fence = [], None
     item = re.compile(r'( *)(?:[*+-]|1\.) +\S')
     for line in text.split('\n'):
         mark = re.match(r' *(`{3,}|~{3,})', line)
+        opens = mark and fence is None
         if mark and (fence is None or line.strip() == fence):
             fence = mark[1] if fence is None else None
         above = result[-1] if result else ''
-        match = item.match(line)
-        if (fence is None and not mark and match and above.strip() and not re.match(r' *(?:[*+-]|\d+\.) ', above)
+        match = opens and re.match('( *)', line) or fence is None and not mark and item.match(line)
+        if (match and above.strip() and not re.match(r' *(?:[*+-]|\d+\.) ', above)
                 and len(above) - len(above.lstrip()) == len(match[1])):
             result.append('')
         result.append(line)
@@ -239,7 +265,7 @@ def separate_lists(text):
 def parse(text):
     """The dialect of the existing pages: MkDocs with admonitions, tables, fences and task lists."""
     text = re.sub(r'\A---\n.*?\n---\n', '', text.replace('\r\n', '\n').lstrip('\ufeff'), flags=re.S)
-    text = separate_lists(text)
+    text = separate_blocks(text)
     parser = markdown.Markdown(
         extensions=['toc', 'tables', 'admonition', 'pymdownx.highlight', 'pymdownx.superfences', 'pymdownx.tasklist',
                     'pymdownx.tabbed'],
@@ -276,16 +302,17 @@ def block(name, html, **attributes):
 class Converter:
     """One version of one page. Collects what a person has to look at."""
 
-    def __init__(self, text, resolve):
-        self.resolve = resolve
+    def __init__(self, text, resolve, site=None):
+        self.resolve, self.site = resolve, site
         self.images, self.links, self.unresolved, self.anchors, self.unknown = [], [], [], set(), set()
         self.waiting = []
         root = parse(text)
         first = next((child for child in root.children if isinstance(child, Element)), None)
-        self.title = ''
+        self.title = self.title_anchor = ''
         if first is not None and first.tag == 'h1':
             self.title = ' '.join(first.text().split())
-            self.anchors.add(first.attributes.get('id'))
+            self.title_anchor = first.attributes.get('id') or ''
+            self.anchors |= {self.title_anchor, TOP}
             root.children.remove(first)
         self.content = '\n\n'.join(self.blocks(root.children))
 
@@ -358,11 +385,10 @@ class Converter:
         for item in node.children:
             if not isinstance(item, Element):
                 continue
-            children = [child for child in item.children if not isinstance(child, str) or child.strip()]
-            lead = []
+            children, lead = list(item.children), []
             while children and (isinstance(children[0], str) or children[0].tag in INLINE | {'img', 'input'}):
                 lead.append(children.pop(0))
-            if not lead and children and children[0].tag == 'p':
+            if not any(child.strip() if isinstance(child, str) else True for child in lead) and children and children[0].tag == 'p':
                 lead = children.pop(0).children
             html = self.inline(lead)
             inner = self.take_images() + self.blocks(children)
@@ -398,7 +424,9 @@ class Converter:
 
     def inline(self, nodes):
         html = ''.join(self.inline_node(node) for node in nodes)
-        html = re.sub(r'\s+', ' ', html).strip()
+        # Line breaks of the source are spaces. Spaces inside of code are part of it.
+        html = ''.join(part.replace('\n', ' ') if part.startswith('<code>') else re.sub(r'\s+', ' ', part)
+                       for part in re.split(r'(<code>.*?</code>)', html, flags=re.S)).strip()
         return re.sub(r'^(<br>\s*)+|(\s*<br>)+$', '', html)
 
     def inline_node(self, node):
@@ -424,7 +452,13 @@ class Converter:
         return f'<{node.tag}>{html}</{node.tag}>' if html else ''
 
     def link(self, address):
-        parts = urlsplit(address)
+        try:
+            parts = urlsplit(address)
+        except ValueError:
+            self.unresolved.append(address)
+            return None
+        if self.site and parts.scheme in ('http', 'https') and parts.netloc == self.site.netloc:
+            parts = parts._replace(scheme='', netloc='', path='/' + parts.path.removeprefix(self.site.path).lstrip('/'))
         if parts.scheme or parts.netloc:
             if parts.scheme in SCHEMES or (parts.netloc and not parts.scheme):
                 return address
@@ -440,6 +474,14 @@ class Converter:
             return None
         self.links.append((address, slug, parts.fragment))
         return 'bioco-doc:' + slug + ('#' + parts.fragment if parts.fragment else '')
+
+
+def lead_to_top(content, own, titles):
+    """The first heading is the title and stands outside of the text, so its anchor is the top."""
+    def top(match):
+        slug, anchor = match[1] or own, unquote(unescape(match[2]))
+        return f'href="{"bioco-doc:" + match[1] if match[1] else ""}#{TOP}"' if anchor in titles.get(slug, ()) else match[0]
+    return re.sub(r'href="(?:bioco-doc:([a-z0-9-]+))?#([^"]+)"', top, content)
 
 
 # --- Bundle -----------------------------------------------------------------
@@ -481,23 +523,26 @@ def build(root, mapping, notes):
             return known.get(full) or (by_address.get(address.replace('//', '/')) if not target.endswith('.md') else None)
         return resolve
 
-    pages, results, owner = [], {}, {}
+    site = urlsplit(mapping['site_url']) if 'site_url' in mapping else None
+    pages, results, owner, titles = [], {}, {}, {}
     for page in mapping['pages']:
         path, versions = page['path'], []
         for version in mapped[path]:
-            result = Converter(version['text'], resolver(version['path'] or path))
+            result = Converter(version['text'], resolver(version['path'] or path), site)
+            titles.setdefault(page['slug'], set()).add(result.title_anchor)
             versions.append({'date': version['date'], 'author': version['author'], 'commit': version['commit'],
                              'hash': hashlib.sha256(version['text'].encode()).hexdigest(),
                              'title': result.title or page['title'].strip(), 'content': result.content,
                              'unresolved': result.unresolved})
         if not versions:
-            result = Converter(source.current(path), resolver(path))
+            result = Converter(source.current(path), resolver(path), site)
+            titles.setdefault(page['slug'], set()).add(result.title_anchor)
         results[page['slug']] = result
         old = [path] if versions else []
         old += [version['path'] for version in reversed(mapped[path]) if version['path']]
         old_paths = list(dict.fromkeys([public_path(item) for item in old] + page.get('old_paths', [])))
         images = [image | {'found': normal(str(PurePosixPath(path).parent / image['path'])) in files} for image in result.images]
-        pages.append({'key': path.removesuffix('.md'), 'title': page['title'].strip(), 'slug': page['slug'],
+        pages.append({'key': page['key'], 'title': page['title'].strip(), 'slug': page['slug'],
                       'section': page['section'].strip(), 'order': page.get('order', 0), 'archived': page['archived'],
                       'successor': page.get('successor', ''), 'old_paths': old_paths, 'content': result.content,
                       'images': images, 'unresolved': result.unresolved, 'versions': versions})
@@ -505,9 +550,11 @@ def build(root, mapping, notes):
             notes.append(f'{path}: nicht unterstützte Elemente nur als Text: {", ".join(sorted(result.unknown))}')
     current = {public_path(page['path']): page['slug'] for page in mapping['pages']}
     for page in pages:
+        for text in [page, *page['versions']]:
+            text['content'] = lead_to_top(text['content'], page['slug'], titles)
         for address, slug, anchor in results[page['slug']].links:
             target = results.get(slug or page['slug'])
-            if anchor and target and unquote(anchor) not in target.anchors:
+            if anchor and target and unquote(anchor) not in target.anchors | titles[slug or page['slug']]:
                 page['unresolved'].append(address)
         # An address belongs to one page: the present one, otherwise the first in the mapping.
         page['old_paths'] = [path for path in page['old_paths']

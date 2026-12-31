@@ -19,12 +19,20 @@ function bioco_docs_import_address(): string {
 
 /**
  * The bundle waits between preview and import in the database, never as a file. It belongs
- * to one person, disappears after the import and expires after an hour.
+ * to one person and disappears after the import. The schedule removes a forgotten one after
+ * an hour, because WordPress deletes an expired value only when someone reads it.
  */
 function bioco_docs_import_store(?string $json): bool {
     $name = 'bioco_docs_import_' . get_current_user_id();
+    wp_clear_scheduled_hook('bioco_docs_import_expire', [get_current_user_id()]);
+    if ($json !== null) wp_schedule_single_event(time() + HOUR_IN_SECONDS, 'bioco_docs_import_expire', [get_current_user_id()]);
     return $json === null ? delete_transient($name)
         : set_transient($name, ['sum' => hash('sha256', $json), 'data' => base64_encode(gzcompress($json))], HOUR_IN_SECONDS);
+}
+
+add_action('bioco_docs_import_expire', 'bioco_docs_import_expire');
+function bioco_docs_import_expire($user_id = 0): void {
+    delete_transient('bioco_docs_import_' . (int) $user_id);
 }
 
 /** @return array{sum: string, json: string}|null */
@@ -64,7 +72,7 @@ function bioco_docs_import_receive(): void {
         bioco_docs_import_message(['error' => 'Es wurde keine Datei empfangen. Erlaubt sind ' . size_format(wp_max_upload_size()) . '.']);
         return;
     }
-    $json = (string) file_get_contents($file['tmp_name']);
+    $json = (string) file_get_contents($file['tmp_name'], false, null, 0, BIOCO_DOCS_IMPORT_LIMITS['bytes'] + 1);
     unlink($file['tmp_name']);
     $bundle = bioco_docs_import_read($json);
     if (is_wp_error($bundle)) bioco_docs_import_message(['error' => $bundle->get_error_message()]);
@@ -177,7 +185,8 @@ if (defined('WP_CLI') && WP_CLI) WP_CLI::add_command('bioco docs-import', 'bioco
 function bioco_docs_import_command($args, $flags): void {
     $apply = !empty($flags['apply']);
     if ($apply && !current_user_can('manage_options')) WP_CLI::error('Bitte mit --user=<Administrator> aufrufen.');
-    $json = is_readable($args[0]) ? file_get_contents($args[0]) : false;
+    // One byte more than allowed is enough to refuse the file.
+    $json = is_file($args[0]) && is_readable($args[0]) ? file_get_contents($args[0], false, null, 0, BIOCO_DOCS_IMPORT_LIMITS['bytes'] + 1) : false;
     if ($json === false) WP_CLI::error('Datei nicht lesbar.');
     $bundle = bioco_docs_import_read($json);
     if (is_wp_error($bundle)) WP_CLI::error($bundle->get_error_message());
