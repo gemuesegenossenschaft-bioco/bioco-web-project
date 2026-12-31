@@ -7,6 +7,10 @@ on:
         description: Full currently accepted production commit SHA
         required: true
         type: string
+      package_run_id:
+        description: Successful package workflow run whose package staging accepted for this commit
+        required: true
+        type: string
       review_evidence:
         description: JSON with merged PR, CodeRabbit agreement, and accepted baseline
         required: true
@@ -28,6 +32,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: read
   checks: read
 
@@ -97,14 +102,17 @@ jobs:
           BIOCO_STAGE_CONTENT: ${{ secrets.STAGING_WP_CONTENT }}
           BIOCO_STAGE_SSH_PORT: ${{ secrets.STAGING_SSH_PORT || '22' }}
           BASELINE: ${{ inputs.expected_baseline }}
+          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
           APPLY: ${{ inputs.apply }}
           BOOTSTRAP_BASELINE: ${{ inputs.bootstrap_baseline }}
         run: |
           args=(--commit="$GITHUB_SHA" --expected-baseline="$BASELINE" \
+            --package-run-id="$PACKAGE_RUN_ID" \
             --review-evidence="$RUNNER_TEMP/bioco-review-evidence.json")
           if [[ "$APPLY" == true ]]; then args+=(--apply); fi
           if [[ "$BOOTSTRAP_BASELINE" == true ]]; then args+=(--bootstrap-baseline); fi
-          wordpress/scripts/release-wordpress-production.py "${args[@]}"
+          # Ein Abbruch erreicht nur den ersten Prozess des Schritts.
+          exec wordpress/scripts/release-wordpress-production.py "${args[@]}"
       - name: Remove private review evidence
         if: always()
         run: rm -f "$RUNNER_TEMP/bioco-review-evidence.json"

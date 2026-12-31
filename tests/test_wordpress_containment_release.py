@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from test_wordpress_production_promotion import fixture, command, manifest
+from test_wordpress_production_promotion import accept_package, fixture, command, manifest
 
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / 'wordpress/scripts'))
@@ -46,7 +46,7 @@ def contained_fixture(tmp_path):
                        ('BIOCO_TEST_STAGE_MANIFEST', candidate_map), ('BIOCO_TEST_CANDIDATE', candidate_map)]:
         Path(env[key]).write_text(json.dumps(value))
     marker.write_text(json.dumps({'commit': baseline}))
-    Path(env['BIOCO_TEST_STAGE_MARKER']).write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
+    accept_package(tmp_path, repo, env, candidate, Path(env['BIOCO_TEST_STAGE_MARKER']))
     env['BIOCO_TEST_CANDIDATE_SHA'] = candidate
     proof = tmp_path / 'proof.json'; proof.write_text(json.dumps({'operation': OPERATION, 'source_paths_absent': 17, 'private_files_verified': 34}))
     env['BIOCO_TEST_PROOF'] = str(proof)
@@ -68,7 +68,7 @@ def run(values, *, apply=False, rollback=False, policy=True):
     script, env, candidate, baseline, review, _, _, evidence, _ = values
     return subprocess.run([str(script), '--commit=' + candidate, '--expected-baseline=' + baseline,
         '--review-evidence=' + str(review), *(['--containment-evidence=' + str(evidence)] if policy else []),
-        *(['--apply'] if apply else []), *(['--rollback'] if rollback else [])],
+        *(['--apply'] if apply else []), *(['--rollback'] if rollback else ['--package-run-id=123'])],
         env=env, text=True, capture_output=True)
 
 
@@ -183,9 +183,19 @@ def test_changed_proof_or_manifest_never_publishes_success(tmp_path, fault):
     ssh.write_text(source)
     result = run(values, apply=True)
     assert result.returncode != 0, result.stdout
-    assert json.loads(marker.read_text()) == {'commit': baseline}
+    accepted = json.loads(marker.read_text())
+    assert accepted['commit'] == baseline
     if fault.endswith('lease'):
+        assert accepted == {'commit': baseline}
         assert 'deploy-wp-code.sh' not in events.read_text()
     else:
         assert 'deploy-wp-code.sh' in events.read_text()
-        assert 'wp option update bioco_release_marker' not in events.read_text()
+        updates = [line for line in events.read_text().splitlines() if 'wp option update' in line]
+        if fault == 'proof-final':
+            # The proof holds again: the automatic rollback restores the projection and says so.
+            assert len(updates) == 2 and '"rolled_back_from"' in updates[1]
+            assert accepted['baseline_projection']['protected_file_count'] == 3
+            assert json.loads(Path(env['BIOCO_TEST_PROD_MANIFEST']).read_text()) == json.loads(
+                Path(env['BIOCO_TEST_BASELINE']).read_text())
+        else:
+            assert not updates and accepted == {'commit': baseline}

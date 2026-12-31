@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from test_wordpress_production_promotion import stubborn_writer
+from test_wordpress_production_promotion import path_without, stubborn_writer
 from test_wordpress_release_package import fixture as package_fixture, ci_fixture, git
 
 
@@ -138,6 +138,8 @@ def test_apply_installs_package_and_publishes_verified_receipt(tmp_path, fingerp
     assert (host / 'events').read_text().splitlines()[-1] == 'marker-under-lease'
     assert (host / 'site/wp-content/uploads/editor.txt').read_text() == 'editor media'
     assert (host / 'editorial').read_text() == 'editor-authored content\n'
+    # Asset URLs carry the file time and a 1970 date can keep files out of OPcache.
+    assert (host / 'site/wp-content/mu-plugins/bioco-core/owned.php').stat().st_mtime > time.time() - 60
     receipt = json.loads(next((repo / 'output/releases').glob('*.json')).read_text())
     assert receipt['status'] == 'success'
     assert receipt['installed_manifest']
@@ -217,9 +219,10 @@ def test_failed_release_keeps_success_marker_and_records_installed_state(tmp_pat
         assert 'accepted baseline' in retry.stderr
 
 
-def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path):
+@pytest.mark.parametrize('delay', [0, 1])
+def test_lost_lease_also_stops_a_worker_that_ignores_sigterm(tmp_path, delay):
     repo, baseline, candidate, env = fixture(tmp_path)
-    with stubborn_writer(tmp_path) as (writer, assert_stopped):
+    with stubborn_writer(tmp_path, delay) as (writer, assert_stopped):
         env.update(TEST_LOSE_LEASE='1', TEST_STUBBORN_WRITER=str(writer))
         result = command(repo, baseline, candidate, env, '--apply')
         assert result.returncode != 0, result.stdout
@@ -383,6 +386,20 @@ def test_canonical_staging_consumes_only_trusted_exact_ci_package(tmp_path, scen
         assert result.returncode != 0
         assert not (host / 'events').exists()
         assert not (host / 'lock').exists()
+
+
+@pytest.mark.parametrize('program', ['php', 'mkdir', 'tee', 'git'])
+@pytest.mark.parametrize('apply', [False, True])
+def test_missing_local_program_stops_before_any_staging_connection(tmp_path, program, apply):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    _, _, env = ci_fixture(tmp_path, (repo, candidate, env))
+    connected = tmp_path / 'connected'
+    (tmp_path / 'bin/ssh').write_text(f'#!/bin/sh\n: > {connected}\nexit 1\n')
+    result = command(repo, baseline, candidate, path_without(tmp_path, env, program),
+                     '--package-run-id=123', *(['--apply'] if apply else []))
+    assert result.returncode != 0, result.stdout
+    assert 'Missing local programs: ' + program + '.' in result.stderr
+    assert not connected.exists()
 
 
 @pytest.mark.parametrize('scenario', ['stale-marker', 'different-code', 'divergent-candidate'])

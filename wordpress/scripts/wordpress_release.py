@@ -1,5 +1,6 @@
 """Owned WordPress source identity, shared by packaging and promotion."""
 import hashlib
+import importlib.util
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -41,6 +42,15 @@ def installed_sources():
 def git(*args, binary=False, repository=ROOT):
     result = subprocess.run(['git', *args], cwd=repository, capture_output=True, check=True)
     return result.stdout if binary else result.stdout.decode().strip()
+
+
+def package_module():
+    """Load release-wordpress-package.py, whose file name cannot be imported directly."""
+    spec = importlib.util.spec_from_file_location(
+        'release_package', ROOT / 'wordpress/scripts/release-wordpress-package.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def sha256(data):
