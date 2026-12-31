@@ -11,11 +11,12 @@ import wordpress_docs_site as docs
 from wordpress_docs_hosts import SESSION, two_hosts
 
 PLUGIN = docs.WORDPRESS / 'web/app/mu-plugins/bioco-docs/includes'
-if not all((PLUGIN / name).is_file() for name in ('files.php', 'import.php')):
-    pytest.skip('Needs the files of #356 and the import of #357', allow_module_level=True)
-
-from docs_import_source import Source  # noqa: E402
-from test_wordpress_docs_import import apply  # noqa: E402
+COMPLETE = all((PLUGIN / name).is_file() for name in ('files.php', 'import.php'))
+# Each test, not the module: pytest reports a run without any test as a failure.
+pytestmark = pytest.mark.skipif(not COMPLETE, reason='Needs the files of #356 and the import of #357')
+if COMPLETE:
+    from docs_import_source import Source
+    from test_wordpress_docs_import import apply
 
 site = pytest.fixture(scope='module')(two_hosts)
 
