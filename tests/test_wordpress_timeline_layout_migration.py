@@ -73,6 +73,8 @@ function wp_json_encode($v) { return json_encode($v); }
 $input = json_decode(stream_get_contents(STDIN), true);
 class FakePresets { static function get_data() { global $input; return $input['divi']['presets']; } }
 class FakeData { static function get_global_variables() { global $input; return array_map(fn($v) => (object) $v, $input['divi']['variables']); } }
+class FakeModes { static function get() { global $input; return $input['modes'] ?? []; } }
+class_alias('FakeModes', 'ET\\Builder\\Packages\\GlobalData\\VariableConfiguration');
 class_alias('FakePresets', 'ET\\Builder\\Packages\\GlobalData\\GlobalPreset');
 class_alias('FakeData', 'ET\\Builder\\Packages\\GlobalData\\GlobalData');
 require BIOCO_CORE_DIR . '/includes/design-system.php';
@@ -353,7 +355,7 @@ def test_every_changed_value_in_inherited_presets_and_variables_is_refused(state
     }
     echo json_encode([$total, $accepted]);"""
     presets = [(kind, key, saved_preset(divi(), kind, key, name)['id']) for kind, key, name in INHERITED]
-    total, accepted = php(script, {'section': SAVED if state == 'former' else current, 'divi': divi(), 'inherited': presets, 'keep': ['created', 'updated', 'version']})
+    total, accepted = php(script, {'section': SAVED if state == 'former' else current, 'divi': divi(), 'inherited': presets, 'keep': ['created', 'updated']})
     assert total > 80 and accepted == []
 
 
@@ -509,6 +511,40 @@ def test_a_second_timeline_that_inherits_its_grid_is_noticed(kind):
     assert command(APPLY, (SAVED, second), storage=storage)['saved'] == []
 
 
+@pytest.mark.parametrize('value', ['120px minmax(0, 1fr)', '$variable({"type":"content","value":{"name":"gvid-raster","settings":{}}})$'])
+def test_a_grid_from_a_group_default_is_not_reported_as_lying_outside(value):
+    storage = default_preset('group', 'divi/layout', decoration(layout={'gridTemplateColumns': value}))
+    storage['variables']['strings'] = {'gvid-raster': {'label': 'Raster', 'value': '120px minmax(0, 1fr)', 'status': 'active'}}
+    timeline = raw(SAVED)
+    for content in (timeline, '\n ' + timeline + '\n', '<!-- wp:html --><p>x</p><!-- /wp:html -->' + timeline,
+                    '<!-- wp:divi/placeholder -->' + timeline + '<!-- /wp:divi/placeholder -->'):
+        result = command({'post': '34', 'dump': True}, content=content, storage=storage)
+        assert result['error'] == UNKNOWN and len(result['log']) == 5
+    # A module outside sections can inherit it.
+    result = command(APPLY, content=raw(text_section()['innerBlocks'][0]) + timeline, storage=storage)
+    assert 'ausserhalb' in result['error']
+
+
+@pytest.mark.parametrize('kind', ['numbers', 'strings', 'colors'])
+def test_variable_modes_stop_the_conversion_even_when_recorded(kind, current, tmp_path, monkeypatch):
+    modes = {kind: {'modes': {'kompakt': {'gvid-x': '2rem'}}}}
+    for tree in (SAVED, current):
+        result = command(APPLY, (tree,), modes=modes)
+        assert result['error'] == UNKNOWN and result['saved'] == []
+    grid = {'strings': {'modes': {'kompakt': {'gvid-x': '120px minmax(0, 1fr)'}}}}
+    assert 'Timeline-Abschnitte' in command(APPLY, (SAVED, text_section()), modes=grid)['error']
+    # Empty groups are no modes.
+    assert command({'post': '34'}, modes={kind: {'modes': [], 'groups': []}})['error'] is None
+    plugins = 'wordpress/web/app/mu-plugins/bioco-import/includes/'
+    shutil.copytree(ROOT / plugins, tmp_path / 'includes')
+    (tmp_path / 'includes/timeline-migration.php').write_text(recorded(SAVED, modes=modes))
+    monkeypatch.setattr('test_wordpress_timeline_layout_migration.CLI', CLI.replace(plugins, str(tmp_path / 'includes') + '/'))
+    for flags in (APPLY, {'post': '34'}):
+        result = command(flags, modes=modes)
+        assert 'Variablen-Modi' in result['error'] and result['saved'] == []
+    assert command(APPLY, (current,), modes=modes)['log'][-1] == 'unchanged 34: bereits umgestellt.'
+
+
 def raw(*blocks):
     return php(FAKES + "echo json_encode(serialize_blocks($input['blocks']));", {'blocks': list(blocks)})
 
@@ -542,9 +578,9 @@ def test_a_section_wordpress_does_not_read_as_one_is_refused(damage):
     assert 'beschädigt' in result['error'] and result['content'] == content
 
 
-def recorded(tree, storage=None):
+def recorded(tree, storage=None, **more):
     """The command with this very state added to the known ones, as a pull request would."""
-    prints = dict(line.split(': ') for line in command({'post': '34'}, (tree,), storage=storage)['log'][:4])
+    prints = dict(line.split(': ') for line in command({'post': '34'}, (tree,), storage=storage, **more)['log'][:4])
     source = (ROOT / 'wordpress/web/app/mu-plugins/bioco-import/includes/timeline-migration.php').read_text()
     entry = "'neu' => [" + ', '.join(f"'{k}' => '{v}'" for k, v in prints.items()) + '],'
     source = source.replace("    return [\n        // Import of content-seed", '    return [' + entry + "\n        // Import of content-seed", 1)

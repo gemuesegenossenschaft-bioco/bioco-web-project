@@ -226,7 +226,8 @@ final class Bioco_Divi_Foundation {
 
     /**
      * Everything a saved section inherits: the presets it names, Divi's default presets
-     * for its block types and for all option groups, and the variables behind them.
+     * for its block types and for all option groups, the variables behind them and all
+     * variable modes (Divi 5.20 and later).
      * Values of global colors are not part of it: they cannot move the layout.
      */
     public static function timeline_presets(array $section): array {
@@ -241,9 +242,9 @@ final class Bioco_Divi_Foundation {
         };
         $add = static function(string $type, string $key, string $id) use (&$state, &$groups, $data): void {
             if (isset($state[$type][$key]['items'][$id])) return;
-            // Only the stamps of the last save are left out; a missing preset is a state too.
+            // Only the dates of the last save are left out; a missing preset is a state too.
             $preset = $data[$type][$key]['items'][$id] ?? null;
-            $state[$type][$key]['items'][$id] = is_array($preset) ? array_diff_key($preset, ['created' => true, 'updated' => true, 'version' => true]) : 'missing';
+            $state[$type][$key]['items'][$id] = is_array($preset) ? array_diff_key($preset, ['created' => true, 'updated' => true]) : 'missing';
             if (is_array($preset)) $groups($preset['groupPresets'] ?? []);
         };
         $default = static function(string $type, string $key) use (&$state, $add, $data): void {
@@ -262,7 +263,8 @@ final class Bioco_Divi_Foundation {
             foreach ($block['innerBlocks'] ?? [] as $child) $walk($child);
         };
         $walk($section);
-        foreach (array_keys($data['group'] ?? []) as $key) $default('group', (string) $key);
+        // Nothing but a module can inherit a group default.
+        if (isset($section['blockName']) || $section['innerBlocks']) foreach (array_keys($data['group'] ?? []) as $key) $default('group', (string) $key);
         $variables = [];
         foreach (($api . 'GlobalData')::get_global_variables() as $type => $items) {
             foreach ((array) $items as $id => $item) {
@@ -277,7 +279,17 @@ final class Bioco_Divi_Foundation {
             foreach ($new as $id) $state['variables'][$id] = $variables[$id] ?? 'missing';
             $source = bioco_import_timeline_json(array_intersect_key($state['variables'], array_flip($new)));
         }
+        if (isset($section['blockName']) || $section['innerBlocks']) $state['modes'] = self::timeline_modes();
         return bioco_import_timeline_normalized($state);
+    }
+
+    /**
+     * Divi's catalog of variable modes, empty when none are set up. Divi documents this
+     * reader but not where the catalog is stored, so a save cannot be guarded against it.
+     */
+    public static function timeline_modes(): array {
+        $modes = '\\ET\\Builder\\Packages\\GlobalData\\VariableConfiguration';
+        return class_exists($modes) ? bioco_import_timeline_normalized($modes::get()) : [];
     }
 
     private static function presets_apply(array $data): void {

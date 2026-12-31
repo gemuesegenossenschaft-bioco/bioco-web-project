@@ -130,9 +130,9 @@ function bioco_import_timeline_fingerprints(): array {
         // Test fixture: tests/fixtures/timeline-saved-2026-10.json.
         'seed-wir-2026-10' => [
             'section' => 'c9019b2d80394a26cc4c124c494073df98cbb0f32cf4c36a8e73e545afd112e8',
-            'presets' => 'c00daa326d3cbb630414914eff5e61f32b3513a207c9dcfc92fb027fd34487a8',
+            'presets' => '82748908931fd38866f764be5f1f6dfd9acddb2007b68b90686d692687741f58',
             'result' => '33fe3eb177dd181e92b260941dd33320582e767452c3cb4f5ec55fd503789288',
-            'result-presets' => 'c00daa326d3cbb630414914eff5e61f32b3513a207c9dcfc92fb027fd34487a8',
+            'result-presets' => '82748908931fd38866f764be5f1f6dfd9acddb2007b68b90686d692687741f58',
         ],
     ];
 }
@@ -262,6 +262,16 @@ function bioco_import_timeline_ranges(string $content): array {
     return $ranges;
 }
 
+/** All Divi modules without their nested blocks. The page wrapper and other content inherit no presets. */
+function bioco_import_timeline_modules(array $blocks): array {
+    $modules = [];
+    foreach ($blocks as $block) {
+        if (str_starts_with((string) $block['blockName'], 'divi/') && $block['blockName'] !== 'divi/placeholder') $modules[] = ['innerBlocks' => []] + $block;
+        array_push($modules, ...bioco_import_timeline_modules($block['innerBlocks']));
+    }
+    return $modules;
+}
+
 /** The outer Divi sections as WordPress reads the page. */
 function bioco_import_timeline_outer(array $blocks): array {
     $sections = [];
@@ -290,7 +300,8 @@ function bioco_import_timeline_find(string $content, callable $presets): array {
     if ($canonical($sections) !== $canonical(bioco_import_timeline_outer(parse_blocks($content)))) {
         throw new RuntimeException('Die Blöcke der Seite sind beschädigt. Von Hand in Divi umstellen.');
     }
-    if ($marked(parse_blocks($outside . substr($content, $end)))) {
+    $outside = parse_blocks($outside . substr($content, $end));
+    if (bioco_import_timeline_marked($outside) || bioco_import_timeline_marked($presets(['innerBlocks' => bioco_import_timeline_modules($outside)]))) {
         throw new RuntimeException('Teile einer Timeline liegen ausserhalb eines Abschnitts. Von Hand in Divi umstellen.');
     }
     if (count($found) !== 1) {
