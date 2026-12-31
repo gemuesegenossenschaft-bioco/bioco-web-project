@@ -271,21 +271,26 @@ function bioco_import_timeline_outer(array $blocks): array {
     return $sections;
 }
 
-/** The only timeline section of a page as [start, length, block]. Anything else stops the page. */
-function bioco_import_timeline_find(string $content): array {
+/**
+ * The only timeline section of a page as [start, length, block]. Anything else stops the page.
+ * A block may also inherit the column grid, so its presets and variables are searched too.
+ */
+function bioco_import_timeline_find(string $content, callable $presets): array {
+    $marked = static fn(array $blocks): bool => bioco_import_timeline_marked($blocks)
+        || bioco_import_timeline_marked($presets(['innerBlocks' => $blocks]));
     $found = $sections = []; $outside = ''; $end = 0;
     foreach (bioco_import_timeline_ranges($content) as [$start, $length]) {
         $outside .= substr($content, $end, $start - $end);
         $end = $start + $length;
         $blocks = parse_blocks(substr($content, $start, $length));
         array_push($sections, ...$blocks);
-        if (bioco_import_timeline_marked($blocks)) $found[] = [$start, $length, $blocks[0]];
+        if ($marked($blocks)) $found[] = [$start, $length, $blocks[0]];
     }
     $canonical = static fn(array $blocks): array => array_map('bioco_import_timeline_canonical', $blocks);
     if ($canonical($sections) !== $canonical(bioco_import_timeline_outer(parse_blocks($content)))) {
         throw new RuntimeException('Die Blöcke der Seite sind beschädigt. Von Hand in Divi umstellen.');
     }
-    if (bioco_import_timeline_marked(parse_blocks($outside . substr($content, $end)))) {
+    if ($marked(parse_blocks($outside . substr($content, $end)))) {
         throw new RuntimeException('Teile einer Timeline liegen ausserhalb eines Abschnitts. Von Hand in Divi umstellen.');
     }
     if (count($found) !== 1) {
@@ -302,7 +307,7 @@ function bioco_import_timeline_find(string $content): array {
  *         state: "former" (content holds the converted page), "current" or null when unknown
  */
 function bioco_import_timeline_plan(string $content, callable $presets): array {
-    [$start, $length, $section] = bioco_import_timeline_find($content);
+    [$start, $length, $section] = bioco_import_timeline_find($content, $presets);
     $converted = bioco_import_timeline_converted($section);
     $saved = bioco_import_timeline_canonical($section);
     $inherited = $presets($section);

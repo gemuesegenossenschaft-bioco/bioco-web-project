@@ -481,6 +481,34 @@ def test_a_second_timeline_is_noticed_in_any_notation():
     assert states(pages) == ['refused'] * len(pages)
 
 
+@pytest.mark.parametrize('kind', ['element', 'group', 'group in element', 'element default', 'variable'])
+def test_a_second_timeline_that_inherits_its_grid_is_noticed(kind):
+    storage = divi()
+    grid = '120px minmax(0, 1fr)'
+    if kind == 'variable':
+        storage['variables']['strings'] = {'gvid-raster': {'label': 'Raster', 'value': grid, 'status': 'active'}}
+        grid = '$variable({"type":"content","value":{"name":"gvid-raster","settings":{}}})$'
+    attrs = decoration(layout={'display': 'grid', 'gridTemplateColumns': grid})
+    ref = {'module.decoration.layout': {'presetId': ['raster'], 'groupName': 'divi/layout'}}
+    rows_, groups = storage['presets']['module']['divi/row'], storage['presets']['group']
+    groups['divi/layout'] = {'default': '', 'items': {'raster': {'id': 'raster', 'name': 'Raster', 'attrs': attrs}}}
+    rows_['items']['raster'] = {'id': 'raster', 'name': 'Raster', **({'groupPresets': ref} if kind == 'group in element' else {'attrs': attrs})}
+    second = edited(renamed)
+    for row in second['innerBlocks'][1:]:
+        controls(row).pop('layout')
+        row['attrs'].pop('modulePreset')
+        if kind == 'group':
+            row['attrs']['groupPreset'] = ref
+        elif kind == 'element default':
+            rows_['default'] = 'raster'
+        else:
+            row['attrs']['modulePreset'] = ['raster']
+    # The same presets without a second timeline: only a default also reaches the known section.
+    assert states([[SAVED, text_section()]], storage) == ['refused' if kind == 'element default' else 'former']
+    assert states([[second, SAVED], [SAVED, second], [SAVED, second['innerBlocks'][1]]], storage) == ['refused'] * 3
+    assert command(APPLY, (SAVED, second), storage=storage)['saved'] == []
+
+
 def raw(*blocks):
     return php(FAKES + "echo json_encode(serialize_blocks($input['blocks']));", {'blocks': list(blocks)})
 
