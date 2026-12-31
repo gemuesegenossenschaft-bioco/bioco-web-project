@@ -288,16 +288,17 @@ def test_address_used_by_another_page_is_a_conflict(site, source):
 def test_plain_page_without_history_and_its_next_edition(site, source):
     admin = site.client('administrator')
     apply(admin, source.build())
+    (source.root / '.git').rename(source.root.parent / 'weg')
     source.write('neu/pflanzen.md', '# Pflanzen\n\nErster Text, siehe [Plan](../alt.md) und [Weg](../weg.md).\n')
     source.mapping.write_text(f'source = "{source.tag}-neu"\n[[pages]]\nkey = "pflanzen"\npath = "neu/pflanzen.md"\ntitle = "Pflanzen"\nslug = "{source.tag}-pflanzen"\n'
                               f'section = "Garten"\n[links]\n"alt.md" = "{source.tag}-regeln"\n"weg.md" = "{source.tag}-gibt-es-nicht"\n')
-    html = preview(admin, source.build())
+    html = preview(admin, source.build('--without-history'))
     assert f'{source.tag}-gibt-es-nicht' in rows(html)['pflanzen'][1] and f'{source.tag}-regeln' not in rows(html)['pflanzen'][1]
-    apply(admin, source.build())
+    apply(admin, source.build('--without-history'))
     page = page_id(site, source, 'pflanzen')
     assert [entry['meta']['_bioco_doc_version_author'] for entry in versions(site, page)] == ['administrator']
     source.write('neu/pflanzen.md', '# Pflanzen\n\nZweiter Text.\n')
-    assert actions(apply(admin, source.build())) == {'pflanzen': 'aktualisiert'}
+    assert actions(apply(admin, source.build('--without-history'))) == {'pflanzen': 'aktualisiert'}
     assert ['Zweiter' in entry['content'] for entry in versions(site, page)] == [False, True]
 
 
@@ -884,6 +885,7 @@ def test_successor_is_named_until_a_later_import_brings_it(site, source):
     archived = f'/dokumentation/{source.tag}-giessplan/'
     assert 'Aktuell ist' not in admin.get(archived).text
     source.write('neu.md', '# Neuer Plan\n\nText\n')
+    source.commit('2026-02-01T00:00:00+01:00')
     source.mapping.write_text(f'source = "{source.tag}-neu"\n[[pages]]\nkey = "plan"\npath = "neu.md"\ntitle = "Neuer Plan"\nslug = "{source.tag}-plan-neu"\nsection = "Garten"\n')
     apply(admin, source.build())
     assert f'<a href="{site.base}/dokumentation/{source.tag}-plan-neu/">Neuer Plan</a>' in admin.get(archived).text

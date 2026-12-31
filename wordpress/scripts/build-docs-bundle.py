@@ -50,10 +50,11 @@ class Problem(Exception):
 # --- Source -----------------------------------------------------------------
 
 class Checkout:
-    """Pages of one directory: committed ones from Git, all others from disk."""
+    """Pages of one directory: from the last commit, or from disk if the folder has no Git."""
 
     def __init__(self, root, docs_dir, without_history=False):
         self.root, self.docs, self.trees, self.tracked = root, docs_dir, {}, set()
+        self.has_git = not without_history
         # Also a dangling link or a file that names a lost directory: there was a history once.
         found = next((folder / '.git' for folder in (root, *root.parents) if os.path.lexists(folder / '.git')), None)
         if without_history:
@@ -65,10 +66,11 @@ class Checkout:
         # From here on every failed Git command stops the tool, see run().
         if Path(self.run('rev-parse', '--show-toplevel').strip()).resolve() != root:
             raise Problem('source muss das oberste Verzeichnis des Git-Klons sein.')
-        self.tracked = set(self.run('ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0'))
+        self.tracked = set(self.tree('HEAD'))
         if self.run('rev-parse', '--is-shallow-repository').strip() != 'false':
             raise Problem('Der Git-Klon ist unvollständig (shallow). Bitte vollständig klonen.')
         self.require_linear_history()
+        self.require_clean_checkout()
 
     def run(self, *args):
         result = subprocess.run(['git', '-C', str(self.root), '-c', 'core.quotepath=off', *args], capture_output=True,
@@ -88,15 +90,33 @@ class Checkout:
             raise Problem('Das Werkzeug braucht einen linearen Git-Verlauf ohne Merge-Commits. '
                           f'Gefunden: {len(merges)}, zuerst {", ".join(merges[:3])}.')
 
+    def require_clean_checkout(self):
+        """Afterwards the last commit is all there is to read. Ignored files are no part of the source."""
+        modules = [line.split('\t', 1)[1] for line in self.run('ls-tree', '-r', '-z', 'HEAD').split('\0') if line.startswith('160000')]
+        if modules:
+            raise Problem(f'Submodule kann das Werkzeug nicht lesen: {self.some(modules)}')
+        # Lower case and S: Git was told not to look at these files.
+        hidden = [line[2:] for line in self.run('ls-files', '-v', '-z').split('\0') if line and (line[0].islower() or line[0] == 'S')]
+        if hidden:
+            raise Problem(f'Git prüft diese Dateien nicht auf Änderungen (assume-unchanged oder skip-worktree): {self.some(hidden)}')
+        changed = [line[3:] for line in self.run('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', 'status', '--porcelain', '-z', '--no-renames',
+                                                 '--untracked-files=all').split('\0') if line]
+        if changed:
+            raise Problem(f'Die Quelle hat Änderungen ohne Commit. Bitte zuerst committen: {self.some(changed)}')
+
+    @staticmethod
+    def some(paths):
+        return ', '.join(paths[:5]) + (f' und {len(paths) - 5} weitere' if len(paths) > 5 else '')
+
     def name(self, path):
         return str(PurePosixPath(self.docs) / path)
 
     def files(self):
         """Paths below the documentation directory."""
         base = self.file('')
-        found = {file.relative_to(base).as_posix() for file in base.rglob('*') if file.is_file() and file.resolve() == file}
-        prefix = '' if self.docs in ('', '.') else self.name('') + '/'
-        return found | {name[len(prefix):] for name in self.tracked if name and name.startswith(prefix)}
+        if self.has_git:
+            return {self.docs_path(name) for name in self.tracked} - {None}
+        return {file.relative_to(base).as_posix() for file in base.rglob('*') if file.is_file() and file.resolve() == file}
 
     def file(self, path):
         """The one way to a file on disk. The root is resolved, so any difference is a symbolic link."""
@@ -105,26 +125,19 @@ class Checkout:
             raise Problem(f'{self.name(path)}: Symbolische Links sind nicht erlaubt.')
         return file
 
-    def current(self, path):
-        file = self.file(path)
-        return file.read_text('utf-8') if file.is_file() else None
-
     def live(self, path):
-        """Present text: from HEAD if the page is committed, otherwise from disk."""
-        name = self.name(path)
-        return self.run('show', 'HEAD:' + name) if name in self.tracked else self.current(path)
+        """Present text."""
+        file = self.file(path)
+        return self.run('show', 'HEAD:' + self.name(path)) if self.has_git else file.read_text('utf-8')
 
     def history(self, path, former=None):
         """
         Oldest first: commit, date, author, path at that time and text. `former` names the
         earlier path if a move changed so much text that Git sees two different files.
         """
-        name = self.name(path)
-        if name not in self.tracked:
+        if not self.has_git:
             return []
-        committed = self.live(path)
-        if self.current(path) != committed.replace('\r\n', '\n') and self.current(path) != committed:
-            raise Problem(f'{name} hat Änderungen ohne Commit. Bitte zuerst committen oder verwerfen.')
+        name = self.name(path)
         versions = self.walk('HEAD', name)
         if not versions:
             raise Problem(f'{name}: Git nennt keinen Commit für diese Seite.')
@@ -168,7 +181,7 @@ class Checkout:
 
     def deleted(self):
         """Pages that once existed and are gone. They may be the former path of another one."""
-        if not self.tracked:
+        if not self.has_git:
             return set()
         names = self.run('log', '--no-renames', '--name-only', '--diff-filter=D', '--format=', '-z', 'HEAD').split('\0')
         paths = {self.docs_path(name) for name in names if name.endswith('.md') and name not in self.tracked}
@@ -556,10 +569,10 @@ def build(root, mapping, notes, without_history=False):
     mapped = {}
     for page in mapping['pages']:
         if page['path'] not in files:
+            if source.has_git and source.file(page['path']).exists():
+                raise Problem(f'{page["path"]} ist nicht committet, Git ignoriert die Datei. Bitte committen.')
             raise Problem(f'Seite nicht gefunden: {page["path"]}')
         history = source.history(page['path'], page.get('former'))
-        if not history and not without_history:
-            notes.append('Ohne Commit, daher ohne Verlauf: ' + page['path'])
         for version in history:
             version['path'] = source.docs_path(version['name'])
         mapped[page['path']] = history

@@ -112,11 +112,12 @@ def test_images_are_marked_and_listed(source):
 
 def test_plain_markdown_without_git_history(source):
     source.history()
+    (source.root / '.git').rename(source.root.parent / 'weg')
     source.write('neu/anleitung.md', '---\ntags: [a]\n---\n# Anleitung\n\nSiehe [Regeln](../garten/regeln.md) und [Archiv](../frueher.md).\n')
     source.mapping.write_text('source = "neu"\n[[pages]]\nkey = "neu"\npath = "neu/anleitung.md"\ntitle = "Anleitung"\nslug = "anleitung"\n'
                               'section = "Redaktion"\n[links]\n"frueher.md" = "alter-plan"\n')
-    page = source.build()['pages'][0]
-    assert page['versions'] == [] and page['old_paths'] == [] and 'Ohne Commit, daher ohne Verlauf: neu/anleitung.md' in source.report
+    page = source.build('--without-history')['pages'][0]
+    assert page['versions'] == [] and page['old_paths'] == []
     assert 'bioco-doc:alter-plan' in page['content'] and page['unresolved'] == ['../garten/regeln.md']
     assert 'tags' not in page['content']
 
@@ -199,11 +200,77 @@ def test_environment_and_settings_do_not_change_the_history(source, monkeypatch,
     assert len(pages(source.build())['regeln']['versions']) == 2
 
 
-def test_uncommitted_change_of_a_page_with_history_stops(source):
-    source.history()
+def move_without_commit(source):
+    (source.root / 'docs/index.md').rename(source.root / 'docs/neu.md')
+    source.mapping.write_text(source.mapping.read_text().replace('path = "index.md"', 'path = "neu.md"\nformer = "index.md"'))
+    return 'docs/index.md', 'docs/neu.md'
+
+
+def staged(source):
     source.write('index.md', '# Anders\n')
-    result = source.run()
-    assert result.returncode != 0 and 'index.md' in result.stderr and not source.bundle.exists()
+    source.git('add', '-A')
+    source.write('index.md', '# Start\n\nZum [Plan](garten/giessplan.md) und [Nichts](fehlt.md).\n')
+    return 'docs/index.md',
+
+
+def untracked(source):
+    source.write('garten/Grüne Beete.md', '# Neu\n')
+    source.git('config', 'status.showUntrackedFiles', 'no')
+    return 'docs/garten/Grüne Beete.md',
+
+
+def ignored_page(source):
+    (source.root / '.git/info').mkdir(exist_ok=True)
+    (source.root / '.git/info/exclude').write_text('neu.md\n')
+    source.write('neu.md', '# Neu\n')
+    source.mapping.write_text(source.mapping.read_text().replace('path = "index.md"', 'path = "neu.md"'))
+    return 'neu.md', 'nicht committet'
+
+
+def only_ignored(source):
+    """The last commit is empty, so nothing at all has a history."""
+    source.git('rm', '-rq', 'docs')
+    source.commit('2026-02-01T00:00:00+01:00')
+    return ignored_page(source)
+
+
+def hidden(flag):
+    def change(source):
+        source.git('update-index', flag, 'docs/garten/regeln.md')
+        source.write('garten/regeln.md', '# Anders\n')
+        return 'docs/garten/regeln.md',
+    return change
+
+
+def submodule(source):
+    source.git('update-index', '--add', '--cacheinfo', '160000,' + source.git('rev-parse', 'HEAD') + ',docs/fremd')
+    source.git('commit', '-qm', 'x', **{f'GIT_{who}_{what}': 'x@example.test' for who in ('AUTHOR', 'COMMITTER') for what in ('NAME', 'EMAIL')})
+    (source.root / 'docs/fremd').mkdir()
+    return 'docs/fremd', 'Submodul'
+
+
+@pytest.mark.parametrize('change', [
+    move_without_commit,
+    lambda source: source.write('index.md', '# Anders\n') or ('docs/index.md',),
+    staged,
+    lambda source: (source.root / 'docs/index.md').unlink() or ('docs/index.md',),
+    untracked, ignored_page, only_ignored, hidden('--assume-unchanged'), hidden('--skip-worktree'), submodule,
+], ids=['moved', 'modified', 'staged', 'deleted', 'untracked', 'ignored page', 'only ignored', 'assume-unchanged', 'skip-worktree', 'submodule'])
+def test_source_that_differs_from_its_last_commit_stops(source, change):
+    source.history()
+    refused(source, *change(source))
+
+
+def test_ignored_files_that_are_no_pages_do_not_matter(source):
+    source.history()
+    (source.root / '.git/info').mkdir(exist_ok=True)
+    (source.root / '.git/info/exclude').write_text('*.log\nentwurf.md\n')
+    source.build()
+    before = source.bundle.read_bytes(), source.report
+    source.write('bau.log', 'x')
+    source.write('entwurf.md', '# Entwurf\n')
+    source.build()
+    assert (source.bundle.read_bytes(), source.report) == before
 
 
 @pytest.mark.parametrize('old, new, reason', [

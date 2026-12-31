@@ -47,7 +47,8 @@ Titel, Adresse, Bereich und Schlüssel haben höchstens 200 Zeichen. Symbolische
 Werkzeug nicht.
 
 `--source` ist das oberste Verzeichnis des Klons. Kann Git ihn nicht öffnen, bricht das Werkzeug mit
-der Meldung von Git ab. Seiten im Klon ohne Commit haben keinen Verlauf.
+der Meldung von Git ab. Es liest nur, was committet ist: Bei geänderten, neuen oder gelöschten Dateien
+ohne Commit und bei Submodulen bricht es ab. Ignorierte Dateien zählen nicht, ausser als Seite der Zuordnung.
 
 Neue Anleitungen aus einem Ordner ohne Git kommen mit `--without-history` in die Dokumentation, ohne
 frühere Fassungen.

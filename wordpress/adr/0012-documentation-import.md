@@ -39,6 +39,8 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   does not say which earlier page a text belongs to, and guessing put foreign texts into a
   history. Shallow clones and replaced commits (`git replace`, `info/grafts`) are refused,
   because they can hide a merge.
+- **The source is the last commit.** Any uncommitted change stops the tool, also a new or deleted file
+  and one that Git was told not to check. So does a submodule, and a mapped page that Git ignores.
 - **No history only on request.** Any Git command that fails stops the tool. A folder without Git
   needs `--without-history`, which the output repeats, and which is refused where a `.git` exists.
 - **A page changed in WordPress is a conflict.** The import marks its versions and stores the
