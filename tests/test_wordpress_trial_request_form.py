@@ -346,6 +346,21 @@ def test_already_received_always_appears_in_the_status_area(browser, rendered, a
         context.close()
 
 
+@pytest.mark.parametrize('row', ['fields', 'state-error', 'state-success'])
+def test_captcha_is_reachable_wherever_the_connection_is_saved(browser, rendered, row):
+    move = '''<script>document.querySelector('.bioco-form-%s').prepend(document.querySelector('.bioco-native-controller'));
+        document.querySelector('[data-form-captcha]').textContent='Sicherheitsprüfung';</script>''' % row
+    page, context = open_page(browser, rendered['public'] + move)
+    try:
+        assert page.get_by_text('Sicherheitsprüfung').is_visible()
+        # A place among the visible fields is the editor's choice.
+        assert page.locator('.bioco-form-fields [data-form-captcha]').count() == (row == 'fields')
+        fill(page)
+        send(page, 1, 'success')
+    finally:
+        context.close()
+
+
 def test_two_copies_use_separate_identities_and_past_dates_are_refused(browser, rendered):
     page, context = open_page(browser, rendered['public'] + run()['public'].replace('bioco-native-', 'second-native-'))
     try:

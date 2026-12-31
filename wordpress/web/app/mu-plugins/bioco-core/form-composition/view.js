@@ -124,10 +124,11 @@
     controls.forEach(function (input) {input.setAttribute('form', id);});
     form.biocoFormScope = scope;
     scope.addEventListener('input', function (event) {if (event.target.form === form) syncValues(form);});
-    // Rows are hidden by state. A connection saved inside one of them must not take the status area along.
+    // Rows are hidden by state. A connection saved inside one of them must not take the status area along,
+    // and the state rows start hidden, which would also hide the CAPTCHA.
     var status = form.parentNode.querySelector('.form-message');
     own(scope, '.bioco-form-fields, .bioco-form-state-success, .bioco-form-state-error, .bioco-form-state-pending').forEach(function (row) {
-      if (status && row.contains(status)) row.before(status);
+      if (status && row.contains(status)) row.before(row.matches('.bioco-form-fields') ? status : form.parentNode);
     });
     stateFor(form, 'idle');
     window.BiocoForms.mount({
