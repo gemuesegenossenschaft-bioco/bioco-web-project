@@ -13,8 +13,8 @@ import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
 from wordpress_installation import Installation
-from wordpress_release import (OWNED, ROOT, SHA, digest, directory_files, file_manifest, git,
-                               installed_paths, owned_files, synced_files)
+from wordpress_release import (ROOT, SHA, digest, directory_files, file_manifest, git,
+                               installed_paths, owned_files, package_module, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
 
 SITE = 'https://bioco.ch'
@@ -24,6 +24,10 @@ REPO = 'gemuesegenossenschaft-bioco/bioco-web-project'
 
 def fail(message):
     raise RuntimeError(message)
+
+
+def utc_stamp():
+    return datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
 
 
 def github(*args):
@@ -86,17 +90,10 @@ def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=No
 
 
 def local_guard(commit, baseline):
-    if git('rev-parse', 'HEAD') != commit or git('status', '--porcelain'):
-        fail('Candidate checkout must be the clean requested commit.')
+    package_module().clean_candidate(commit)
     if git('rev-parse', 'refs/remotes/origin/wordpress') != commit:
         fail('Candidate is not the known origin/wordpress tip; fetch and review again.')
     git('merge-base', '--is-ancestor', baseline, commit)
-    tracked = set(git('ls-files', '-z').split('\0'))
-    for source in OWNED:
-        path = ROOT / source
-        for file in ([path] if path.is_file() else path.rglob('*')):
-            if file.is_file() and str(file.relative_to(ROOT)) not in tracked:
-                fail('Untracked or ignored file in owned release source.')
 
 
 def source_manifest(files):
@@ -156,7 +153,7 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         if prod.fingerprint() != before: fail('Editorial data changed during rollback.')
         if prod.manifest() != baseline_manifest: fail('Rollback code changed during verification.')
         if policy: policy.verify_remote(prod)
-        receipt = {'commit': baseline_sha, 'rolled_back_from': candidate_sha,
+        receipt = {'commit': baseline_sha, 'rolled_back_from': candidate_sha, 'timestamp': utc_stamp(),
             'manifest': digest(baseline_manifest), 'editorial_fingerprint': before,
             'verify': 'passed', 'smoke': 'passed'}
         if policy: receipt['baseline_projection'] = policy.receipt()
@@ -164,11 +161,13 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         print('rollback-complete commit=' + baseline_sha + ' manifest=' + digest(baseline_manifest))
 
 
-def main():
+def promote(temporary):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--commit', required=True)
     parser.add_argument('--expected-baseline', required=True)
     parser.add_argument('--review-evidence', type=Path, required=True)
+    parser.add_argument('--package-run-id', type=int,
+                        help='CI run whose package staging accepted; required unless --rollback.')
     parser.add_argument('--containment-evidence', type=Path,
                         help='Private reviewed proof of the exact protected-document baseline projection.')
     parser.add_argument('--apply', action='store_true')
@@ -178,6 +177,9 @@ def main():
     args = parser.parse_args()
     if not SHA.fullmatch(args.commit) or not SHA.fullmatch(args.expected_baseline):
         fail('Both commit values must be full lowercase SHAs.')
+    # The rollback installs the baseline from Git, so an expired package never blocks it.
+    if (args.package_run_id is None) != args.rollback:
+        fail('Promotion requires --package-run-id; rollback does not accept it.')
     local_guard(args.commit, args.expected_baseline)
     for name in ('BIOCO_PROD_SSH_PORT', 'BIOCO_STAGE_SSH_PORT'):
         if os.environ.get(name) == '':
@@ -188,10 +190,6 @@ def main():
     if (prod.host, prod.content) == (stage.host, stage.content):
         fail('Production and staging target the same installation.')
     candidate = source_manifest(owned_files(args.commit))
-    # The sync copies the checkout, so its bytes must be the ones compared below.
-    # Git status misses files flagged skip-worktree or assume-unchanged.
-    if source_manifest(directory_files(ROOT)) != candidate:
-        fail('Checkout differs from the requested commit.')
     baseline = source_manifest(owned_files(args.expected_baseline, accepted=True))
     if protected_files(candidate): fail('Candidate would republish protected member documents.')
     policy = (ContainmentPolicy(args.containment_evidence, args.commit, args.expected_baseline,
@@ -201,15 +199,23 @@ def main():
     if policy: baseline = policy.project(baseline)
     evidence_hash = review_evidence(args.review_evidence, args.commit, args.expected_baseline,
                                     args.bootstrap_baseline, policy.evidence_sha256 if policy else None)
-    # Long and before any lease: stream its output instead of collecting it.
-    print('step=preflight', flush=True)
-    subprocess.run([str(ROOT / 'wordpress/scripts/release-wordpress-preflight.sh')], cwd=ROOT, check=True)
+    if args.rollback:
+        # Long and before any lease: stream its output instead of collecting it.
+        print('step=preflight', flush=True)
+        subprocess.run([str(ROOT / 'wordpress/scripts/release-wordpress-preflight.sh')], cwd=ROOT, check=True)
+    else:
+        print('step=package', flush=True)
+        package = package_module()
+        package.verify_ci(args.commit, args.package_run_id, temporary / 'package')
+        tested = package.verify(args.commit, temporary / 'package')
     stage.identity()
     staged = stage.marker()
     if staged.get('commit') != args.commit or staged.get('verify') != 'passed' or staged.get('smoke') != 'passed':
         fail('Staging release receipt is not successful for the exact candidate.')
     if stage.manifest() != candidate:
         fail('Staging code differs from the reviewed candidate.')
+    if not args.rollback and staged.get('package_sha256') != tested['package_sha256']:
+        fail('Staging did not accept this package.')
     prod.env.update(BIOCO_WP_HOST=prod.host, BIOCO_WP_USER=prod.user,
                     BIOCO_WP_CONTENT=prod.content, BIOCO_WP_SSH_PORT=prod.port,
                     BIOCO_RELEASE_URL=SITE, BIOCO_RELEASE_RENDER_URL=SITE,
@@ -228,7 +234,8 @@ def main():
         fail('Production code differs from accepted baseline.')
     print(json.dumps({'mode': 'apply' if args.apply else 'dry-run', 'target': SITE,
         'candidate': args.commit, 'expected_baseline': args.expected_baseline,
-        'previous_marker': previous, 'staging_marker': staged, 'candidate_manifest': digest(candidate),
+        'previous_marker': previous, 'staging_marker': staged,
+        'package_sha256': tested['package_sha256'], 'candidate_manifest': digest(candidate),
         'baseline_manifest': digest(baseline), 'owned_changed': sorted(set(candidate) ^ set(baseline) |
             {p for p in candidate.keys() & baseline.keys() if candidate[p] != baseline[p]}),
         'baseline_projection': policy.receipt() if policy else None,
@@ -240,8 +247,9 @@ def main():
     if not re.fullmatch(r'/[A-Za-z0-9._/-]+', backup_dir) or '..' in Path(backup_dir).parts \
             or backup_dir == prod.root or backup_dir.startswith(prod.root + '/'):
         fail('BIOCO_PROD_BACKUP_DIR must be a private path outside WordPress.')
-    timestamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    timestamp = utc_stamp()
     backup = backup_dir.rstrip('/') + '/' + timestamp + '-' + args.commit + '.sql'
+    script = package.extract(args.commit, temporary / 'package', temporary / 'source')
     with staging_lease(prod.ssh, 'production') as lease:
         prod.lease = lease
         prod.identity()
@@ -252,7 +260,7 @@ def main():
         prod.remote(f'umask 077; mkdir -p {shlex.quote(backup_dir)}; cd {shlex.quote(prod.root)}; '
                     f'wp db export {shlex.quote(backup)} --quiet; test -s {shlex.quote(backup)}',
                     label='database backup', diagnostic=True)
-        deploy(prod, 'code-sync', ROOT / 'wordpress/scripts/deploy-wp-code.sh')
+        deploy(prod, 'code-sync', script)
         if prod.manifest() != candidate: fail('Deployed code manifest differs from candidate.')
         prod.wp('cache flush', label='cache flush', diagnostic=True)
         step(prod, 'web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
@@ -263,12 +271,19 @@ def main():
         if policy: policy.verify_remote(prod)
         receipt = {'commit': args.commit, 'previous': args.expected_baseline,
             'staging_commit': staged['commit'], 'manifest': digest(candidate),
+            'timestamp': timestamp, 'package_sha256': tested['package_sha256'],
+            'validation_identity': tested['validation_identity'],
             'editorial_fingerprint': before, 'backup': backup,
             'review_evidence_sha256': evidence_hash, 'verify': 'passed', 'smoke': 'passed'}
         if policy: receipt['baseline_projection'] = policy.receipt()
         prod.publish_marker(receipt)
         print('release-complete commit=' + args.commit + ' manifest=' + digest(candidate)
               + ' backup=' + backup)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='bioco-promotion-') as temporary:
+        promote(Path(temporary))
 
 
 if __name__ == '__main__':
