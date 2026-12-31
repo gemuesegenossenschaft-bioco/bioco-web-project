@@ -4,7 +4,6 @@
 import argparse
 import json
 import re
-import sys
 from pathlib import Path
 
 REDIRECT_MANIFEST = Path(__file__).resolve().parents[1] / 'web/app/mu-plugins/bioco-core/content/redirects.json'
@@ -103,44 +102,11 @@ CORE_ENDPOINTS = (
 )
 
 
-def docs_host(value):
-    if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}', value) or re.fullmatch(r'(?:www\.)?bioco\.ch', value):
-        raise argparse.ArgumentTypeError('expected a hostname such as docs.bioco.ch')
-    return value
-
-
-def docs_front(value):
-    if not re.fullmatch(r'/(?:[\w-]+/)*index\.php', value):
-        raise argparse.ArgumentTypeError('expected a path such as /index.php')
-    return value
-
-
-def docs_host_rules(host, front='/_bioco_wp/index.php'):
-    """Own host of the documentation (ADR 0013): WordPress answers everything, never a file.
-
-    WordPress refuses there whatever is not the documentation. Files and scripts that the web
-    server answers by itself would bypass that. Certificate checks are the one exception.
-    """
-    condition = f"RewriteCond %{{HTTP_HOST}} ^{re.escape(host)}\\.?(?::[0-9]+)?$ [NC]"
-    return [
-        '# BEGIN bioco documentation host',
-        condition,
-        r'RewriteRule ^\.well-known/(?:acme-challenge|pki-validation|cpanel-dcv)/[\w.-]+$ - [END]',
-        condition,
-        'RewriteCond %{HTTPS} !=on',
-        f'RewriteRule ^ https://{host}%{{REQUEST_URI}} [R=302,END]',
-        condition,
-        f'RewriteRule ^ {front} [END]',
-        '# END bioco documentation host',
-    ]
-
-
-def generate(docs_rules=()):
+def generate():
     lines = [
         "# bioco production routing. Apache 2.4; review before atomic switch.",
         f"# Default deny policy v{DENY_VERSION}.",
         "Options -Indexes -MultiViews", "RewriteEngine On",
-        *docs_rules,
         # Shared document roots must not capture CMS/Matomo or other vhosts.
         "RewriteCond %{HTTP_HOST} !^(?:www\\.)?bioco\\.ch(?::[0-9]+)?$ [NC]",
         "RewriteRule ^ - [L]",
@@ -187,18 +153,6 @@ if __name__ == "__main__":
     mode.add_argument('--private-child-guard', action='store_true',
                         help='Print the guard required in the private WordPress .htaccess')
     mode.add_argument('--editor-guard', action='store_true', help='Print the staging static asset guard')
-    mode.add_argument('--docs-host-only', action='store_true', help='Print only the rules of --docs-host')
-    parser.add_argument('--docs-host', type=docs_host, help='Own host of the documentation, same value as BIOCO_DOCS_HOST')
-    parser.add_argument('--docs-front', type=docs_front, default='/_bioco_wp/index.php',
-                        help='index.php of WordPress, as seen from the document root of that host')
     args = parser.parse_args()
-    if args.docs_host_only and not args.docs_host:
-        parser.error('--docs-host-only needs --docs-host')
-    if args.docs_host and (args.private_child_guard or args.editor_guard):
-        parser.error('--docs-host belongs to the root config')
-    docs_rules = docs_host_rules(args.docs_host, args.docs_front) if args.docs_host else []
-    if args.docs_host_only:
-        print('\n'.join(docs_rules))
-        sys.exit()
     print(generate_private_child_guard() if args.private_child_guard else
-          generate_editor_asset_guard() if args.editor_guard else generate(docs_rules), end="")
+          generate_editor_asset_guard() if args.editor_guard else generate(), end="")

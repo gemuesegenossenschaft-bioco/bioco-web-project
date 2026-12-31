@@ -2,39 +2,56 @@
 
 Für die Umstellung ([#361](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/361)). Entscheide und Grenzen: [ADR 0013](../adr/0013-documentation-host-login.md).
 
-Ohne die Einstellung `BIOCO_DOCS_HOST` liegt die Dokumentation unter `/dokumentation/`. So ist es auf Staging.
+Unter `bioco.ch/dokumentation/` bleibt die Dokumentation mit der gewohnten Anmeldung immer lesbar, vor, während und nach der Umstellung. Die Website und ihre `.htaccess` ändern sich nicht.
+
+## Was im Verzeichnis von docs.bioco.ch liegt
+
+| Datei | Herkunft |
+| --- | --- |
+| `index.php` | unverändert aus `wordpress/deploy/docs-host/` |
+| `.htaccess` | aus `wordpress/deploy/docs-host/`. Einen Block, den cPanel für die PHP-Version einträgt, stehen lassen |
+| `config.php` | von Hand auf dem Server, nicht im Repository: `<?php return '/absoluter/pfad/zu/wordpress';` |
+
+Der Pfad ist das Verzeichnis mit `wp-load.php`. Ohne `config.php` antwortet die Adresse mit 503. Ein Code-Release kopiert diese Dateien nicht: Ändert sich die Vorlage, neu kopieren.
 
 ## Vorher prüfen
 
-- Der Code ist in Produktion, Inhalte und Dateien sind übernommen und unter `/dokumentation/` geprüft. Dort leiten auch die alten Adressen schon weiter, zum Beispiel `/dokumentation/seo/strategie/`.
+- Der Code ist in Produktion, Inhalte und Dateien sind übernommen und unter `/dokumentation/` geprüft.
 - `WP_HOME` und `WP_SITEURL` sind feste Werte und hängen nicht vom aufgerufenen Host ab. `COOKIE_DOMAIN` ist nicht gesetzt.
 - Alter DNS-Wert und TTL sind notiert, die TTL ist gesenkt.
 
 ## Reihenfolge
 
-1. **Domain:** docs.bioco.ch im cPanel anlegen, mit demselben Webverzeichnis und derselben PHP-Version wie bioco.ch. Der DNS-Eintrag bleibt vorerst.
-2. **Zertifikat:** Es muss vor dem DNS-Wechsel installiert sein. Die automatische Ausstellung prüft in der Regel über HTTP und klappt erst danach. Vorher geht es mit einer Prüfung über einen TXT-Eintrag beim DNS-Anbieter.
-3. **Host-Regel:** Den Block erzeugen und in der `.htaccess` des Webverzeichnisses direkt nach `RewriteEngine On` einfügen, vor alle anderen Regeln. Vorher eine Kopie der Datei anlegen.
+1. **Verzeichnis, geschlossen:** docs.bioco.ch im cPanel mit einem **eigenen** Verzeichnis ausserhalb von `public_html` anlegen, nie mit dem Verzeichnis der Website. Gleiches cPanel-Konto und gleiche PHP-Version wie bioco.ch. `index.php` und `.htaccess` hineinkopieren und andere Dateien daraus entfernen, ausser `.well-known`. Der DNS-Eintrag bleibt vorerst.
+2. **Zertifikat** für docs.bioco.ch installieren. Die automatische Ausstellung prüft in der Regel über HTTP und klappt erst nach dem DNS-Wechsel. Vorher geht es mit einer Prüfung über einen TXT-Eintrag beim DNS-Anbieter. Danach prüfen, ob das Zertifikat gültig und die Adresse noch geschlossen ist:
 
    ```sh
-   python3 wordpress/scripts/generate-production-routing.py --docs-host docs.bioco.ch --docs-host-only
+   curl -i --resolve docs.bioco.ch:443:<IP-Adresse des Servers> https://docs.bioco.ch/
    ```
 
-   `--docs-front` nennt die `index.php` von WordPress aus Sicht des Webverzeichnisses. Vorgabe ist die Aufteilung von Produktion.
-4. **Einstellung:** `define('BIOCO_DOCS_HOST', 'docs.bioco.ch');` in `wp-config.php`, oberhalb von `wp-settings.php`. Ab jetzt leitet `bioco.ch/dokumentation/` auf docs.bioco.ch, also bis zum DNS-Wechsel auf die alte Seite. Schritte 4 bis 6 deshalb direkt nacheinander.
-5. **Prüfen vor dem DNS-Wechsel**, mit `curl --resolve docs.bioco.ch:443:<IP-Adresse des Servers>`:
+   Erwartet: kein Zertifikatsfehler, Status 503, `Cache-Control: private, no-store` und `X-Robots-Tag: noindex`.
+3. **Einstellung:** `define('BIOCO_DOCS_HOST', 'docs.bioco.ch');` in `wp-config.php`, oberhalb von `wp-settings.php`. Dann `config.php` anlegen. Unter `bioco.ch/dokumentation/` erscheint jetzt der Link «Auf docs.bioco.ch öffnen». Bis zum DNS-Wechsel führt er auf die alte Seite, Schritte 3 bis 5 deshalb am selben Tag.
+4. **Ganze Prüfung vor dem DNS-Wechsel:** Auf dem eigenen Rechner in der Hosts-Datei `<IP-Adresse des Servers> docs.bioco.ch` eintragen und im Browser prüfen, ohne Zertifikatswarnung:
 
-   | Adresse | Erwartet ohne Anmeldung |
+   | Schritt | Erwartet |
    | --- | --- |
-   | `/` und `/seo/strategie/` | 302 nach `https://bioco.ch/dokumentation/konto/anmelden/` |
-   | `/wp-login.php`, `/wp-json/`, `/wp-includes/css/dashicons.css`, `/wp-admin/load-styles.php` | 404 |
+   | Privates Fenster, `/seo/strategie/` | Anmeldung auf bioco.ch, danach die Seite «Strategie» |
+   | Zwei Seiten in zwei Tabs, dann anmelden | Beide Tabs landen auf ihrer Seite |
+   | Seite mit Bild, Datei öffnen | Bild sichtbar, Datei öffnet |
+   | Adresse der Datei in einem neuen privaten Fenster | Anmeldung, keine Datei |
+   | «Bearbeiten» | Editor auf bioco.ch |
+   | «Abmelden» auf docs.bioco.ch, danach auf bioco.ch | Jedes Mal beide Seiten abgemeldet |
+   | `/wp-login.php`, `/wp-json/`, `/config.php`, `/wp-includes/css/dashicons.css` | 404 |
+   | `http://docs.bioco.ch/` | Führt auf https. Kommt «Keine sichere Verbindung», meldet der Server HTTPS nicht an PHP: nicht umstellen |
    | `/robots.txt` | `Disallow: /` |
 
-   Die beiden letzten Adressen der zweiten Zeile zeigen, ob die Host-Regel wirkt. bioco.ch, Login und Formulare kurz gegenprüfen.
-6. **DNS-Eintrag** wechseln.
-7. **Prüfen im Browser:** Anmelden, alte Adresse mit und ohne Schrägstrich, Bild, Bearbeiten, Abmelden auf beiden Seiten, privates Fenster.
+   Dieselbe Seite mit zwei Konten hintereinander aufrufen und abgemeldet nochmals: Kein Cache darf eine Seite ausliefern. Danach bioco.ch, Login und Formulare kurz gegenprüfen.
+5. **DNS-Eintrag** wechseln und den Eintrag in der Hosts-Datei entfernen.
+6. **Nach dem Wechsel** die Tabelle nochmals durchgehen, auch auf einem Gerät ohne Hosts-Eintrag, und die automatische Erneuerung des Zertifikats im cPanel prüfen.
 
 ## Zurück
 
-- DNS-Eintrag zurückstellen und die Zeile in `wp-config.php` entfernen. Die Dokumentation liegt sofort wieder unter `/dokumentation/`. Gespeicherte Seiten ändern sich dabei nicht.
-- Danach den Block der Host-Regel und die Domain entfernen, nicht vorher: Ohne die Einstellung zeigt docs.bioco.ch die Website.
+1. `config.php` entfernen oder umbenennen. docs.bioco.ch antwortet sofort mit 503, die Dokumentation bleibt unter `bioco.ch/dokumentation/` lesbar.
+2. Die Zeile `BIOCO_DOCS_HOST` aus `wp-config.php` entfernen. Der Link verschwindet. Gespeicherte Seiten ändern sich nicht.
+3. Den DNS-Eintrag auf den alten Wert stellen.
+4. Verzeichnis und Domain geschlossen stehen lassen, bis die TTL abgelaufen ist. Bis dahin kommen noch Anfragen an, die sonst eine andere Site des Servers beantworten könnte.

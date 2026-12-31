@@ -125,7 +125,7 @@ function bioco_docs_content(WP_Post $page): array {
         $headings[$anchor] = $text;
         return $known ? $match[0] : '<h2 id="' . esc_attr($anchor) . '"' . $match[1] . '>' . $match[2] . '</h2>';
     }, $html) ?? $html;
-    return [$html, $headings];
+    return [bioco_docs_host_links($html), $headings];
 }
 
 /** Empties other blocks in place, so the inner order of their parent stays intact. */

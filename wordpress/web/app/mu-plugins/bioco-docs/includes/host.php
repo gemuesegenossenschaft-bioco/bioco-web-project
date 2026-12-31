@@ -1,15 +1,17 @@
 <?php
 /**
- * The own host of the documentation, for example docs.bioco.ch. It leads to the same
- * WordPress. BIOCO_DOCS_HOST in wp-config.php or in the environment names it. Without a
- * valid value nothing here has any effect, and the documentation stays under /dokumentation/.
+ * The own host of the documentation, for example docs.bioco.ch. Its document root contains
+ * only wordpress/deploy/docs-host, which marks its requests with BIOCO_DOCS_ENTRY and loads
+ * this WordPress. BIOCO_DOCS_HOST in wp-config.php or in the environment names the host. Both
+ * are needed. The documentation under /dokumentation/ of the main site stays readable anyway.
  */
 
 if (!defined('ABSPATH')) exit;
 
 /** __Host-: browsers accept such a cookie only as Secure, for the whole host and for no other. */
 const BIOCO_DOCS_SESSION_COOKIE = '__Host-bioco-docs';
-const BIOCO_DOCS_STATE_COOKIE = '__Host-bioco-docs-login';
+/** One for each login that has begun, followed by the start of the hash that names it. */
+const BIOCO_DOCS_STATE_COOKIE = '__Host-bioco-docs-login-';
 
 function bioco_docs_host_setting() {
     if (defined('BIOCO_DOCS_HOST')) return BIOCO_DOCS_HOST;
@@ -28,8 +30,7 @@ function bioco_docs_host_problem(): string {
     }
     $own = array_map(static fn($url) => preg_replace('/^www\./', '', strtolower((string) parse_url((string) $url, PHP_URL_HOST))),
         [home_url('/'), get_option('home'), get_option('siteurl')]);
-    return in_array(preg_replace('/^www\./', '', bioco_docs_host_name($host)), $own, true)
-        ? 'BIOCO_DOCS_HOST nennt die Adresse der Website selbst.' : '';
+    return in_array(preg_replace('/^www\./', '', bioco_docs_host_name($host)), $own, true) ? 'BIOCO_DOCS_HOST nennt die Adresse der Website selbst.' : '';
 }
 
 /** Valid host in lower case, or '' if the documentation has none. The port is for local tests. */
@@ -42,10 +43,15 @@ function bioco_docs_host_name(string $host): string {
     return strtolower(rtrim((string) preg_replace('/:\d*$/', '', trim($host)), '.'));
 }
 
-function bioco_docs_on_host(): bool {
+/** Whether the request names the own host, whichever way it came in. */
+function bioco_docs_names_host(): bool {
     $host = bioco_docs_host();
     $requested = $_SERVER['HTTP_HOST'] ?? '';
     return $host !== '' && is_string($requested) && bioco_docs_host_name($requested) === bioco_docs_host_name($host);
+}
+
+function bioco_docs_on_host(): bool {
+    return defined('BIOCO_DOCS_ENTRY') && bioco_docs_names_host();
 }
 
 /**
@@ -58,35 +64,46 @@ function bioco_docs_host_base($url) {
 }
 
 /**
- * First look at every request that reaches WordPress on the own host, before themes and other
- * plugins load. Whatever is not the documentation ends here, and what remains carries only
- * the arguments and cookies of the documentation. Files and PHP scripts that the web server
- * answers without WordPress are up to its host rule, see ADR 0013.
+ * First look at every request, before themes and other plugins load. On the own host whatever
+ * is not the documentation ends here, and what remains carries only the arguments and cookies
+ * of the documentation. The way in and the name must fit together: neither opens anything alone.
  */
 add_action('muplugins_loaded', 'bioco_docs_host_gate', PHP_INT_MIN);
 function bioco_docs_host_gate(): void {
-    if (!bioco_docs_on_host() || (defined('WP_CLI') && WP_CLI)) return;
+    if (!defined('BIOCO_DOCS_ENTRY')) {
+        // The name leads to the document root of the main site, which must not appear under it.
+        if (bioco_docs_names_host() && !(defined('WP_CLI') && WP_CLI)) bioco_docs_host_text(404, 'Nicht gefunden.');
+        return;
+    }
+    if (!bioco_docs_on_host()) bioco_docs_closed();
     $uri = (string) ($_SERVER['REQUEST_URI'] ?? '');
     $path = parse_url('http://host/' . ltrim($uri, '/'), PHP_URL_PATH);
     $path = is_string($path) ? '/' . ltrim(rawurldecode($path), '/') : '/.';
-    bioco_docs_headers();
-    // Only the front controller sets this. Login, administration, admin-ajax and cron do not.
-    $front = defined('WP_USE_THEMES') && WP_USE_THEMES;
-    if ($front && $path === '/robots.txt') bioco_docs_host_text(200, "User-agent: *\nDisallow: /\n");
-    if (!$front || bioco_docs_is_foreign_path($path)) bioco_docs_host_text(404, 'Nicht gefunden.');
+    if ($path === '/robots.txt') bioco_docs_host_text(200, "User-agent: *\nDisallow: /\n");
+    if (bioco_docs_is_foreign_path($path)) bioco_docs_host_text(404, 'Nicht gefunden.');
     $method = $_SERVER['REQUEST_METHOD'] ?? '';
-    if (!in_array($method, ['GET', 'HEAD'], true) && !($method === 'POST' && trim($path, '/') === 'konto/abmelden')) {
-        bioco_docs_host_text(405, 'Nicht erlaubt.');
-    }
-    if (!is_ssl()) {
-        header('Location: https://' . bioco_docs_host() . '/' . ltrim($uri, '/'));
-        bioco_docs_host_text(302, '');
-    }
-    $_GET = array_intersect_key($_GET, array_flip(['suche', 'seite', 'code']));
-    $_POST = array_intersect_key($_POST, array_flip(['token']));
+    $form = $method === 'POST' && in_array(trim($path, '/'), ['konto/anmelden', 'konto/abmelden'], true);
+    if (!$form && !in_array($method, ['GET', 'HEAD'], true)) bioco_docs_host_text(405, 'Nicht erlaubt.');
+    if (BIOCO_DOCS_ENTRY !== 'https') bioco_docs_host_https($uri, $form);
+    $_GET = array_intersect_key($_GET, array_flip(['suche', 'seite']));
+    $_POST = array_intersect_key($_POST, array_flip(['token', 'code']));
     $_REQUEST = $_GET;
-    $_COOKIE = array_intersect_key($_COOKIE, array_flip([BIOCO_DOCS_SESSION_COOKIE, BIOCO_DOCS_STATE_COOKIE]));
+    $_COOKIE = array_filter($_COOKIE, static fn($name) => $name === BIOCO_DOCS_SESSION_COOKIE || str_starts_with((string) $name, BIOCO_DOCS_STATE_COOKIE), ARRAY_FILTER_USE_KEY);
     $_FILES = [];
+}
+
+/** One redirect with a mark. If that did not help, a proxy hides the connection, and the next one would not help either. */
+function bioco_docs_host_https(string $uri, bool $form): void {
+    if ($form || isset($_GET['sicher'])) {
+        bioco_docs_message(400, 'Keine sichere Verbindung', 'Der Server meldet keine verschlüsselte Verbindung. Die Dokumentation ist nur über https erreichbar.');
+    }
+    header('Location: https://' . bioco_docs_host() . '/' . ltrim($uri, '/') . (str_contains($uri, '?') ? '&' : '?') . 'sicher=1');
+    bioco_docs_host_text(302, '');
+}
+
+/** Called by the front controller of the own host after WordPress has loaded. Never returns there. */
+function bioco_docs_serve(): void {
+    if (bioco_docs_on_host()) bioco_docs_answer(true);
 }
 
 /** Paths of WordPress and of files. Pages have neither, so this does not tell which pages exist. */
@@ -96,9 +113,32 @@ function bioco_docs_is_foreign_path(string $path): bool {
 }
 
 function bioco_docs_host_text(int $status, string $text): void {
+    bioco_docs_headers();
     status_header($status);
     header('Content-Type: text/plain; charset=UTF-8');
     exit($text);
+}
+
+/**
+ * Stored links name the main site or have no host. On the own host they lead to the page
+ * there, and links to the website still lead to the website.
+ */
+function bioco_docs_host_links(string $html): string {
+    if (!bioco_docs_on_host()) return $html;
+    $site = untrailingslashit(home_url());
+    $tags = new WP_HTML_Tag_Processor($html);
+    while ($tags->next_tag()) {
+        foreach (['href', 'src'] as $name) {
+            $url = $tags->get_attribute($name);
+            if (!is_string($url)) continue;
+            if (preg_match('#^/(?!/)#', $url)) $url = $site . $url;
+            if (preg_match('#^' . preg_quote($site, '#') . '/dokumentation(?:/(.*)|(?=[?\#])(.*)|)$#Ds', $url, $match)) {
+                $url = bioco_docs_url() . ($match[1] ?? '') . ($match[2] ?? '');
+            }
+            if ($url !== $tags->get_attribute($name)) $tags->set_attribute($name, $url);
+        }
+    }
+    return $tags->get_updated_html();
 }
 
 /**

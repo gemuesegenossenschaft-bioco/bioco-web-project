@@ -28,7 +28,7 @@ $sections = bioco_docs_by_section($pages);
         <button>Suchen</button>
     </form>
     <a href="<?php echo esc_url(admin_url('post-new.php?post_type=' . BIOCO_DOCS_TYPE)); ?>">Neue Seite</a>
-    <?php bioco_docs_logout_control(); ?>
+    <?php bioco_docs_account_links(); ?>
 </header>
 <div class="layout">
 <main id="inhalt">

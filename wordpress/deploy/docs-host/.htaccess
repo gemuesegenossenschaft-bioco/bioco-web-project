@@ -1,0 +1,7 @@
+# Own document root of docs.bioco.ch (ADR 0013). Every request goes to index.php.
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+RewriteEngine On
+# The checks for the certificate are files that the hosting puts here.
+RewriteRule ^\.well-known/(?:acme-challenge|pki-validation|cpanel-dcv)/[\w.-]+$ - [END]
+RewriteRule ^ index.php [END]

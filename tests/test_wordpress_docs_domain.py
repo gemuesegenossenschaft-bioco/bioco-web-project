@@ -1,17 +1,17 @@
 """The documentation on its own host with the accounts of the main site (#358).
 
-Two hostnames, TLS, real HTTP. `Browser` keeps cookies per host. Every refusal is checked
-beside the same request that succeeds.
+Two hostnames with a document root each, TLS, real HTTP. `Browser` keeps cookies per host.
+Every refusal is checked beside the same request that succeeds.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
 import re
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from wordpress_docs_hosts import DOCS, MAIN, SESSION, STATE, Browser, two_hosts
-from wordpress_docs_site import PASSWORD, ROLES, create, unavailable
+from wordpress_docs_hosts import DOCS, MAIN, SESSION, STATE, Browser, handover, two_hosts
+from wordpress_docs_site import PASSWORD, ROLES, Client, create, unavailable
 
 site = pytest.fixture(scope='module')(two_hosts)
 TEXT = '<!-- wp:paragraph --><p>Streng intern</p><!-- /wp:paragraph -->'
@@ -30,7 +30,7 @@ def pages(site):
 def refused(response):
     """No session came out of it and nothing internal is in the answer."""
     assert response.status == 400 and not response.location, (response.status, response.location)
-    assert SESSION not in str(response.headers) and 'Streng intern' not in response.text
+    assert SESSION + '=' not in str(response.headers) and 'Streng intern' not in response.text
     assert 'Anmeldung' in response.text and 'no-store' in response.headers['Cache-Control']
     return True
 
@@ -45,7 +45,7 @@ def test_login_on_the_main_site_leads_to_the_requested_page(site, pages, role):
     after_login = browser.login(role, parse_qs(urlsplit(way[-1]).query)['redirect_to'][0])
     page, way = browser.follow(after_login)
     assert way[-1] == site.docs + '/giessplan/' and page.status == 200 and 'Streng intern' in page.text
-    assert 'code=' not in way[-1] and browser.cookie(STATE) is None
+    assert not any('code' in address for address in way) and not browser.states()
     # The next page needs no detour.
     assert browser.docs('/strategie/').status == 200
 
@@ -59,9 +59,10 @@ def test_existing_login_continues_without_a_password(site, pages):
 
 def test_cookies_belong_to_the_docs_host_alone(site, pages):
     browser = site.client('administrator')
-    headers = [browser.docs('/').headers, browser.get(browser.code_address()).headers]
+    headers = [browser.docs('/').headers, browser.redeem(browser.code()).headers]
     cookies = [value for header in headers for value in header.get_all('Set-Cookie') or []]
-    assert {value.split('=')[0] for value in cookies} == {SESSION, STATE}
+    names = {value.split('=')[0] for value in cookies}
+    assert SESSION in names and all(name == SESSION or re.fullmatch(STATE + '[a-f0-9]{16}', name) for name in names)
     for value in cookies:
         attributes = {part.strip().lower() for part in value.split(';')[1:]}
         assert {'secure', 'httponly', 'samesite=lax', 'path=/'} <= attributes
@@ -79,7 +80,8 @@ def test_the_docs_cookie_is_no_login_on_the_main_site(site, pages):
     stranger = site.client()
     cookie = '; '.join(f'{name}={value}' for name in names)
     assert stranger.get('/wp-admin/', Cookie=cookie).status == 302
-    assert stranger.get('/dokumentation/datei/1/', Cookie=cookie).status == 302
+    assert stranger.get('/dokumentation/giessplan/', Cookie=cookie).status == 302
+    assert stranger.get('/dokumentation/giessplan/', Cookie='; '.join(f'{name}={hashes[name]}' for name in hashes)).status == 200
     assert stranger.get('/wp-json/wp/v2/users/me', Cookie=cookie).status == 401
     # The other way round the login of WordPress is no session of the documentation.
     main = '; '.join(f'{name}={value}' for name, value in hashes.items())
@@ -89,13 +91,13 @@ def test_the_docs_cookie_is_no_login_on_the_main_site(site, pages):
 
 def test_a_code_works_once(site, pages):
     browser = site.client('subscriber')
-    address = browser.code_address('/giessplan/')
-    state = f'{STATE}={browser.cookie(STATE).value}'
-    first = browser.get(address)
+    code = browser.code('/giessplan/')
+    state = '; '.join(browser.states())
+    first = browser.redeem(code)
     assert first.status == 302 and first.location == site.docs + '/giessplan/'
-    assert refused(site.client().get(address, Cookie=state))
+    assert refused(site.client().redeem(code, Cookie=state))
     # In the browser that is signed in already, the back button does no harm.
-    assert browser.get(address).location == site.docs + '/'
+    assert browser.redeem(code).location == site.docs + '/'
 
 
 @pytest.mark.parametrize('engine', ['MyISAM', 'InnoDB'])
@@ -110,10 +112,10 @@ def test_parallel_redemption_gives_one_session(site, pages, engine):
         overlaps = 0
         for _ in range(10):
             log.write_text('')
-            address = browser.code_address()
-            state = f'{STATE}={browser.cookie(STATE).value}'
+            code = browser.code()
+            state = '; '.join(browser.states())
             with ThreadPoolExecutor(3) as pool:
-                answers = list(pool.map(lambda _: site.client().get(address, Cookie=state), range(3)))
+                answers = list(pool.map(lambda _: site.client().redeem(code, Cookie=state), range(3)))
             assert sorted(answer.status for answer in answers) == [302, 400, 400]
             assert sum(SESSION + '=' in str(answer.headers) for answer in answers) == 1
             # The test server may put two requests in one queue. Those did not compete.
@@ -127,21 +129,21 @@ def test_parallel_redemption_gives_one_session(site, pages, engine):
 
 def test_a_code_expires_after_a_minute_and_is_removed(site, pages):
     browser = site.client('subscriber')
-    address = browser.code_address()
+    code = browser.code()
     row = site.sql("SELECT umeta_id id, meta_value v, UNIX_TIMESTAMP() now FROM wp_usermeta WHERE meta_key LIKE 'bioco\\_docs\\_code\\_%'")[-1]
     expires, rest = row['v'].split('|', 1)
     assert 50 <= int(expires) - int(row['now']) <= 60
     site.sql(f"UPDATE wp_usermeta SET meta_value = CONCAT(UNIX_TIMESTAMP() - 1, SUBSTRING(meta_value, 11)) WHERE umeta_id = {row['id']}")
-    assert refused(browser.get(address))
+    assert refused(browser.redeem(code))
     # An expired code that nobody hands in disappears with the next login.
-    browser.code_address()
+    browser.code()
     site.sql("UPDATE wp_usermeta SET meta_value = CONCAT(UNIX_TIMESTAMP() - 1, SUBSTRING(meta_value, 11)) WHERE meta_key LIKE 'bioco\\_docs\\_code\\_%'")
-    browser.code_address()
+    browser.code()
     assert len(site.sql("SELECT 1 FROM wp_usermeta WHERE meta_key LIKE 'bioco\\_docs\\_code\\_%'")) == 1
 
 
 def test_the_code_is_stored_hashed(site, pages):
-    code = parse_qs(urlsplit(site.client('subscriber').code_address()).query)['code'][0]
+    code = site.client('subscriber').code()
     assert re.fullmatch('[a-f0-9]{64}', code)
     rows = json.dumps(site.sql('SELECT meta_key, meta_value FROM wp_usermeta') + site.sql('SELECT option_name, option_value FROM wp_options'))
     assert code not in rows and 'bioco_docs_code_' in rows
@@ -149,29 +151,41 @@ def test_the_code_is_stored_hashed(site, pages):
 
 def test_a_code_is_bound_to_the_browser_that_asked(site, pages):
     attacker, victim = site.client('editor'), site.client()
-    address = attacker.code_address('/giessplan/')
-    assert refused(victim.get(address))  # no state at all
+    assert refused(victim.redeem(attacker.code('/giessplan/')))  # no state at all
     victim.docs('/')
-    address = attacker.code_address('/giessplan/')
-    assert refused(victim.get(address))  # a state of its own
+    code = attacker.code('/giessplan/')
+    assert refused(victim.redeem(code))  # a state of its own
     assert victim.cookie(SESSION) is None
-    assert refused(attacker.get(address))  # the attempt has used it up
+    assert refused(attacker.redeem(code))  # the attempt has used it up
 
 
 def test_a_foreign_code_does_not_replace_a_session(site, pages):
     victim = site.client('subscriber')
     victim.open_docs()
     before = victim.cookie(SESSION).value
-    answer = victim.get(site.client('editor').code_address('/giessplan/'))
+    answer = victim.redeem(site.client('editor').code('/giessplan/'))
     assert answer.location == site.docs + '/' and victim.cookie(SESSION).value == before
 
 
-def test_two_tabs_may_sign_in_at_the_same_time(site, pages):
+def test_every_tab_gets_its_own_page(site, pages):
+    """Session restore opens several pages at once. They all go through the login."""
     browser = site.client('subscriber')
-    first, second = browser.code_address('/giessplan/'), browser.code_address('/strategie/')
-    assert browser.get(second).location == site.docs + '/strategie/'
-    assert browser.get(first).location.startswith(site.docs + '/')
-    assert browser.docs('/giessplan/').status == 200
+    paths = ['/giessplan/', '/strategie/', '/?suche=streng', '/seoplan/']
+    asked = [browser.docs(path) for path in paths]
+    codes = [handover(browser.get(answer.location))[1]['code'] for answer in asked]
+    for path, code in reversed(list(zip(paths, codes))):
+        assert browser.redeem(code).location == site.docs + path
+    assert browser.docs('/giessplan/').status == 200 and not browser.states()
+
+
+def test_the_number_of_open_logins_is_bounded(site, pages):
+    browser = site.client('subscriber')
+    first = browser.docs('/giessplan/')
+    for _ in range(12):
+        last = browser.docs('/strategie/')
+    assert len(browser.states()) == 5
+    assert browser.redeem(handover(browser.get(last.location))[1]['code']).location == site.docs + '/strategie/'
+    assert browser.redeem(handover(browser.get(first.location))[1]['code']).location == site.docs + '/'
 
 
 @pytest.mark.parametrize('target', [
@@ -182,8 +196,9 @@ def test_targets_stay_on_the_docs_host(site, pages, target):
     ask = browser.docs('/')
     query = parse_qs(urlsplit(ask.location).query)
     issued = browser.get('/dokumentation/konto/anmelden/?' + urlencode({'zustand': query['zustand'][0], 'ziel': target}))
-    assert issued.location.startswith(site.docs + '/konto/anmelden/?code=')
-    answer = browser.get(issued.location)
+    address, fields = handover(issued)
+    assert address == site.docs + '/konto/anmelden/' and set(fields) == {'code'} and 'evil' not in issued.text
+    answer = browser.redeem(fields['code'])
     assert answer.location == site.docs + '/' and answer.headers.get('X-Test') is None
 
 
@@ -202,19 +217,25 @@ def test_a_request_without_a_valid_state_gets_no_code(site, pages):
         assert refused(browser.get('/dokumentation/konto/anmelden/?' + urlencode({'zustand': state, 'ziel': '/'})))
     assert refused(browser.get('/dokumentation/konto/anmelden/?zustand[]=x&ziel[]=y'))
     for code in ('', 'x', "' OR 1=1 --", '%', 'a' * 64):
-        assert refused(browser.docs('/konto/anmelden/?' + urlencode({'code': code})))
-    assert refused(browser.docs('/konto/anmelden/?code[]=x'))
+        assert refused(browser.redeem(code))
+    assert refused(browser.request('POST', site.docs + '/konto/anmelden/', {'code[]': 'x'}))
+    # Not from an address, where a log would keep it.
+    assert refused(browser.docs('/konto/anmelden/?code=' + browser.code()))
 
 
-def test_the_code_stays_out_of_referrers_and_caches(site, pages):
+def test_the_code_stays_out_of_addresses_and_caches(site, pages):
     browser = site.client('subscriber')
     ask = browser.docs('/')
     issued = browser.get(ask.location)
-    redeemed = browser.get(issued.location)
+    code = handover(issued)[1]['code']
+    redeemed = browser.redeem(code)
     for response in (ask, issued, redeemed):
-        assert response.status == 302 and response.text == ''
         assert response.headers.get_all('Referrer-Policy') == ['no-referrer'] and 'no-store' in response.headers['Cache-Control']
-    assert parse_qs(urlsplit(issued.location).query)['code'][0] not in redeemed.location
+        assert code not in str(response.headers)
+    log = (site.root.parent / 'access.log').read_text()
+    assert '/konto/anmelden/' in log and code not in log
+    # Without JavaScript a button hands it in.
+    assert '<button>' in issued.text and 'noindex' in issued.headers['X-Robots-Tag']
 
 
 def test_blocked_cookies_end_in_a_message_and_not_in_a_loop(site, pages):
@@ -222,7 +243,7 @@ def test_blocked_cookies_end_in_a_message_and_not_in_a_loop(site, pages):
     main = '; '.join(f'{cookie.name}={cookie.value}' for cookie in signed_in.jar)
     ask = site.client().docs('/giessplan/')
     issued = site.client().get(ask.location, Cookie=main)
-    end = site.client().get(issued.location)
+    end = site.client().redeem(handover(issued)[1]['code'])
     assert refused(end) and 'Cookies' in end.text and f'href="{site.docs}/"' in end.text
 
 
@@ -232,6 +253,7 @@ def test_logout_on_the_main_site_ends_both(site, pages):
     browser = site.client('subscriber')
     browser.open_docs()
     held = f'{SESSION}={browser.cookie(SESSION).value}'
+    assert site.client().docs('/giessplan/', Cookie=held).status == 200
     confirm = browser.get('/wp-login.php?action=logout').text
     browser.get(re.search(r'href="([^"]*action=logout[^"]*)"', confirm)[1].replace('&amp;', '&'))
     assert browser.docs('/giessplan/').status == 302
@@ -261,7 +283,7 @@ def test_foreign_pages_cannot_log_out(site, pages):
     foreign = re.search(r'name="token" value="([a-f0-9]{64})"', other.open_docs().text)[1]
     for data in ({}, {'token': 'x'}, {'token': foreign}, {'token[]': 'x'}):
         assert browser.request('POST', site.docs + '/konto/abmelden/', data).status == 403
-    assert browser.docs('/konto/abmelden/').status == 404
+    assert browser.docs('/konto/abmelden/').status == 404 and browser.docs('/?token=' + foreign).status == 200
     assert browser.docs('/').status == 200 and browser.get('/wp-admin/profile.php').status == 200
 
 
@@ -275,11 +297,11 @@ def test_every_end_of_the_main_session_ends_the_documentation(site, pages):
                 "require_once ABSPATH . 'wp-admin/includes/user.php'; wp_delete_user($user->ID);"):
         browser, waiting = site.client('wechsel'), site.client('wechsel')
         browser.open_docs()
-        address = waiting.code_address()
+        code = waiting.code()
         assert browser.docs('/').status == 200
         site.php(user + end)
         assert browser.docs('/').status == 302, end
-        assert refused(waiting.get(address)), end
+        assert refused(waiting.redeem(code)), end
 
 
 def test_a_changed_cookie_is_worthless(site, pages):
@@ -299,7 +321,8 @@ def site_paths(pages):
             '/wp-admin/admin-ajax.php?action=rest-nonce', '/wp-admin/admin-post.php', '/wp-json/', '/wp-json/wp/v2/posts',
             f'/wp-json/wp/v2/bioco-docs/{number}', '/xmlrpc.php', '/wp-cron.php', '/wp-signup.php', '/wp-activate.php',
             '/wp-trackback.php', '/wp-links-opml.php', '/wp-mail.php', '/index.php/wp-json/', '/sitemap.xml', '/wp-sitemap.xml', '/sitemap_index.xml',
-            '/favicon.ico', '/wp-content/uploads/x.php', '/uploads/x.pdf', '/.env', '/WP-JSON/', '/wp-login.php/giessplan/', '/%77p-json/']
+            '/favicon.ico', '/wp-content/uploads/x.php', '/uploads/x.pdf', '/.env', '/WP-JSON/', '/wp-login.php/giessplan/', '/%77p-json/', '/config.php', '/index.php', '/wp-includes/css/dashicons.css', '/wp-admin/load-styles.php?c=0&load=common', '/readme.html',
+            '/wp-comments-post.php', '/x/y.php', '/.htaccess']
 
 
 @pytest.mark.parametrize('role', [None, 'administrator'])
@@ -312,25 +335,117 @@ def test_nothing_else_of_the_site_answers(site, pages, role):
             answer = browser.request(method, site.docs + path, {} if method == 'POST' else None)
             assert answer.status == 404 and answer.text == 'Nicht gefunden.' and not answer.location, (method, path, answer.status)
             assert 'noindex' in answer.headers['X-Robots-Tag'] and 'no-store' in answer.headers['Cache-Control']
-    # A script of its own whose address does not show that it is one.
-    (site.root / 'anwendung').mkdir(exist_ok=True)
-    (site.root / 'anwendung/index.php').write_text("<?php require dirname(__DIR__) . '/wp-load.php'; echo 'Anwendung';")
-    assert browser.get('/anwendung/').text == 'Anwendung' and browser.docs('/anwendung/').text == 'Nicht gefunden.'
-    # This one refuses GET by itself, before it loads WordPress.
-    assert browser.docs('/wp-comments-post.php').status == 405
-    assert browser.request('POST', site.docs + '/wp-comments-post.php', {'comment_post_ID': 1}).status == 404
     # The same paths do answer on the main site.
-    assert browser.get('/wp-json/').status == 200 and browser.get('/wp-login.php').status == 200
+    assert browser.get('/wp-includes/css/dashicons.css').status == 200 and browser.get('/wp-login.php').status == 200
 
 
-def test_what_never_reaches_wordpress_is_up_to_the_host_rule(site, pages):
-    """Documents the limit. test_wordpress_production_routing.py checks the rule that closes it."""
-    visitor = site.client()
-    assert visitor.docs('/wp-includes/css/dashicons.css').status == 200
-    assert visitor.docs('/wp-admin/load-styles.php?c=0&load=common').status == 200
-    for path in ('/wp-includes/css/dashicons.css', '/wp-admin/load-styles.php?c=0&load=common'):
-        # With the rule the web server hands the unchanged address to index.php.
-        assert visitor.docs('/index.php' + path).status == 404
+def closed(response):
+    """The state of the docs host without a complete setup."""
+    assert response.status == 503 and not response.location and not response.headers.get('Set-Cookie'), (response.status, response.location, response.text[:500])
+    assert 'no-store' in response.headers['Cache-Control'] and 'noindex' in response.headers['X-Robots-Tag']
+    assert MAIN not in response.text and 'bioco_' not in response.text and '/tmp/' not in response.text and 'wp-' not in response.text
+    return True
+
+
+def test_the_docs_host_is_closed_until_everything_is_in_place(site, pages):
+    paths = ('/', '/giessplan/', '/wp-login.php', '/robots.txt', '/?p=1', '/feed/')
+    netloc, config = urlsplit(site.docs).netloc, site.entry / 'config.php'
+    admin = site.client('administrator')
+
+    def all_closed():
+        return all(closed(site.client().docs(path)) for path in paths) and closed(admin.request('POST', site.docs + '/konto/anmelden/', {'code': 'a' * 64}))
+
+    try:
+        config.unlink()  # as copied from the repository
+        assert all_closed()
+        for content in ('', '<?php return;', '<?php return [];', "<?php return '';", "<?php return 'wordpress';", "<?php return '/gibt/es/nicht';",
+                        f"<?php return '{site.root.parent}';", '<?php kaputt(', "<?php throw new Exception('x');"):
+            config.write_text(content)
+            assert all_closed(), content
+        site.open_entry()
+        assert site.client().docs('/').status == 302
+        # Setting missing, wrong or for another name.
+        for value in (None, '', 'docs', 'https://' + netloc, 'docs2.bioco.test', MAIN):
+            site.set_docs_host(value)
+            assert all_closed(), value
+        site.set_docs_host(netloc)
+        # A rollback to a release without the documentation.
+        with site.without_plugin():
+            assert all_closed()
+        loader = site.content / 'mu-plugins/bioco-mu-loader.php'
+        loader.rename(site.root.parent / 'loader')
+        assert all_closed()
+        (site.root.parent / 'loader').rename(loader)
+        # The loader of an older release does not name the plugin.
+        text = loader.read_text()
+        loader.write_text(text.replace("    'bioco-docs/bioco-docs.php',\n", ''))
+        assert all_closed()
+        loader.write_text(text)
+        broken = site.content / 'mu-plugins/kaputt.php'
+        broken.write_text('<?php gibt_es_nicht();')
+        assert all_closed()
+        broken.unlink()
+        for path in paths:
+            visitor = site.client()
+            assert closed(visitor.docs(path, Host='www.' + netloc)) and closed(visitor.docs(path, Host='127.0.0.1'))
+    finally:
+        site.open_entry()
+        site.set_docs_host(netloc)
+    assert admin.open_docs('/giessplan/').status == 200
+
+
+def test_a_missing_database_shows_nothing(site, pages):
+    try:
+        site.set_docs_host(urlsplit(site.docs).netloc, DB_NAME='gibt_es_nicht')
+        answer = site.client().docs('/')
+        assert answer.status in (500, 503) and not answer.location and 'gibt_es_nicht' not in answer.text
+        assert 'no-store' in answer.headers['Cache-Control'] and 'noindex' in answer.headers['X-Robots-Tag']
+    finally:
+        site.set_docs_host(urlsplit(site.docs).netloc)
+
+
+def test_the_docs_name_never_opens_the_main_site(site, pages):
+    """If DNS or the hosting lead the name to the document root of the website."""
+    port = urlsplit(site.docs).port
+    admin = site.client('administrator')
+    for visitor in (site.client(), admin):
+        for host in (f'{DOCS}:{port}', DOCS.upper(), DOCS + '.', DOCS + ':1'):
+            for path in ('/', '/giessplan/', '/dokumentation/', '/dokumentation/konto/anmelden/', '/wp-login.php', '/wp-admin/', '/wp-json/', '/feed/', '/robots.txt'):
+                answer = visitor.get(path, Host=host)
+                assert (answer.status, answer.text, answer.location) == (404, 'Nicht gefunden.', None), (host, path)
+    assert admin.get('/wp-admin/').status == 200
+
+
+def test_page_caches_get_no_say(site, pages):
+    """The cache of a plugin answers before WordPress loads its plugins."""
+    dropin = site.content / 'advanced-cache.php'
+    dropin.write_text("<?php header('X-Cache-Dropin: 1'); if ($_SERVER['REQUEST_URI'] === '/giessplan/') exit('Aus dem Cache');")
+    try:
+        site.set_docs_host(urlsplit(site.docs).netloc, WP_CACHE=True)
+        assert site.client().get('/').headers['X-Cache-Dropin'] == '1'
+        browser = site.client('subscriber')
+        page = browser.open_docs('/giessplan/')
+        assert 'Streng intern' in page.text and page.headers.get('X-Cache-Dropin') is None
+        assert page.headers['X-LiteSpeed-Cache-Control'] == 'no-cache' and page.headers['Vary'] == 'Cookie'
+    finally:
+        dropin.unlink()
+        site.set_docs_host(urlsplit(site.docs).netloc)
+
+
+def test_both_entries_see_the_same_installation(site, pages):
+    """The file storage (#356) is named after these two values."""
+    probe = site.content / 'mu-plugins/probe.php'
+    probe.write_text("<?php header('X-Installation: ' . md5(ABSPATH . get_option('siteurl') . WP_CONTENT_DIR));")
+    link = site.root.parent / 'verweis'
+    try:
+        link.symlink_to(site.root)
+        site.open_entry(link)
+        values = {answer.headers['X-Installation'] for answer in (site.client().get('/'), site.client().docs('/'))}
+        assert len(values) == 1 and None not in values
+    finally:
+        link.unlink()
+        probe.unlink()
+        site.open_entry()
 
 
 def test_other_routes_of_the_site_do_not_answer(site, pages):
@@ -345,7 +460,7 @@ def test_other_routes_of_the_site_do_not_answer(site, pages):
     for query in (f'p={post["id"]}', 's=Offener', 'feed=rss2', 'rest_route=/wp/v2/posts', 'preview=true', 'page_id=2', 'author=1', 'robots=1',
                   'sitemap=1', 'bioco_unsubscribe=1&token=x', 'et_fb=1', 'wc-ajax=x', 'doing_wp_cron=1', 'customize_changeset_uuid=x'):
         assert re.sub('[a-f0-9]{64}', '', editor.docs('/?' + query).text) == overview, query
-    for method in ('POST', 'PUT', 'DELETE', 'OPTIONS'):
+    for method in ('POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'):
         assert editor.request(method, site.docs + '/giessplan/', {}).status == 405
 
 
@@ -355,7 +470,7 @@ def test_the_docs_host_is_closed_to_search_engines(site, pages):
     assert robots.status == 200 and robots.text == 'User-agent: *\nDisallow: /\n' and robots.headers['Content-Type'].startswith('text/plain')
     reader = site.client('subscriber')
     page = reader.open_docs('/giessplan/')
-    for answer in (page, visitor.docs('/giessplan/'), visitor.docs('/konto/anmelden/?code=x'), reader.docs('/fehlt/'), visitor.docs('/wp-admin/')):
+    for answer in (page, visitor.docs('/giessplan/'), visitor.docs('/konto/anmelden/'), reader.docs('/fehlt/'), visitor.docs('/wp-admin/')):
         assert answer.headers['X-Robots-Tag'] == 'noindex, nofollow, noarchive'
         assert answer.headers.get_all('Cache-Control') == ['private, no-store, no-cache, must-revalidate, max-age=0']
         assert not answer.headers.get('Link') and not answer.headers.get('X-Pingback')
@@ -371,14 +486,37 @@ def test_editing_stays_on_the_main_site(site, pages):
     assert all(link.startswith((site.docs + '/', site.base + '/wp-admin/')) for link in links), links
 
 
-def test_the_main_site_sends_readers_to_the_docs_host(site, pages):
-    for browser in (site.client(), site.client('subscriber')):
-        for path, target in (('/dokumentation', '/'), ('/dokumentation/', '/'), ('/dokumentation/giessplan/', '/giessplan/'), ('/dokumentation/fehlt', '/fehlt/'),
-                             ('/dokumentation/?suche=a+b%26c', '/?suche=a+b%26c'), ('/dokumentation/?seite=7&x=y', '/?seite=7'),
-                             ('/dokumentation/seo/strategie/', '/seo/strategie/'), ('/dokumentation//evil.example/', '/evil.example/')):
-            answer = browser.get(path)
-            assert (answer.status, answer.location) == (302, site.docs + target), path
+def test_the_main_site_keeps_a_way_to_read(site, pages):
+    """Also while the docs host is broken, or DNS does not lead to it yet."""
+    config = (site.entry / 'config.php')
+    config.unlink()
+    try:
+        visitor = site.client()
+        ask = visitor.get('/dokumentation/giessplan/')
+        assert ask.location.startswith(site.base + '/wp-login.php')
+        back = visitor.login('subscriber', parse_qs(urlsplit(ask.location).query)['redirect_to'][0])
+        page = visitor.get(back.location)
+        assert page.status == 200 and 'Streng intern' in page.text
+        assert f'href="{site.docs}/giessplan/"' in page.text
+        assert f'href="{site.docs}/?suche=a+b"' in visitor.get('/dokumentation/?suche=a+b').text
+        assert visitor.get('/dokumentation/seo/strategie/').location == site.base + '/dokumentation/strategie/'
+        assert f'href="{site.base}/dokumentation/strategie/"' in page.text and 'wp-login.php?action=logout' in page.text
+    finally:
+        site.open_entry()
     assert pages['giessplan']['link'] == site.base + '/dokumentation/giessplan/'
+
+
+def test_stored_links_stay_on_the_host_of_the_reader(site, pages):
+    author = site.client('subscriber')
+    links = {f'{site.base}/dokumentation/giessplan/#a': '/giessplan/#a', '/dokumentation/?suche=x': '/?suche=x', '/dokumentation': '/'}
+    outside = {'/wir/': site.base + '/wir/', '//example.test/x': '//example.test/x', '#b': '#b', 'https://example.test/dokumentation/': 'https://example.test/dokumentation/',
+               site.base + '/dokumentationen/': site.base + '/dokumentationen/'}
+    text = ''.join(f'<!-- wp:paragraph --><p><a href="{link}">x</a></p><!-- /wp:paragraph -->' for link in (*links, *outside))
+    create(author, 'Verweise', text)
+    stored = re.findall(r'<a href="([^"]+)">x</a>', author.get('/dokumentation/verweise/').text)
+    assert stored == [*links, *outside]
+    shown = re.findall(r'<a href="([^"]+)">x</a>', author.open_docs('/verweise/').text)
+    assert shown == [site.docs + target for target in links.values()] + list(outside.values())
 
 
 def test_the_rest_of_the_main_site_is_untouched(site, pages):
@@ -403,24 +541,30 @@ def test_host_header_tricks(site, pages):
     port = urlsplit(site.docs).port
     visitor = site.client()
     for host in (DOCS.upper() + f':{port}', DOCS + f'.:{port}'):
-        assert visitor.get('/wp-login.php', Host=host).status == 404, host
-        assert visitor.get('/giessplan/', Host=host).location.startswith(site.base + '/dokumentation/konto/anmelden/')
-    for host in ('evil.example', f'evil{DOCS}:{port}', f'{DOCS}.evil.example:{port}', f'{MAIN}:{port}'):
-        answer = visitor.get('/dokumentation/giessplan/', Host=host)
-        assert answer.location == site.docs + '/giessplan/' and 'evil' not in answer.location, host
-        assert visitor.get('/dokumentation/konto/anmelden/?zustand=' + 'a' * 64, Host=host).location.startswith(site.base + '/wp-login.php')
+        assert visitor.docs('/wp-login.php', Host=host).status == 404, host
+        assert visitor.docs('/giessplan/', Host=host).location.startswith(site.base + '/dokumentation/konto/anmelden/')
+    for host in ('evil.example', f'evil{DOCS}:{port}', f'{DOCS}.evil.example:{port}', f'{MAIN}:{port}', ''):
+        assert closed(visitor.docs('/giessplan/', Host=host)), host
+        answer = visitor.get('/dokumentation/konto/anmelden/?zustand=' + 'a' * 64, Host=host)
+        assert answer.location.startswith(site.base + '/wp-login.php') and 'evil' not in answer.location
     # Forwarded names are not trusted.
-    answer = visitor.get('/wp-login.php', **{'X-Forwarded-Host': DOCS, 'X-Host': DOCS, 'Forwarded': 'host=' + DOCS})
-    assert answer.status == 200
-    answer = visitor.docs('/', **{'X-Forwarded-Host': 'evil.example'})
-    assert answer.location.startswith(site.base + '/')
+    forwarded = {'X-Forwarded-Host': DOCS, 'X-Host': DOCS, 'Forwarded': 'host=' + DOCS}
+    assert visitor.get('/wp-login.php', **forwarded).status == 200
+    assert visitor.docs('/', **{'X-Forwarded-Host': 'evil.example'}).location.startswith(site.base + '/')
 
 
-def test_plain_http_only_leads_to_https(site, pages):
-    from wordpress_docs_site import Client
-    plain = Client(f'http://127.0.0.1:{site.port}')
+def test_plain_http_leads_to_https_once(site, pages):
+    plain = Client(f'http://127.0.0.1:{site.docs_port}')
     answer = plain.get('/giessplan/?suche=x', Host=DOCS)
-    assert (answer.status, answer.location) == (302, site.docs + '/giessplan/?suche=x') and not answer.headers.get('Set-Cookie')
+    assert (answer.status, answer.location) == (302, site.docs + '/giessplan/?suche=x&sicher=1') and not answer.headers.get('Set-Cookie')
+    # A proxy that ends TLS and does not tell PHP would redirect for ever. Its headers can come from anybody.
+    for headers in ({}, {'X-Forwarded-Proto': 'https', 'X-Forwarded-SSL': 'on', 'Front-End-Https': 'on', 'X-Forwarded-Port': '443', 'Forwarded': 'proto=https'}):
+        assert plain.get('/giessplan/', Host=DOCS, **headers).status == 302
+        end = plain.get('/giessplan/?sicher=1', Host=DOCS, **headers)
+        assert end.status == 400 and not end.location and not end.headers.get('Set-Cookie') and 'verschlüsselt' in end.text
+        assert plain.request('POST', '/konto/anmelden/', {'code': 'a' * 64}, {'Host': DOCS, **headers}).status == 400
+    # Behind a working connection the mark has no effect.
+    assert site.client('subscriber').open_docs('/giessplan/?sicher=1').status == 200
 
 
 # --- Former addresses ------------------------------------------------------------------
@@ -453,7 +597,7 @@ def test_anonymous_visitors_cannot_tell_which_address_exists(site, pages):
     def answer(path):
         response = site.client().docs(path)
         query = parse_qs(urlsplit(response.location).query)
-        assert query.pop('zustand') and query.pop('ziel') == [path]
+        assert query.pop('zustand') and query.pop('ziel') == [path] and len(response.headers.get_all('Set-Cookie')) == 1
         headers = [name for name, _ in response.headers.items() if name != 'Date']
         return response.status, response.text, query, urlsplit(response.location).path, headers
 
@@ -465,13 +609,14 @@ def test_anonymous_visitors_cannot_tell_which_address_exists(site, pages):
 def test_without_the_setting_everything_stays_under_the_path(site, pages):
     netloc = urlsplit(site.docs).netloc
     try:
-        for value in (None, '', ' ', 'docs', 'https://' + netloc, netloc + '/x', 'docs .example', 'user@docs.example', urlsplit(site.base).netloc, 'www.' + MAIN,
-                      'docs.example:99999', '-docs.example', 'docs.example\nx', True, 5):
+        for value in (None, '', ' ', 'docs', 'https://' + netloc, netloc + '/x', 'docs .bioco.test', 'user@docs.bioco.test', urlsplit(site.base).netloc,
+                      'www.' + MAIN, 'docs.bioco.test:99999', '-docs.bioco.test', 'docs.bioco.test\nx', True, 5):
             site.set_docs_host(value)
             assert site.client().get('/dokumentation/giessplan/').location.startswith(site.base + '/wp-login.php'), value
         browser = site.client('subscriber')
         page = browser.get('/dokumentation/giessplan/')
-        assert page.status == 200 and 'Streng intern' in page.text and 'wp-login.php?action=logout' in page.text and DOCS not in page.text
+        assert page.status == 200 and 'Streng intern' in page.text and 'wp-login.php?action=logout' in page.text
+        assert DOCS not in page.text
         assert browser.get('/dokumentation/seo/strategie').location == site.base + '/dokumentation/strategie/'
         assert browser.get('/dokumentation/konto/anmelden/').status == 404
         # The last value was wrong. Only the administration hears of it.
@@ -495,18 +640,35 @@ def test_in_chromium(site, pages):
         page = context.new_page()
         page.set_default_timeout(30_000)
         seen = []
-        page.on('request', lambda request: seen.append((request.url, request.headers.get('referer', ''))))
+        page.on('request', lambda request: seen.append(request.url + ' ' + request.headers.get('referer', '')))
         page.goto(site.docs + '/seo/strategie/')
         page.fill('#user_login', 'subscriber')
         page.fill('#user_pass', PASSWORD)
         page.click('#wp-submit')
         page.wait_for_url(site.docs + '/strategie/')
         assert 'Streng intern' in page.locator('article').inner_text()
-        assert not [entry for entry in seen if 'code=' in entry[1]], 'code in a referrer'
+        assert site.docs + '/konto/anmelden/ ' in seen, 'address or referrer of the handover'
         assert page.evaluate('document.cookie') == ''
         by_host = {cookie['name']: cookie for cookie in context.cookies() if cookie['name'].startswith('__Host-')}
         assert set(by_host) == {SESSION} and by_host[SESSION]['domain'] == DOCS
         assert not [cookie for cookie in context.cookies() if cookie['domain'].startswith('.')]
+
+        # Neither the login nor the form with the code is in the way back.
+        page.goto(site.docs + '/giessplan/')
+        page.go_back()
+        assert page.url == site.docs + '/strategie/'
+        tabs = [context.new_page() for _ in range(3)]
+        context.clear_cookies(name=SESSION)
+        for tab, path in zip(tabs, ('/giessplan/', '/seoplan/', '/?suche=streng')):
+            tab.evaluate(f"location.href = '{site.docs}{path}'")
+        for tab, path in zip(tabs, ('/giessplan/', '/seoplan/', '/?suche=streng')):
+            tab.wait_for_url(site.docs + path)
+            tab.close()
+        plain = browser.new_context(ignore_https_errors=True, java_script_enabled=False, storage_state=context.storage_state()).new_page()
+        plain.context.clear_cookies(name=SESSION)
+        plain.goto(site.docs + '/giessplan/')
+        plain.get_by_role('button', name='Weiter').click()
+        assert plain.url == site.docs + '/giessplan/' and 'Streng intern' in plain.locator('article').inner_text()
 
         page.get_by_role('link', name='Bearbeiten').click()
         page.wait_for_function("window.wp?.data?.select('core/editor')?.getCurrentPostId()")
@@ -520,7 +682,9 @@ def test_in_chromium(site, pages):
         assert page.locator('#user_pass').is_visible()
 
         # A code of another account, sent as a link.
-        page.goto(site.client('editor').code_address())
+        page.set_content(f'<form method="post" action="{site.docs}/konto/anmelden/"><input name="code" value="{site.client("editor").code()}"></form>'
+                         '<script>document.forms[0].submit()</script>')
+        page.wait_for_url(site.docs + '/konto/anmelden/')
         assert 'Anmeldung' in page.locator('h1').inner_text() and page.url.startswith(site.docs)
         assert not [cookie for cookie in context.cookies() if cookie['name'] == SESSION]
         browser.close()

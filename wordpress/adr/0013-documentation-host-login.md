@@ -5,61 +5,70 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
 
 ## Decisions
 
-- **One WordPress, two names.** docs.bioco.ch leads to the same document root as bioco.ch.
-  `BIOCO_DOCS_HOST` (constant, otherwise environment) names it. Empty, invalid or equal to the
-  main site means: no own host, the documentation stays under `/dokumentation/`. Administrators
-  see a notice about a wrong value.
+- **One WordPress, two document roots.** docs.bioco.ch gets its own directory outside the one of
+  bioco.ch. It contains `wordpress/deploy/docs-host`: a front controller and an `.htaccess` that
+  sends every request to it. Files, PHP scripts, other applications and `.htaccess` files of
+  bioco.ch are not there, so they cannot answer. Nothing changes in the routing of production.
+  An alias of the main document root was rejected: an `.htaccess` in a subdirectory overrides the
+  rules above it, and other applications answer before WordPress.
+- **Closed unless complete.** The front controller answers 503 if its `config.php`, WordPress,
+  the plugin or a valid `BIOCO_DOCS_HOST` is missing, or if WordPress fails. The copy from the
+  repository has no `config.php` and is therefore closed.
+- **Way in and name belong together.** The front controller sets `BIOCO_DOCS_ENTRY`,
+  `BIOCO_DOCS_HOST` in `wp-config.php` names the host. A request for that name through the main
+  document root gets 404 from WordPress. A request for another name through the front controller
+  gets 503.
 - **The own host serves the documentation and nothing else.** The check runs in
-  `muplugins_loaded`, before themes and other plugins. Every PHP file that loads WordPress other
-  than `index.php` gets 404, so do paths of WordPress and names with a file extension. Only
-  the arguments and cookies of the documentation remain, so other plugins find nothing to act on.
-- **Only the own host uses its addresses.** The main site keeps `/dokumentation/` in the editor
-  and in stored texts, and redirects readers. Files (#356) stay readable there with the login of
-  the main site. The editor therefore works while the own host is broken, and a change of the
-  host changes no page.
+  `muplugins_loaded`, before themes and other plugins. Paths of WordPress and names with a file
+  extension get 404. Only the arguments and cookies of the documentation remain, so other
+  plugins find nothing to act on. Styles are inlined.
+- **The main site keeps `/dokumentation/`** for editing and reading, with a link to the same page
+  on the own host. Stored addresses stay those of the main site and are changed on output. The
+  documentation stays readable while the own host is broken or closed.
 - **The login is handed over by a code.** A shared cookie for `.bioco.ch` would give the login of
   WordPress to every subdomain. Instead:
 
   1. The own host puts a random state into a cookie and sends its SHA-256 and the wanted path to
      `/dokumentation/konto/anmelden/` on the main site.
-  2. The main site asks for the usual login if there is no session, and creates a code.
+  2. The main site asks for the usual login if there is no session, creates a code and answers
+     with a form that posts it. The form submits itself, without JavaScript there is a button.
   3. The own host takes the code, sets its own cookie and leads to the wanted path.
 
 - **The code** is 256 random bits, valid for 60 seconds and stored as a hash in `usermeta`. It is
   bound to state, account, session, password and path. Deleting its row is the redemption: one
-  `DELETE` succeeds for one request only, also in MyISAM. A wrong browser uses it up too.
+  `DELETE` succeeds for one request only, also in MyISAM. A wrong browser uses it up too. As a
+  posted field it appears in no address, log or referrer.
+- **One state cookie for each login that has begun**, so every tab arrives at its own page. A
+  browser keeps five, for one hour. The oldest gives way.
 - **Redirects** start with a fixed host. Only a path is taken from the request.
 - **The cookie of the own host** contains account, session token and an HMAC with its own
   purpose. It is no cookie of WordPress, and there is no second session: every request checks
   the session of the main site. Logout, «log out everywhere», a new password, deletion and
-  expiry therefore end both. Both cookies are `__Host-`, `Secure`, `HttpOnly` and `SameSite=Lax`.
+  expiry therefore end both. Its cookies are `__Host-`, `Secure`, `HttpOnly` and `SameSite=Lax`.
 - **Logging out on the own host** is a POST with its own proof. It destroys the session of the
   main site.
+- **HTTPS** is what the server itself reports in `HTTPS` or, without it, as port 443. Headers such
+  as `X-Forwarded-Proto` do not count. Plain requests get one redirect with a mark. If the marked
+  request is still plain, a message follows, never another redirect.
 - **Former addresses** are looked up in `_bioco_doc_old_path` (#357) after the login. Before it,
   every address gets the same answer.
-- **No loops.** A failed handover ends in a message with a link, never in a redirect.
-
-## What PHP cannot control
-
-Files and PHP scripts that the web server answers without WordPress: pictures, styles, uploads,
-`load-styles.php`, scripts of plugins, other applications in the same document root, and page
-caches that answer before WordPress. The host rule closes this. It hands every request for the own
-host to `index.php`, except the certificate checks under `/.well-known/`:
-
-```sh
-python3 wordpress/scripts/generate-production-routing.py --docs-host docs.bioco.ch --docs-host-only
-```
-
-It must stand before the rule that lets other hosts of the shared document root through.
+- **Caches.** Every answer is `no-store`, also for LiteSpeed. The front controller switches off the
+  `advanced-cache.php` drop-in and sets `DONOTCACHEPAGE`.
 
 ## Consequences
 
-- The code appears once in the address of a redirect and thus in the access log of the own host.
-  It is used up by then. `Referrer-Policy: no-referrer` keeps it out of other logs.
+- `WP_HOME` and `WP_SITEURL` must be fixed values and must not follow the requested host. `ABSPATH`
+  and `siteurl` are the same through both ways, as the file storage of #356 requires.
+- Both hosts must belong to the same domain. Otherwise browsers withhold the state cookie from the
+  posted form, and every login ends in a message.
+- PHP of the own host needs the version and the account of the main site and must be allowed to
+  read its directory.
+- The front controller is copied by hand and is not part of a code release. A change to it must
+  be copied again.
+- If the name led to the document root of bioco.ch, WordPress would refuse it, but files and other
+  applications there would answer. It must therefore never be an alias of that directory.
+- The files for certificate checks under `/.well-known/` stay reachable, also while closed.
 - A code that nobody redeems stays as a row until the next handover removes it. The row names the
   session token. Without the keys in `wp-config.php` that token opens nothing.
 - Whoever changes to another account on bioco.ch without logging out keeps reading docs.bioco.ch
   with the first one. All accounts read the same.
-- If the plugin or the setting is missing while the host rule is active, the own host shows
-  bioco.ch. The pages of the documentation stay private.
-- `WP_HOME` and `WP_SITEURL` must be fixed values and must not follow the requested host.

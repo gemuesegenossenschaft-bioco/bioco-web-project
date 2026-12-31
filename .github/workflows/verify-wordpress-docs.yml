@@ -64,8 +64,8 @@ jobs:
         run: |
           mkdir -p output/docs
           declare -A jobs
-          for part in access privacy history editor domain; do
-            python3 -m pytest "tests/test_wordpress_docs_${part}.py" -q > "output/docs/${part}.log" 2>&1 &
+          for part in access privacy history editor domain together; do
+            python3 -m pytest "tests/test_wordpress_docs_${part}.py" -q -rs > "output/docs/${part}.log" 2>&1 &
             jobs[$part]=$!
           done
           failed=0
