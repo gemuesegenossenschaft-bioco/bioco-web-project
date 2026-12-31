@@ -354,8 +354,16 @@ def test_merge_of_two_different_pages_stops_with_the_commit(source):
     source.commit('2026-02-03T00:00:00+01:00')
     merge(source, '2026-02-04T00:00:00+01:00', '-s', 'ours', 'zweig')
     source.mapping.write_text(source.mapping.read_text().replace('"garten/giessplan.md"', '"garten/c.md"'))
+    commit = source.git('rev-parse', 'HEAD')
     result = source.run()
-    assert result.returncode != 0 and both in result.stderr and 'zwei Seiten' in result.stderr and not source.bundle.exists()
+    assert result.returncode != 0 and commit in result.stderr and 'Ursprung' in result.stderr and not source.bundle.exists()
+    mapping = source.mapping.read_text()
+    # Even if the mapping names both: one commit cannot hold two earlier versions of a page.
+    source.mapping.write_text(mapping.replace('title = "Giessplan (alt)"', f'title = "Giessplan (alt)"\nmerges = {{ "{commit}" = [1, 2] }}'))
+    result = source.run()
+    assert result.returncode != 0 and both in result.stderr and 'zwei Seiten' in result.stderr
+    source.mapping.write_text(mapping.replace('title = "Giessplan (alt)"', f'title = "Giessplan (alt)"\nmerges = {{ "{commit}" = [1] }}'))
+    assert texts_of(pages(source.build())['giessplan']) == ['Eins', 'Eins']
 
 
 def test_former_page_may_be_gone_before_its_successor_appears(source):
@@ -387,6 +395,146 @@ def test_page_edited_on_one_branch_and_moved_on_the_other_keeps_all_versions(sou
     merge(source, '2026-02-04T00:00:00+01:00', 'zweig')
     source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
     assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins', 'Zwei', 'Zwei']
+
+
+# Two pages that were added independently at the same path, and what the merge may make of it.
+BRANCHES = ('zweig', 'zweig2')
+GUIDE = 'garten/anleitung.md'
+
+
+def commits_on(source, branch, day, *steps):
+    """One commit per step on a branch. A step maps paths to texts, None removes the file."""
+    source.git('checkout', '-q', branch)
+    for step in steps:
+        for path, text in step.items():
+            source.git('rm', '-q', 'docs/' + path) if text is None else source.write(path, text)
+        source.commit(f'2026-02-{day:02}T00:00:00+01:00')
+        day += 1
+
+
+def merge_as(source, text, *branches, path=GUIDE, gone=None):
+    """Merges without help of Git: afterwards the page has exactly this text."""
+    source.git('checkout', '-q', 'main')
+    merge(source, '2026-02-20T00:00:00+01:00', '-s', 'ours', '--no-commit', *branches)
+    source.write(path, text)
+    if gone:
+        (source.root / 'docs' / gone).unlink()
+    source.git('add', '-A')
+    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
+           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': '2026-02-20T00:00:00+01:00'}.items()}
+    source.git('commit', '-q', '--allow-empty', '-m', 'merge', **env)
+    return source.git('rev-parse', 'HEAD')
+
+
+def map_guide(source, extra='', path=GUIDE):
+    source.mapping.write_text(f'source = "x"\n[[pages]]\nkey = "a"\npath = "{path}"\ntitle = "A"\nslug = "a"\nsection = "Garten"\n{extra}')
+
+
+OURS, THEIRS = edited('Giessen eins'), '# Kompost\n\nLaub eins\n\n' + 'Fremder Text über Laub und Erde.\n\n' * 9
+
+
+def two_guides(source, side=(THEIRS, THEIRS.replace('Laub eins', 'Laub zwei'))):
+    source.history()
+    for branch in BRANCHES:
+        source.git('branch', branch)
+    commits_on(source, 'main', 1, {GUIDE: OURS}, {GUIDE: edited('Giessen zwei')})
+    commits_on(source, 'zweig', 5, *({GUIDE: text} for text in side))
+
+
+@pytest.mark.parametrize('kept, choice, texts', [
+    (edited('Giessen zwei'), '[1]', ['Giessen eins', 'Giessen zwei']),
+    (THEIRS.replace('Laub eins', 'Laub zwei'), '[2]', ['Laub eins', 'Laub zwei']),
+    (edited('Giessen und Laub'), '[1]', ['Giessen eins', 'Giessen zwei', 'Giessen und Laub']),
+    (edited('Giessen und Laub'), '[1, 2]', ['Giessen eins', 'Giessen zwei', 'Laub eins', 'Laub zwei', 'Giessen und Laub']),
+], ids=['main kept', 'other side kept', 'mixed', 'mixed, both named'])
+def test_pages_added_independently_are_never_mixed_without_the_mapping(source, kept, choice, texts):
+    two_guides(source)
+    commit = merge_as(source, kept, 'zweig')
+    map_guide(source)
+    result = source.run()
+    assert result.returncode != 0 and not source.bundle.exists() and 'Traceback' not in result.stderr
+    assert commit in result.stderr and 'merges' in result.stderr
+    map_guide(source, f'merges = {{ "{commit}" = {choice} }}\n')
+    assert texts_of(source.build()['pages'][0]) == texts
+
+
+def test_ambiguous_merge_below_another_one_stops_too(source):
+    two_guides(source)
+    commit = merge_as(source, edited('Giessen zwei'), 'zweig')
+    commits_on(source, 'zweig', 21, {GUIDE: THEIRS.replace('Laub eins', 'Laub drei')})
+    source.git('checkout', '-q', 'main')
+    merge(source, '2026-02-22T00:00:00+01:00', '-s', 'ours', 'zweig')
+    map_guide(source)
+    result = source.run()
+    assert result.returncode != 0 and commit in result.stderr
+
+
+@pytest.mark.parametrize('related', [True, False])
+def test_merge_of_three_branches_needs_one_origin_for_all(source, related):
+    source.history()
+    if related:
+        commits_on(source, 'main', 1, {GUIDE: OURS})
+    for branch in BRANCHES:
+        source.git('branch', branch)
+    if not related:
+        commits_on(source, 'main', 1, {GUIDE: OURS})
+        # The first two share their origin, the third is another page.
+        source.git('branch', '-f', 'zweig')
+    commits_on(source, 'zweig', 5, {GUIDE: edited('Giessen zwei')})
+    commits_on(source, 'zweig2', 6, {GUIDE: edited('Giessen drei') if related else THEIRS})
+    commits_on(source, 'main', 7, {GUIDE: edited('Giessen vier')})
+    commit = merge_as(source, edited('Giessen vier'), *BRANCHES)
+    map_guide(source)
+    if related:
+        assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen zwei', 'Giessen drei', 'Giessen vier']
+        return
+    result = source.run()
+    assert result.returncode != 0 and commit in result.stderr
+    map_guide(source, f'merges = {{ "{commit}" = [1, 2] }}\n')
+    assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen zwei', 'Giessen vier']
+
+
+def test_same_page_added_on_both_branches_has_one_origin(source):
+    """A cherry-pick: other commit, same file."""
+    two_guides(source, (OURS, edited('Giessen drei')))
+    merge_as(source, edited('Giessen vier'), 'zweig')
+    map_guide(source)
+    assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen zwei', 'Giessen eins', 'Giessen drei', 'Giessen vier']
+
+
+def test_empty_file_proves_no_common_origin(source):
+    source.history()
+    source.git('branch', 'zweig')
+    commits_on(source, 'main', 1, {GUIDE: ''}, {GUIDE: OURS})
+    commits_on(source, 'zweig', 5, {GUIDE: ''}, {GUIDE: THEIRS})
+    commit = merge_as(source, OURS, 'zweig')
+    map_guide(source)
+    assert commit in source.run().stderr
+
+
+def test_move_that_the_merge_hides_keeps_the_versions_of_both_sides(source):
+    """One side moves and rewrites the page. Compared with the other side alone, Git sees no move."""
+    source.history()
+    later = 'garten/neu.md'
+    commits_on(source, 'main', 1, {GUIDE: OURS})
+    source.git('checkout', '-q', '-b', 'zweig')
+    source.git('mv', 'docs/' + GUIDE, 'docs/' + later)
+    source.commit('2026-02-05T00:00:00+01:00')
+    commits_on(source, 'zweig', 6, {later: THEIRS})
+    commits_on(source, 'main', 7, {GUIDE: edited('Giessen zwei')})
+    merge_as(source, THEIRS, 'zweig', path=later, gone=GUIDE)
+    map_guide(source, path=later)
+    assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen eins', 'Laub eins', 'Giessen zwei', 'Laub eins']
+
+
+@pytest.mark.parametrize('value', ['"x"', '{ abc = [1] }', '{ "COMMIT" = [3] }', '{ "COMMIT" = [] }', '{ "COMMIT" = [true] }', '{ "COMMIT" = [1, 1] }', '{ "OTHER" = [1] }'])
+def test_wrong_choice_of_parents_stops_with_a_reason(source, value):
+    two_guides(source)
+    other = source.git('rev-parse', 'zweig')
+    commit = merge_as(source, OURS, 'zweig')
+    map_guide(source, 'merges = ' + value.replace('COMMIT', commit).replace('OTHER', other) + '\n')
+    result = source.run()
+    assert result.returncode != 0 and 'merges' in result.stderr and 'Traceback' not in result.stderr
 
 
 @pytest.mark.parametrize('pages_entry', ['[pages]\npath = "index.md"\n', 'pages = "index.md"\n', 'pages = ["index.md"]\n'])

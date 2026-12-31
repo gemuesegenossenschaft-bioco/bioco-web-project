@@ -27,10 +27,11 @@ from markdown.inlinepatterns import SimpleTagInlineProcessor
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 SLUG = re.compile(r'[a-z0-9]+(-[a-z0-9]+)*')
-PAGE_KEYS = {'key', 'path', 'title', 'slug', 'section', 'order', 'archived', 'successor', 'old_paths', 'former'}
+PAGE_KEYS = {'key', 'path', 'title', 'slug', 'section', 'order', 'archived', 'successor', 'old_paths', 'former', 'merges'}
 # The import in WordPress refuses more than this, see bioco_docs_import_read().
 LONGEST = 200
 LARGEST = 1024 * 1024  # characters of one text, as in import.php
+EMPTY = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'  # Git's name for a file without content
 KEY = re.compile(r'[a-z0-9]+([-/][a-z0-9]+)*')
 SCHEMES = {'http', 'https', 'mailto', 'tel'}
 INLINE = {'a', 'strong', 'em', 'code', 'del', 'sub', 'sup', 'br'}
@@ -50,7 +51,7 @@ class Checkout:
     """Pages of one directory: committed ones from Git, all others from disk."""
 
     def __init__(self, root, docs_dir):
-        self.root, self.docs, self.trees = root, docs_dir, {}
+        self.root, self.docs, self.trees, self.parents, self.names = root, docs_dir, {}, {}, {}
         top = subprocess.run(['git', '-C', str(root), 'rev-parse', '--show-toplevel'], text=True, capture_output=True)
         self.has_git = top.returncode == 0 and Path(top.stdout.strip()).resolve() == root
         self.tracked = set()
@@ -91,10 +92,11 @@ class Checkout:
         name = self.name(path)
         return self.run('show', 'HEAD:' + name) if name in self.tracked else self.current(path)
 
-    def history(self, path, former=None):
+    def history(self, path, former=None, merges=None):
         """
         Oldest first: commit, date, author, path at that time and text. `former` names the
-        earlier path if a move changed so much text that Git sees two different files.
+        earlier path if a move changed so much text that Git sees two different files. `merges`
+        names, by commit, the parents of a merge that hold this page.
         """
         name = self.name(path)
         if name not in self.tracked:
@@ -102,28 +104,33 @@ class Checkout:
         committed = self.live(path)
         if self.current(path) != committed.replace('\r\n', '\n') and self.current(path) != committed:
             raise Problem(f'{name} hat Änderungen ohne Commit. Bitte zuerst committen oder verwerfen.')
-        versions = self.walk('HEAD', name)
+        choices, used = merges or {}, set()
+        versions = self.walk('HEAD', name, choices, used)
         if not versions:
             raise Problem(f'{name}: Git nennt keinen Commit für diese Seite.')
         if former:
             # The last commit before the page that still had the old file.
             first = versions[0]['commit']
             ends = self.run('log', '--full-history', '--diff-filter=AM', '--format=%H', first, '--', self.name(former)).split()
-            earlier = next((self.walk(end, self.name(former)) for end in ends if end != first), None)
+            earlier = next((self.walk(end, self.name(former), choices, used) for end in ends if end != first), None)
             if not earlier:
                 raise Problem(f'{path}: former {former} gab es vor dem ersten Commit der Seite nicht.')
             versions = earlier + versions
+        if set(choices) - used:
+            raise Problem(f'{path}: merges nennt einen Commit, der kein Merge dieser Seite ist: {", ".join(sorted(set(choices) - used))}')
         return versions
 
-    def walk(self, end, name):
+    def walk(self, end, name, choices, used):
         """Follows the page from its present path back through every parent, also across moves."""
         commits = [line.split('\x1f') for line in self.run('log', '--date-order', '--format=%H%x1f%P%x1f%aI%x1f%an', end).splitlines()]
+        self.parents.update((commit, parents.split()) for commit, parents, *_ in commits)
         paths, found = {commits[0][0]: name}, []
-        for commit, parents, when, author in commits:  # children before their parents
+        for commit, _, when, author in commits:  # children before their parents
             if commit not in paths:
                 continue
-            path, parents = paths[commit], parents.split()
-            before = [self.path_in(parent, commit, path) for parent in parents]
+            path, parents = paths[commit], self.parents[commit]
+            before = self.earlier(commit, path, choices)
+            used |= {commit} if len(parents) > 1 else set()
             for parent, old in zip(parents, before):
                 if old and paths.setdefault(parent, old) != old:
                     raise Problem(f'{name}: Im Commit {parent} kommen zwei Seiten als frühere Fassung in Frage: {old} und {paths[parent]}.')
@@ -138,6 +145,60 @@ class Checkout:
                 versions.append(version)
         return versions
 
+    def earlier(self, commit, path, choices):
+        """
+        Path of the page in each parent of a commit, or None. A merge can bring together pages
+        that only share a path or some text. Its parents therefore count only if all of them
+        have the same document, or if the mapping names those that do.
+        """
+        parents = self.parents[commit]
+        before = [self.path_in(parent, commit, path) for parent in parents]
+        if len(parents) < 2:
+            return before
+        origins = {number: self.origins(parents[number], old, choices) for number, old in enumerate(before) if old}
+        for number in set(range(len(parents))) - set(origins):
+            # Git compares two commits. A page that was moved and rewritten in several steps is
+            # found by its origin: the merge drops the path, and the other side knows it.
+            for known in list(origins.values()):
+                gone = {old for _, old in known if old in self.tree(parents[number]) and old not in self.tree(commit)}
+                same = [old for old in gone if self.origins(parents[number], old, choices) & known]
+                if len(same) == 1:
+                    before[number] = same[0]
+                    origins[number] = self.origins(parents[number], same[0], choices)
+                    break
+        if commit in choices:
+            chosen = {number - 1 for number in choices[commit]}
+            if not chosen <= set(origins):
+                raise Problem(f'{path}: merges nennt für {commit} einen Vorgänger, der diese Seite nicht enthält.')
+            return [old if number in chosen else None for number, old in enumerate(before)]
+        groups = []
+        for known in origins.values():
+            joined = [group for group in groups if group & known]
+            groups = [group for group in groups if not group & known] + [known.union(*joined)]
+        if len(groups) > 1:
+            found = ', '.join(f'{number + 1} = {before[number]} in {parents[number][:7]}' for number in sorted(origins))
+            raise Problem(f'{path}: Im Merge {commit} kommen Seiten ohne gemeinsamen Ursprung zusammen: {found}. '
+                          f'Welche Vorgänger gehören zu dieser Seite? In der Zuordnung festlegen, zum Beispiel: merges = {{ "{commit}" = [1] }}')
+        return before
+
+    def origins(self, commit, path, choices):
+        """
+        Everything that this page comes from: (commit, path) and (text, path). Two pages are the
+        same document if they share one of these. The same text at the same path counts because
+        a cherry-pick leaves nothing else. An empty file proves nothing.
+        """
+        found, left = set(), [(commit, path)]
+        while left:
+            commit, path = step = left.pop()
+            if step in found:
+                continue
+            found |= {step} | ({(self.tree(commit)[path], path)} - {(EMPTY, path)})
+            for number, parent in enumerate(self.parents[commit]):
+                old = self.path_in(parent, commit, path)
+                if old and number + 1 in choices.get(commit, [number + 1]):
+                    left.append((parent, old))
+        return found
+
     def tree(self, commit):
         """Path -> blob of all files in a commit."""
         if commit not in self.trees:
@@ -147,6 +208,12 @@ class Checkout:
 
     def path_in(self, parent, commit, path):
         """Path that a page of the commit had in this parent, or None if it did not exist yet."""
+        step = (parent, commit, path)
+        if step not in self.names:
+            self.names[step] = self.compare(*step)
+        return self.names[step]
+
+    def compare(self, parent, commit, path):
         if self.tree(parent).get(path) == self.tree(commit)[path]:
             return path
         moves = self.run('diff-tree', '-r', '-z', '--break-rewrites', '--find-renames', '--diff-filter=R', '--name-status', parent, commit).split('\0')
@@ -209,6 +276,10 @@ def read_mapping(file):
             raise Problem(f'{path}: Eine Seite kann nicht ihre eigene Nachfolgeseite sein.')
         if type(page.get('order', 0)) is not int:
             raise Problem(f'{path}: order muss eine ganze Zahl sein.')
+        merges = page.get('merges', {})
+        if not isinstance(merges, dict) or not all(re.fullmatch('[0-9a-f]{40}', commit) and isinstance(numbers, list) and numbers
+                and all(type(number) is int and number > 0 for number in numbers) and len(set(numbers)) == len(numbers) for commit, numbers in merges.items()):
+            raise Problem(f'{path}: merges braucht pro Merge den vollständigen Commit und die Nummern der Vorgänger, zum Beispiel {{ "<Commit>" = [1] }}.')
         archived = page.get('archived', '')
         try:
             page['archived'] = date.fromisoformat(str(archived)).isoformat() if archived else ''
@@ -541,7 +612,7 @@ def build(root, mapping, notes):
     for page in mapping['pages']:
         if page['path'] not in files:
             raise Problem(f'Seite nicht gefunden: {page["path"]}')
-        history = source.history(page['path'], page.get('former'))
+        history = source.history(page['path'], page.get('former'), page.get('merges'))
         for version in history:
             version['path'] = source.docs_path(version['name'])
         mapped[page['path']] = history

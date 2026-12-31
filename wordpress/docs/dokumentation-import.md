@@ -35,10 +35,15 @@ archived = "2026-12-30"
 successor = "giessplan-neu"   # Adresse der Nachfolgeseite
 former = "plan.md"            # früherer Pfad, falls Git die Umbenennung nicht erkennt
 old_paths = ["/giessen/"]     # weitere alte Adressen
+merges = { "<Commit>" = [1] } # nur wenn das Werkzeug danach fragt, siehe unten
 
 [links]                       # Ziele, die nicht in dieser Zuordnung stehen
 "regeln.md" = "regeln"
 ```
+
+Führt ein Merge Seiten ohne gemeinsamen Ursprung zusammen, etwa weil zwei Zweige am gleichen Pfad
+je eine eigene Seite angelegt haben, bricht das Werkzeug ab und nennt den Commit und seine Vorgänger.
+`merges` legt dann fest, welche Vorgänger zu dieser Seite gehören: `[1]` nur der erste, `[1, 2]` beide.
 
 Titel, Adresse, Bereich und Schlüssel haben höchstens 200 Zeichen. Symbolische Links liest das
 Werkzeug nicht.
