@@ -56,6 +56,7 @@ Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflo
 Beide Befehle vergleichen vor und nach der Installation einen Fingerabdruck ausgewählter redaktioneller Daten. Erkennen sie eine Änderung, gilt der Release als gescheitert. Die gespeicherte Änderung bleibt erhalten.
 
 - **Produktion:** Der Lauf stellt den vorherigen Code wieder her. Wer auch während des Rollbacks speichert, hält ihn nicht auf.
+- **Kurz vor dem Ende:** Wer in Produktion zwischen dem letzten Vergleich und dem Schreiben des Markers speichert, löst keinen Rollback aus. Das ist gewollt: Die Änderung bleibt erhalten, und der neue Code ist geprüft.
 - **Staging:** Der bisherige Release-Marker bleibt stehen, der neue Code kann aber schon installiert sein. Vor dem nächsten Versuch muss jemand den Stand prüfen.
 
 Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderung kann also auch unbemerkt bleiben.
@@ -66,8 +67,8 @@ Der Lauf endet immer rot, auch nach einem gelungenen Rollback. Die letzten Zeile
 
 - **Rollback abgeschlossen:** Der vorherige Code läuft wieder. Cache, Laufzeitprüfung und Smoke-Test sind bestanden. Der Marker nennt wieder den vorherigen Commit, dazu in `rolled_back_from` den gescheiterten und in `timestamp` den Zeitpunkt. Von diesem Stand aus ist ein neuer Release möglich.
 - **Rollback gescheitert:** bioco.ch sofort prüfen. Installierten Code und Marker nennt die Meldung. Stimmt der Code nicht, braucht es einen Rollback von Hand mit eigener Freigabe.
-- **Sperre verloren:** Der Lauf schreibt nichts mehr und meldet nur den Stand. Zuerst klären, ob ein anderer Release läuft.
-- **Fremde Dateien im eigenen Code:** Der Lauf löscht sie nicht. Der Rollback scheitert und nennt sie.
+- **Sperre verloren:** Der Lauf schreibt nichts mehr und meldet nur den Stand. Zuerst klären, ob ein anderer Release läuft. Eine unterbrochene Übertragung kann auf dem Server noch eine Datei fertig schreiben. Der nächste Lauf vergleicht darum zuerst alle installierten Dateien.
+- **Fremde Dateien im eigenen Code:** Der Lauf löscht sie nicht. Der Rollback scheitert und nennt sie. Zuerst klären, woher sie stammen, erst danach von Hand zurücksetzen. Nur Reste einer abgebrochenen Übertragung eigener Dateien räumt er selbst weg.
 
 Der Rollback ändert nur eigenen Code und den Release-Marker. Texte, Anmeldungen und Bestellungen bleiben unberührt, eine Datenbank-Sicherung spielt er nie ein. Ist er nicht möglich, bricht der Befehl schon vor dem ersten Schreibzugriff ab.
 
