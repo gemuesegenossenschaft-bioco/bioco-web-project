@@ -156,14 +156,28 @@ function get_post($id) {
 }
 function current_time($format, $gmt = false) { return $gmt ? '2026-12-30 16:00:00' : '2026-12-30 17:00:00'; }
 function clean_post_cache($id) {}
-function wp_revisions_enabled($page) { return true; }
+function wp_revisions_enabled($page) { global $input; return $input['revisions'] ?? true; }
+function current_user_can($capability) { global $input; return $capability === 'edit_posts' && ($input['user'] ?? true); }
+$cleared = [];
+function did_action($name) { global $cleared; return $name === 'et_core_static_resources_removed' ? count($cleared) : 0; }
+// Like Divi: no user, no writable cache folder, no message.
+if ($input['cache'] ?? true) {
+    class ET_Core_PageResource {
+        static function remove_static_resources($id, $owner = 'core') {
+            global $cleared, $input;
+            if (($input['cache'] ?? '') === 'broken') throw new Error('cache');
+            if (!current_user_can('edit_posts') || ($input['cache'] ?? '') === 'read-only') return;
+            $cleared[] = [$id, $owner, get_post($id)->post_content];
+        }
+    }
+}
 function _wp_put_post_revision($page) { global $revisions; $revisions[] = $page->post_content; return 35; }
 function is_wp_error($value) { return false; }
 foreach (['native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plugins/bioco-import/includes/$file.php";
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
 $after = get_post(34);
-echo json_encode(['log' => $log, 'error' => $error, 'content' => $after->post_content, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
+echo json_encode(['cleared' => $cleared, 'log' => $log, 'error' => $error, 'content' => $after->post_content, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
     'status' => $after->post_status, 'revision' => $revisions === [] ? null : $revisions === [$before]]);
 """
 
@@ -217,7 +231,7 @@ def missing_preset(which):
 def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None, **more):
     result = php(CLI, {**more, 'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
     assert result['revision'] in (None, True)
-    return {key: result[key] for key in ('log', 'error', 'saved', 'content')}
+    return {key: result[key] for key in ('log', 'error', 'saved', 'content', 'cleared')}
 
 
 def states(pages, storage=None):
@@ -295,7 +309,7 @@ def test_unknown_state_prints_its_fingerprints_and_the_compared_state():
 ])
 def test_command_refuses_without_writing(flags, options):
     result = command(flags, **options)
-    assert result['error'] and result['saved'] == [] and result['log'] == []
+    assert result['error'] and result['saved'] == [] and result['log'] == [] and result['cleared'] == []
 
 
 MUTATE = FAKES + """
@@ -732,6 +746,37 @@ def test_unknown_preset_storage_is_refused():
     payload = {'flags': APPLY, 'blocks': [SAVED], 'type': 'page', 'status': 'draft', 'race': '', 'early': '', 'divi': divi()}
     result = php(script, payload)
     assert 'storage was not found' in result['error'] and result['saved'] == []
+
+
+def test_apply_clears_the_css_cache_of_the_saved_page_and_the_dry_run_does_not():
+    first = command(APPLY)
+    assert first['error'] is None and first['cleared'] == [[34, 'all', first['content']]]
+    # A repetition writes nothing, but clears again: this repairs an unconfirmed first run.
+    again = command(APPLY, content=first['content'])
+    assert again['saved'] == [] and again['cleared'] == [[34, 'all', first['content']]]
+    for content in (raw(SAVED), first['content']):
+        preview = command({'post': '34'}, content=content, user=False)
+        assert preview['error'] is None and preview['cleared'] == []
+
+
+@pytest.mark.parametrize('missing,word', [({'user': False}, '--user'), ({'cache': False}, 'CSS-Cache')])
+def test_apply_needs_a_way_to_clear_the_css_cache_before_it_writes(missing, word):
+    result = command(APPLY, **missing)
+    assert word in result['error'] and result['saved'] == [] and result['log'] == []
+
+
+@pytest.mark.parametrize('cache', ['read-only', 'broken'])
+def test_an_unconfirmed_css_cache_is_not_a_success(cache):
+    result = command(APPLY, cache=cache)
+    assert 'umgestellt, aber' in result['error'] and len(result['saved']) == 1
+    assert 'converted 34.' not in result['log']
+
+
+def test_without_revisions_nothing_is_written(current):
+    for flags in (APPLY, {'post': '34'}):
+        result = command(flags, revisions=False)
+        assert 'Revisionen' in result['error'] and result['saved'] == [] and result['cleared'] == []
+    assert command(APPLY, (current,), revisions=False)['error'] is None
 
 
 @pytest.mark.parametrize('name', ['et_divi_builder_global_presets_d5', 'et_divi_builder_global_presets_ng', 'et_divi_global_variables'])

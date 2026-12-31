@@ -80,3 +80,16 @@ function bioco_import_native_save($page, string $content, array $options = []): 
         if (is_wp_error($revision)) throw new RuntimeException('Page migrated, but revision failed: ' . $page->post_name);
     }
 }
+
+/** Divi silently keeps its CSS files when no user with edit_posts is set, which is the default in WP-CLI. */
+function bioco_import_divi_cache_check(): void {
+    if (!is_callable(['ET_Core_PageResource', 'remove_static_resources'])) throw new RuntimeException('Divis CSS-Cache ist nicht erreichbar. Nichts geändert.');
+    if (!current_user_can('edit_posts')) throw new RuntimeException('--apply braucht --user=<Login> mit Bearbeitungsrecht, sonst leert Divi seinen CSS-Cache nicht. Nichts geändert.');
+}
+
+/** The direct UPDATE skips save_post, so clear what Divi would clear there. True only when Divi confirms it. */
+function bioco_import_divi_cache_clear(int $id): bool {
+    $confirmed = did_action('et_core_static_resources_removed');
+    ET_Core_PageResource::remove_static_resources($id, 'all');
+    return did_action('et_core_static_resources_removed') > $confirmed;
+}
