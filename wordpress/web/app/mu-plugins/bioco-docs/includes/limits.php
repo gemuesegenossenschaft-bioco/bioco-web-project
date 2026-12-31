@@ -20,9 +20,14 @@ function bioco_docs_one_at_a_time(callable $work) {
     if ($wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock, bioco_docs_file_limits()['wait'])) !== '1') {
         return new WP_Error('bioco_docs_file_busy', 'Gerade wird eine andere Datei verarbeitet. Bitte in einer Minute nochmals versuchen.', ['status' => 503]);
     }
+    // The lock ends with its connection. WordPress would connect again and go on without it.
+    // Without attempts the request ends there instead.
+    $retries = $wpdb->reconnect_retries;
+    $wpdb->reconnect_retries = 0;
     try {
         return $work();
     } finally {
+        $wpdb->reconnect_retries = $retries;
         $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
 }

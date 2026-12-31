@@ -124,7 +124,7 @@ function bioco_docs_allow_pdf_view($tags, $context = '') {
 }
 
 function bioco_docs_is_pdf_view($url): bool {
-    return bioco_docs_file_id((string) $url) > 0 || _wp_kses_allow_pdf_objects($url);
+    return bioco_docs_file_address((string) $url) || _wp_kses_allow_pdf_objects($url);
 }
 
 /** List of all files, administrators only. */

@@ -687,7 +687,94 @@ def test_only_address_fields_are_stored_without_a_host(site):
 def test_stored_addresses_are_known_below_any_path(site, folder):
     code = (f"add_filter('home_url', fn($url, $path) => 'https://site.example.test{folder}' . $path, 10, 2);"
             "$data = bioco_docs_store_file_urls(['post_type' => BIOCO_DOCS_TYPE, 'post_content' => wp_slash('<a href=\"' . bioco_docs_file_url(23) . '\">x</a>')]);"
-            "preg_match('/href=\"([^\"]*)/', wp_unslash($data['post_content']), $match); echo json_encode([$match[1], bioco_docs_file_id($match[1])]);")
+            "preg_match('/href=\"([^\"]*)/', wp_unslash($data['post_content']), $match); echo json_encode([$match[1], bioco_docs_file_address($match[1])['id'] ?? 0]);")
     assert json.loads(site.php(code)) == [f'{folder}/dokumentation/datei/23/', 23]
     for foreign in ('//example.test/dokumentation/datei/23/', '/\\\\example.test/dokumentation/datei/23/', '/\\t/example.test/dokumentation/datei/23/'):
-        assert site.php(f'echo bioco_docs_file_id("{foreign}");') == '0', foreign
+        assert site.php(f'echo json_encode(bioco_docs_file_address("{foreign}"));') == 'null', foreign
+
+
+def shortened(site, content, setup=''):
+    """What the filter stores, without KSES. None if it returns the very same data."""
+    code = (setup + f"$data = ['post_type' => BIOCO_DOCS_TYPE, 'post_content' => wp_slash(json_decode(base64_decode('{base64.b64encode(json.dumps(content).encode()).decode()}')))];"
+            "$new = bioco_docs_store_file_urls($data); echo json_encode($new === $data ? null : wp_unslash($new['post_content']));")
+    return json.loads(site.php(code))
+
+
+def test_every_notation_of_an_address_is_stored_without_a_host(site):
+    base, own = site.base + '/dokumentation/', '/dokumentation/'
+    # Address in the source, and the same place afterwards. {} is the only part that changes.
+    for tail in ('datei/23/', 'datei/23', 'datei/23/large/', 'datei/23/?download=1&amp;x=%20a#page=3', 'datei/23?a=[1]&b={2}|^', 'datei/23/#Übersicht', "datei/23/?q=a'b"):
+        for tag in ('<a href="{}">x</a>', '<A class=x HREF = "{}" hidden>x</A>', '<a\n\thref="{}"title="a > b">x</a>', '<img alt="" src="{}"/>', '<object data="{}"></object>'):
+            assert shortened(site, tag.replace('{}', base + tail)) == tag.replace('{}', own + tail), (tag, tail)
+    for before, after in {
+        "<a href='{}datei/23/?a=\"b\"'>x</a>": None, '<a href={}datei/23/?a=1&b=2>x</a>': None, '<a href={}datei/23>x</a>': None,
+        f'<a href="{base.replace("/", "&#x2F;")}datei/23/?a=1&amp;b=2">x</a>': f'<a href="{own}datei/23/?a=1&amp;b=2">x</a>',
+        f'<a href="{base.replace(":", "&colon;", 1)}datei/23/">x</a>': f'<a href="{own}datei/23/">x</a>',
+        f'<a href="{base.replace("http:", "")}datei/23/">x</a>': f'<a href="{own}datei/23/">x</a>',
+        # Settings of a block: spaces, escaped slashes, unicode escapes, depth, blocks in blocks.
+        '<!-- wp:file {"id":23,"href":"{}datei/23/?a=1\\u0026b=2#c"} /-->': None,
+        '<!-- wp:file { "id" : 23 , "href" : "{}datei/23/" , "n" : 1.0, "o":{}, "l":[] } -->x<!-- /wp:file -->'.replace('"o":{}', '"o":{ }'): None,
+        '<!-- wp:group {"style":{"background":{"backgroundImage":{"url":"{}datei/23/","id":23}}}} --><!-- wp:image {"href":"{}datei/23/"} --><img src="{}datei/23/"/><!-- /wp:image --><!-- /wp:group -->': None,
+        f'<!-- wp:file {{"href":"{base.replace("/", chr(92) + "/")}datei{chr(92)}/23{chr(92)}/?a=1"}} /-->': f'<!-- wp:file {{"href":"{own}datei/23/?a=1"}} /-->',
+        f'<!-- wp:file {{"{chr(92)}u0068ref":"{base.replace("h", chr(92) + "u0068", 1)}datei/23/"}} /-->': f'<!-- wp:file {{"{chr(92)}u0068ref":"{own}datei/23/"}} /-->',
+    }.items():
+        assert shortened(site, before.replace('{}', base)) == (after or before.replace('{}', own)), before
+
+
+def test_everything_else_is_stored_byte_for_byte(site):
+    full = site.base + '/dokumentation/datei/23/'
+    same = [
+        '<a HREF=/dokumentation/datei/23?a=1&b=2 >x</a >', "<a href='/~alt/dokumentation/datei/23/'>x</a>", f'<p title=\'href="{full}"\' data-href="{full}">{full}</p>',
+        f'<a title=x"href="{full}">x</a>', f'<!-- <a href="{full}"> -->', f'<script>x = \'<a href="{full}">\';</script>', f'<textarea><a href="{full}"></textarea>',
+        '<a href="https://example.test/dokumentation/datei/23/">x</a>', f'<a href="https://example.test/?u={full}">x</a>', '<a href="/\t/example.test/dokumentation/datei/23/">x</a>',
+        f'<a href="{full.replace("http://", "http://a@")}">x</a>', f'<a href="{site.base}/dokumentation/datei/23x/">x</a>', f'<a href="{full}',
+        f'<!-- wp:image {{"alt": "{full}", "caption":"\\"href\\":\\"{full}\\"", "list":["href", "{full}"],"href":5,"url":null,"x":"{full}"}} -->',
+        f'<!-- wp:image {{"href":"{full}" kaputt -->', '<!-- wp:file {"href" : "\\/dokumentation\\/datei\\/23\\/" , "a":1.0,"b":{},"c":12345678901234567890} /-->',
+        'C:\\Ablage \\"x\\" \\u002d', '',
+    ]
+    for content in same:
+        assert shortened(site, content) is None, content
+
+
+def test_reading_view_keeps_query_and_fragment(site):
+    client, page, file = add(site, 'Abfrage', 'abfrage.png', png(9, 9, seed=74))
+    address = f'{file["source_url"]}?a=1&amp;b=2#page=3'
+    content = f'<!-- wp:paragraph --><p><a href="{address}">x</a></p><!-- /wp:paragraph -->'
+    body = lambda: client.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}', {'content': content}).json()['content']['raw']
+    assert body() == content.replace(site.base, '')
+    count = f"echo count(wp_get_post_revisions({page['id']}));"
+    before = site.php(count)
+    assert body() == content.replace(site.base, '') and site.php(count) == before
+    moved = site.php(f"add_filter('bioco_docs_base_url', fn() => 'https://doku.example.test/'); echo bioco_docs_content(get_post({page['id']}))[0];")
+    shown = html.unescape(re.search('href="([^"]*)', moved)[1])
+    assert shown == f'https://doku.example.test/datei/{file["id"]}/?a=1&b=2#page=3'
+
+
+@pytest.mark.parametrize('hook', ['wp_image_editors', 'wp_insert_post_data', 'add_post_metadata'])
+def test_upload_ends_when_the_database_drops_its_connection(site, hook):
+    """WordPress would connect again and go on without the lock, beside another upload."""
+    page = create(site.client('editor'), 'Abbruch')
+    source = site.root.parent / 'abbruch.png'
+    source.write_bytes(png(seed=75))
+    before = stored(site)
+    output = site.php(f"""add_filter('{hook}', function ($value) {{
+            global $wpdb; static $once = false;
+            if (!$once) {{ $once = true; $id = $wpdb->get_var('SELECT CONNECTION_ID()'); (new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST))->query("KILL $id"); }}
+            return $value; }});
+        $file = bioco_docs_store_file({page['id']}, '{source}', 'Abbruch.png'); echo 'GESPEICHERT';""")
+    assert 'GESPEICHERT' not in output
+    assert stored(site) == before, 'no file is left without an entry'
+    assert not client_files(site, 'Abbruch')
+
+
+def client_files(site, search):
+    return site.client('editor').rest('GET', f'/bioco-docs/v1/files?search={search}').json()
+
+
+def test_reconnecting_is_allowed_again_after_an_upload(site):
+    state = json.loads(site.php("""$wpdb->reconnect_retries = 3; $seen = [];
+        $state = fn() => [$wpdb->reconnect_retries, (int) $wpdb->get_var($wpdb->prepare('SELECT IS_USED_LOCK(%s) = CONNECTION_ID()', 'bioco_docs_' . bioco_docs_installation()))];
+        bioco_docs_one_at_a_time(function () use (&$seen, $state) { $seen[] = $state(); }); $seen[] = $state();
+        try { bioco_docs_one_at_a_time(function () { throw new LogicException('x'); }); } catch (LogicException $error) { $seen[] = $state(); }
+        echo json_encode($seen);"""))
+    assert state == [[0, 1], [3, 0], [3, 0]]

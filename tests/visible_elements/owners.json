@@ -200,6 +200,7 @@
     {"id": "hook:rest_request_before_callbacks:bioco_docs_guard_rest", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/access.php", "owner": "not_visible"},
     {"id": "hook:rest_request_before_callbacks:bioco_security_private_users", "kind": "hook", "source": "mu-plugins/bioco-core/includes/security.php", "owner": "not_visible"},
     {"id": "hook:send_headers:closure(mu-plugins/bioco-core/includes/security.php)", "kind": "hook", "source": "mu-plugins/bioco-core/includes/security.php", "fingerprint": "62419465e181", "owner": "not_visible"},
+    {"id": "hook:shutdown:bioco_docs_remove_unfinished_folder", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/files.php", "owner": "not_visible"},
     {"id": "hook:template_redirect:bioco_handle_permanent_redirects", "kind": "hook", "source": "mu-plugins/bioco-core/includes/redirects.php", "owner": "not_visible"},
     {"id": "hook:template_redirect:closure(mu-plugins/bioco-core/includes/native-form-outcomes.php)", "kind": "hook", "source": "mu-plugins/bioco-core/includes/native-form-outcomes.php", "fingerprint": "d5483809e957", "owner": "not_visible"},
     {"id": "hook:template_redirect:closure(mu-plugins/bioco-core/includes/utility-queries.php)", "kind": "hook", "source": "mu-plugins/bioco-core/includes/utility-queries.php", "fingerprint": "e85fc343d870", "owner": "not_visible"},

@@ -88,6 +88,7 @@ function bioco_docs_add_file(int $page_id, string $source, string $name) {
     if (bioco_docs_storage_used() + (int) filesize($source) > $total) return $full;
     $folder = bioco_docs_new_folder();
     if (is_wp_error($folder)) return $folder;
+    bioco_docs_unfinished_folder(basename($folder));
     // Names on disk are fixed, nothing of the request becomes part of a path.
     $file = 'full.' . array_search($type, bioco_docs_file_types(), true);
     $sizes = new WP_Error('bioco_docs_storage', 'Die Datei liess sich nicht speichern. Bitte die Administration informieren.', ['status' => 503]);
@@ -103,7 +104,21 @@ function bioco_docs_add_file(int $page_id, string $source, string $name) {
             ['full' => ['file' => $file, 'type' => $type] + bioco_docs_file_dimensions("$folder/$file", $type)] + $sizes]],
     ]), true);
     if (is_wp_error($id)) bioco_docs_remove_folder(basename($folder));
+    bioco_docs_unfinished_folder('');
     return $id;
+}
+
+/** Folder that no entry names yet, or ''. */
+function bioco_docs_unfinished_folder(?string $name = null): string {
+    static $current = '';
+    return $current = $name ?? $current;
+}
+
+/** A lost database connection ends the request while a file is being added. */
+add_action('shutdown', 'bioco_docs_remove_unfinished_folder');
+function bioco_docs_remove_unfinished_folder(): void {
+    $name = bioco_docs_unfinished_folder();
+    if ($name !== '') bioco_docs_remove_folder($name);
 }
 
 /** File name without any path, for display and download only. */
@@ -180,52 +195,102 @@ function bioco_docs_file_bases(): array {
     return array_unique(array_map(static fn($base) => strtolower((string) preg_replace('#^https?:#i', '', $base)), $bases));
 }
 
-/** Number of the file that an address in a page names, or 0. Addresses on foreign hosts give 0. */
-function bioco_docs_file_id(string $url, ?string &$size = null): int {
-    if (!preg_match('~^(?:https?:)?(/[^?#]*/)datei/(\d+)(?:/([a-z]+))?/?(?:#.*)?$~iD', $url, $match)) return 0;
-    $size = ($match[3] ?? '') ?: 'full';
-    $stored = !str_starts_with($match[1], '//') && preg_match('~^/(?:[^/\\\\\x00-\x20]+/)*dokumentation/$~D', $match[1]);
-    return $stored || in_array(strtolower($match[1]), bioco_docs_file_bases(), true) ? (int) $match[2] : 0;
+/**
+ * What an address in a page names: number and size of the file, the part before 'datei/' and
+ * the query with the fragment. Null for any other address, above all on foreign hosts.
+ *
+ * @return array{id: int, size: string, base: string, rest: string}|null
+ */
+function bioco_docs_file_address(string $url): ?array {
+    if (!preg_match('~^([^?#]*/)datei/(\d{1,18})(?:/([a-z]+))?/?((?:[?#].*)?)$~sD', $url, $match)) return null;
+    [, $base, $id, $size, $rest] = $match;
+    $known = preg_match('~^/(?:[^/\\\\\x00-\x20]+/)*dokumentation/$~D', $base)
+        || in_array(strtolower((string) preg_replace('#^https?:#i', '', $base)), bioco_docs_file_bases(), true);
+    return $known ? ['id' => (int) $id, 'size' => $size ?: 'full', 'base' => $base, 'rest' => $rest] : null;
 }
 
 /**
  * Pages and their versions store file addresses without a host. They stay valid when the
  * documentation gets its own host, loses it again, or the website moves. Only fields that
  * hold an address change, never a text such as the description of a picture.
+ *
+ * WordPress finds the tags and blocks. Inside them only the bytes of the host are cut:
+ * set_attribute() and serialize_block_attributes() would also rewrite the rest.
  */
 add_filter('wp_insert_post_data', 'bioco_docs_store_file_urls', PHP_INT_MAX);
 function bioco_docs_store_file_urls($data) {
     $type = $data['post_type'] ?? '';
     if ($type !== BIOCO_DOCS_TYPE && ($type !== 'revision' || get_post_type((int) $data['post_parent']) !== BIOCO_DOCS_TYPE)) return $data;
-    $path = (string) parse_url(home_url('/dokumentation/'), PHP_URL_PATH);
-    $short = static fn(int $id, string $size) => $path . 'datei/' . $id . '/' . ($size === 'full' ? '' : $size . '/');
-    $html = bioco_docs_replace_file_urls(wp_unslash($data['post_content']), $short);
-    $settings = static function ($field) use ($short) {
-        $url = json_decode($field[2]);
-        $id = is_string($url) ? bioco_docs_file_id($url, $size) : 0;
-        return $id ? substr(serialize_block_attributes([$field[1] => $short($id, $size) . strstr($url, '#')]), 1, -1) : $field[0];
+    $text = wp_unslash($data['post_content']);
+    $new = bioco_docs_shorten_blocks(bioco_docs_shorten_tags($text));
+    return $new === $text ? $data : array_merge($data, ['post_content' => wp_slash($new)]);
+}
+
+function bioco_docs_shorten_tags(string $html): string {
+    $tags = new class($html) extends WP_HTML_Tag_Processor {
+        public function position(): array {
+            $this->set_bookmark('tag');
+            return [$this->bookmarks['tag']->start, $this->bookmarks['tag']->length];
+        }
     };
-    $text = preg_replace_callback('~<!-- wp:.*?-->~s', static fn($block) => preg_replace_callback(
-        '~"(url|href)":("(?:[^"\\\\]|\\\\.)*+")~', $settings, $block[0]) ?? $block[0], $html);
-    return is_string($text) ? array_merge($data, ['post_content' => wp_slash($text)]) : $data;
+    $encode = static fn(string $text) => strtr($text, ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '"' => '&quot;', "'" => '&#039;', ' ' => '&#032;']);
+    $new = '';
+    $done = 0;
+    while ($tags->next_tag()) {
+        [$start, $length] = $tags->position();
+        // Attribute after attribute from the start of the tag. Text after its end is out of reach.
+        $tag = preg_replace_callback('~\G([\s/]*[^\s/>][^\s/>=]*+)(?:(\s*=\s*)("[^"]*"|\'[^\']*\'|[^\s>"\'][^\s>]*))?~', static function ($field) use ($encode) {
+            if (!isset($field[3]) || !in_array(strtolower(ltrim($field[1], " \t\r\n\f\v/")), ['src', 'href', 'data'], true)) return $field[0];
+            $quote = in_array($field[3][0], ['"', "'"], true) ? $field[3][0] : '';
+            $raw = $quote ? substr($field[3], 1, -1) : $field[3];
+            return $field[1] . $field[2] . $quote . bioco_docs_shorten($raw, WP_HTML_Decoder::decode_attribute($raw), $encode) . $quote;
+        }, substr($html, $start, $length));
+        $new .= substr($html, $done, $start - $done) . ($tag ?? substr($html, $start, $length));
+        $done = $start + $length;
+    }
+    return $new . substr($html, $done);
+}
+
+function bioco_docs_shorten_blocks(string $html): string {
+    $blocks = new WP_Block_Parser();
+    $blocks->document = $html;
+    $blocks->offset = 0;
+    $encode = static fn(string $text) => substr(serialize_block_attributes([$text]), 2, -2);
+    $new = '';
+    $done = 0;
+    while (($token = $blocks->next_token())[0] !== 'no-more-tokens') {
+        [, , $settings, $start, $length] = $token;
+        $blocks->offset = $start + $length;
+        if (!$settings) continue;
+        // String after string of the JSON, a name together with its text.
+        $block = preg_replace_callback('~("(?:[^"\\\\]|\\\\.)*+")(?:(\s*:\s*)("(?:[^"\\\\]|\\\\.)*+"))?~s', static function ($field) use ($encode) {
+            if (!isset($field[3]) || !in_array(json_decode($field[1]), ['url', 'href'], true)) return $field[0];
+            return $field[1] . $field[2] . '"' . bioco_docs_shorten(substr($field[3], 1, -1), (string) json_decode($field[3]), $encode) . '"';
+        }, substr($html, $start, $length));
+        $new .= substr($html, $done, $start - $done) . ($block ?? substr($html, $start, $length));
+        $done = $start + $length;
+    }
+    return $new . substr($html, $done);
+}
+
+/** Cuts scheme and host. $raw is $url as written in the source, $encode writes it that way. */
+function bioco_docs_shorten(string $raw, string $url, callable $encode): string {
+    $base = bioco_docs_file_address($url)['base'] ?? '/';
+    if ($base[0] === '/' && ($base[1] ?? '') !== '/') return $raw;
+    $tail = str_starts_with($raw, $base) ? substr($raw, strlen($base)) : $encode(substr($url, strlen($base)));
+    return $encode((string) parse_url(home_url('/dokumentation/'), PHP_URL_PATH)) . $tail;
 }
 
 /** When showing a page, use the current address. */
 function bioco_docs_current_file_urls(string $html): string {
-    return bioco_docs_replace_file_urls($html, 'bioco_docs_file_url', true);
-}
-
-/** @param callable $address Takes number and size, returns the new address. */
-function bioco_docs_replace_file_urls(string $html, callable $address, bool $show = false): string {
     $tags = new WP_HTML_Tag_Processor($html);
     while ($tags->next_tag()) {
         foreach (['src', 'href', 'data'] as $name) {
             $url = $tags->get_attribute($name);
-            if (!is_string($url) || !($id = bioco_docs_file_id($url, $size))) continue;
-            $new = $address($id, $size) . strstr($url, '#');
-            if ($new !== $url) $tags->set_attribute($name, $new);
+            if (!is_string($url) || !($file = bioco_docs_file_address($url))) continue;
+            $tags->set_attribute($name, bioco_docs_file_url($file['id'], $file['size']) . $file['rest']);
             // WordPress hides the PDF view until a script runs that this page does not have.
-            if ($show && $name === 'data') $tags->remove_attribute('hidden');
+            if ($name === 'data') $tags->remove_attribute('hidden');
         }
     }
     return $tags->get_updated_html();

@@ -72,7 +72,8 @@ follow.
   harmless. Files are therefore sent with a sandbox policy: scripts in them have no access to
   WordPress.
 - **Limits:** 10 MB and 40 megapixels per picture, 25 MB per PDF, 2 GB in total, 60 uploads per
-  account and hour. One upload runs at a time. The filter `bioco_docs_file_limits` changes them.
+  account and hour. One upload runs at a time, and a lost database connection ends it.
+  The filter `bioco_docs_file_limits` changes the limits.
 - **Files stay.** Removing a picture from a page or deleting a page keeps the file, because
   older versions and other pages may show it. Administrators delete under «Dokumentation >
   Dateien», which names the pages that use a file. Older versions then lose it too. If a file
