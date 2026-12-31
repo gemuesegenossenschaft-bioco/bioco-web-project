@@ -228,7 +228,7 @@ What the guard does not cover:
 
 | File | Status | Behaviour |
 | --- | --- | --- |
-| `test_wordpress_web_opcache.py` | new (#142) | Real PHP OPcache proves invalidation is limited to owned staging code. Unauthorized/expired probes are rejected; the temporary authenticated endpoint deletes itself and the shell helper cleans up after HTTP success or failure. |
+| `test_wordpress_web_opcache.py` | new (#142) | Real PHP OPcache proves invalidation is limited to owned staging code. Unauthorized/expired probes are rejected; the temporary authenticated endpoint deletes itself and the shell helper cleans up after success, failure and signals. A fake transport covers the reported HTTP status and answer type without token, probe path or body, one retry with a new probe, lasting failures and refusals that are never retried (#321). |
 | `test_wordpress_divi_design_system.py` | keep | Design-system checker contract (#134): token-only values, malformed manifest fail-closed behaviour, documented exceptions. |
 | `test_wordpress_divi_foundation.py` | new (#134) | Manifest bundle matches its source; live-value bridge (editor override, archived fallback, stylesheet-injection rejection); seed dry-run/apply semantics against a fake vendor REST boundary: label conflicts report instead of duplicate, conflicted apply performs no write, clean rerun skips satisfied writes, unknown manifest preset titles fail the run. |
 | `test_wordpress_visual_parity.py` | keep | 95% visual parity gate semantics: fail-closed results, masking discipline, threshold validation. |
