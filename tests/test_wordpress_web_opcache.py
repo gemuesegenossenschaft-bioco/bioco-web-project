@@ -1,8 +1,12 @@
 """Scoped web OPcache and temporary-file cleanup. Coverage map: tests/README.md."""
+import contextlib
 import json
 import os
+import re
+import signal
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -53,33 +57,228 @@ def test_probe_invalidates_only_owned_staging_code_and_deletes_itself(tmp_path):
     assert not probe.exists()
 
 
-@pytest.mark.parametrize('http_fails', [False, True])
-def test_helper_cleans_temporary_file_after_success_or_http_failure(tmp_path, http_fails):
-    wp_root = tmp_path / 'wp'
-    wp_root.mkdir()
-    (wp_root / 'wp-content').mkdir()
-    ssh = tmp_path / 'ssh'
-    ssh.write_text('#!/usr/bin/env bash\nset -euo pipefail\nbash -c "${@: -1}"\n')
-    ssh.chmod(0o755)
-    curl = tmp_path / 'curl'
-    curl.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
-                    'if [[ "${@: -1}" == */wp-json/wp/v2/users ]]; then printf 401; exit 0; fi\n'
-                    '[[ "${@: -1}" =~ /wp-content/bioco-opcache-[a-f0-9]{32}\\.php$ ]] || exit 22\n'
-                    'probe=("$BIOCO_TEST_WP_ROOT"/wp-content/bioco-opcache-*.php)\n'
-                    'php -l "${probe[0]}" >/dev/null\n'
-                    'result="$(php -r \'register_shutdown_function(function(){echo json_encode(["status"=>http_response_code()]);}); include $argv[1];\' "${probe[0]}")"\n'
-                    '[[ "$result" == \'{"status":403}\' ]]\n'
-                    + ('exit 22\n' if http_fails else 'printf \'{"ok":true,"invalidated":2}\'\n'))
-    curl.chmod(0o755)
-    env = os.environ | {'BIOCO_WP_HOST': 'staging.example.test', 'BIOCO_WP_USER': 'deploy', 'BIOCO_WP_CONTENT': str(wp_root / 'wp-content'), 'BIOCO_RELEASE_URL': 'https://staging.example.test', 'BIOCO_RELEASE_SSH_BIN': str(ssh), 'BIOCO_RELEASE_CURL_BIN': str(curl), 'BIOCO_TEST_WP_ROOT': str(wp_root)}
+PRIVATE = 'mitglied@example.test'
+SUCCESS = (0, 200, '{"ok":true,"invalidated":2,"security_hook":true}')
+FAKE_CURL = r"""#!/usr/bin/env python3
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+state = Path(os.environ['BIOCO_TEST_STATE'])
+args, url = sys.argv[1:], sys.argv[-1]
+if url.endswith('/wp-json/wp/v2/users'):
+    print(os.environ['BIOCO_TEST_USERS_STATUS'], end='')
+    sys.exit(0)
+name = re.fullmatch(r'https://staging\.example\.test/wp-content/(bioco-opcache-[a-f0-9]{32}\.php)', url)
+probes = [path for path in Path(os.environ['BIOCO_WP_CONTENT']).iterdir()
+          if re.fullmatch(r'bioco-opcache-[a-f0-9]{32}\.php', path.name) and path.is_file() and not path.is_symlink()]
+assert name and [probe.name for probe in probes] == [name[1]]
+# Without its token the uploaded probe refuses to run.
+code = "register_shutdown_function(function(){echo json_encode(['status'=>http_response_code()]);}); include $argv[1];"
+refused = subprocess.run(['php', '-r', code, str(probes[0])], capture_output=True, text=True, check=True)
+assert refused.stdout == '{"status":403}'
+token = re.search(r"Token = '([a-f0-9]{64})'", probes[0].read_text())[1]
+# Arguments are visible in the process list.
+assert token not in ' '.join(args)
+assert args[args.index('--config') + 1] == '-'
+assert sys.stdin.read() == f'header = "X-Bioco-Opcache-Token: {token}"\n'
+with (state / 'requests').open('a') as log:
+    log.write(json.dumps([name[1], token]) + '\n')
+exit_code, status, body = json.loads((state / 'replies').read_text())[len((state / 'requests').read_text().splitlines()) - 1]
+if exit_code == 'hang':
+    (state / 'hanging').touch()
+    time.sleep(30)
+sys.stdout.write(body)
+if '-w' in args:
+    sys.stdout.write('\n%03d' % status)
+if exit_code:
+    print('curl: (%d) %s' % (exit_code, url), file=sys.stderr)
+sys.exit(exit_code)
+"""
+
+
+def fake_transport(tmp_path, replies, *, users='401'):
+    """One reply per probe request: (curl exit status, HTTP status, body)."""
+    content, bins, state = tmp_path / 'wp/wp-content', tmp_path / 'bin', tmp_path / 'state'
+    for directory in (content, bins, state):
+        directory.mkdir(parents=True)
+    (state / 'replies').write_text(json.dumps(replies))
+    (state / 'requests').touch()
+    for name, source in {
+            'ssh': '#!/usr/bin/env bash\nset -euo pipefail\n'
+                   'if [[ "${BIOCO_TEST_KEEP_PROBE:-0}" == 1 && "${@: -1}" == *"rm -f"* ]]; then\n'
+                   '  echo cleanup >> "$BIOCO_TEST_STATE/cleanups"; exit 1\nfi\n'
+                   'bash -c "${@: -1}"\n',
+            'curl': FAKE_CURL,
+            'sleep': '#!/bin/sh\necho "$1" >> "$BIOCO_TEST_STATE/pauses"\n'}.items():
+        (bins / name).write_text(source)
+        (bins / name).chmod(0o755)
+    env = os.environ | {'PATH': f'{bins}:{os.environ["PATH"]}', 'BIOCO_TEST_STATE': str(state),
+                        'BIOCO_TEST_USERS_STATUS': users,
+                        'BIOCO_WP_HOST': 'staging.example.test', 'BIOCO_WP_USER': 'deploy',
+                        'BIOCO_WP_CONTENT': str(content), 'BIOCO_RELEASE_URL': 'https://staging.example.test',
+                        'BIOCO_RELEASE_SSH_BIN': str(bins / 'ssh'), 'BIOCO_RELEASE_CURL_BIN': str(bins / 'curl')}
+    return env, content, state
+
+
+def flush(tmp_path, replies, *, users='401', **extra):
+    env, content, state = fake_transport(tmp_path, replies, users=users)
+    run = subprocess.run([str(HELPER)], env=env | extra, capture_output=True, text=True)
+    log = run.stdout + run.stderr
+    requests = [json.loads(line) for line in (state / 'requests').read_text().splitlines()]
+    for name, token in requests:
+        assert token not in log
+        assert name.removesuffix('.php').rsplit('-', 1)[1] not in log
+    assert 'bioco-opcache-' not in log
+    assert PRIVATE not in log
+    if not extra:
+        assert list(content.iterdir()) == []
+    return run, log, requests, state
+
+
+def test_helper_reports_success_without_a_second_probe(tmp_path):
+    run, log, requests, state = flush(tmp_path, [SUCCESS])
+    assert run.returncode == 0, log
+    assert run.stdout == 'web-opcache invalidated=2 security-hook=1\nweb-security anonymous-users=401\n'
+    assert run.stderr == ''
+    assert len(requests) == 1
+    assert not (state / 'pauses').exists()
+
+
+TRANSIENT = {
+    'html': ((0, 200, f'<html><body>{PRIVATE}</body></html>'), 'http-status=200 response=html'),
+    'notice-before-json': ((0, 200, f'Notice: {PRIVATE}\n{{"ok":true,"invalidated":2}}'), 'http-status=200 response=not-json'),
+    'empty': ((0, 200, ''), 'http-status=200 response=empty'),
+    'ok-missing': ((0, 200, json.dumps({'message': PRIVATE})), 'http-status=200 response=ok-missing'),
+    'json-without-object': ((0, 200, '0'), 'http-status=200 response=ok-missing'),
+    'count-missing': ((0, 200, '{"ok":true}'), 'http-status=200 response=invalidated-missing'),
+    'http-500': ((0, 500, f'<html>{PRIVATE}</html>'), 'http-status=500 response=html'),
+    'valid-body-with-http-500': ((0, 500, SUCCESS[2]), 'http-status=500 response=probe-json'),
+    'timeout': ((28, 0, ''), 'http-status=none response=timeout'),
+    'timeout-in-body': ((28, 200, PRIVATE), 'http-status=200 response=timeout'),
+    'dropped-after-interim-status': ((52, 100, ''), 'http-status=100 response=transport-error curl-exit=52'),
+    'connection': ((7, 0, ''), 'http-status=none response=transport-error curl-exit=7'),
+}
+
+
+@pytest.mark.parametrize('reply,reported', TRANSIENT.values(), ids=TRANSIENT)
+def test_helper_survives_one_transient_failure_with_a_new_probe(tmp_path, reply, reported):
+    run, log, requests, state = flush(tmp_path, [reply, SUCCESS])
+    assert run.returncode == 0, log
+    assert f'attempt=1/2 {reported}' in run.stderr
+    assert 'web-opcache invalidated=2' in run.stdout
+    (first, first_token), (second, second_token) = requests
+    assert first != second and first_token != second_token
+    assert len((state / 'pauses').read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize('reply,reported', TRANSIENT.values(), ids=TRANSIENT)
+def test_helper_aborts_on_a_lasting_failure(tmp_path, reply, reported):
+    run, log, requests, _ = flush(tmp_path, [reply, reply, SUCCESS])
+    assert run.returncode == 1
+    assert f'attempt=1/2 {reported}' in run.stderr
+    assert f'attempt=2/2 {reported}' in run.stderr
+    assert len(requests) == 2
+    assert 'web-opcache invalidated' not in log
+    assert 'web-security' not in log
+
+
+@pytest.mark.parametrize('reply,reported', [
+    ((0, 403, ''), 'http-status=403 response=empty'),
+    ((0, 401, f'<html>{PRIVATE}</html>'), 'http-status=401 response=html'),
+    ((28, 403, ''), 'http-status=403 response=timeout'),
+    ((0, 302, ''), 'http-status=302 response=empty'),
+    ((0, 404, ''), 'http-status=404 response=empty'),
+    ((60, 0, ''), 'http-status=none response=transport-error curl-exit=60'),
+], ids=['probe-refused', 'login', 'refused-then-timeout', 'redirect', 'not-found', 'certificate'])
+def test_helper_never_retries_a_refusal(tmp_path, reply, reported):
+    run, log, requests, _ = flush(tmp_path, [reply, SUCCESS])
+    assert run.returncode == 1
+    assert f'attempt=1/2 {reported}' in run.stderr
+    assert len(requests) == 1
+    assert 'web-opcache invalidated' not in log
+
+
+def test_helper_does_not_retry_an_open_users_endpoint(tmp_path):
+    run, _, requests, _ = flush(tmp_path, [SUCCESS, SUCCESS], users='200')
+    assert run.returncode == 1
+    assert 'anonymous users endpoint returned 200, expected 401' in run.stderr
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize('reply', [SUCCESS, TRANSIENT['http-500'][0]], ids=['after-success', 'before-retry'])
+def test_helper_stops_when_a_probe_cannot_be_removed(tmp_path, reply):
+    run, _, requests, state = flush(tmp_path, [reply, SUCCESS], BIOCO_TEST_KEEP_PROBE='1')
+    assert run.returncode == 1
+    assert 'could not confirm that the web OPcache probe was removed' in run.stderr
+    assert reply is SUCCESS or 'attempt=1/2 http-status=500 response=html' in run.stderr
+    assert len(requests) == 1
+    assert 'web-security' not in run.stdout
+    # The exit trap tries once more.
+    assert len((state / 'cleanups').read_text().splitlines()) == 2
+
+
+def test_helper_hides_the_probe_path_when_the_upload_fails(tmp_path):
+    env, content, _ = fake_transport(tmp_path, [SUCCESS])
+    content.chmod(0o555)
     run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
-    assert (run.returncode != 0) is http_fails
-    assert list(wp_root.rglob('bioco-opcache-*.php')) == []
-    if not http_fails:
-        assert 'web-opcache invalidated=2' in run.stdout
+    assert run.returncode == 1
+    assert 'web OPcache probe upload failed' in run.stderr
+    assert 'bioco-opcache-' not in run.stdout + run.stderr
 
 
-def test_helper_uses_content_route_with_real_http_transport(tmp_path):
+def test_helper_first_removes_only_abandoned_probes(tmp_path):
+    env, content, state = fake_transport(tmp_path, [SUCCESS])
+    name = 'bioco-opcache-' + '0a' * 16
+    abandoned = [content / f'{name}.php', content / f'bioco-opcache-{"f" * 32}.php']
+    kept = [content / other for other in (
+        f'bioco-opcache-{"a" * 31}.php', f'bioco-opcache-{"a" * 33}.php', f'bioco-opcache-{"A" * 32}.php',
+        f'bioco-opcache-{"g" * 32}.php', f'{name}.php.bak', f'x{name}.php', 'index.php', f'plugins/{name}.php')]
+    directory, link = (content / f'bioco-opcache-{digit * 32}.php' for digit in 'bc')
+    kept.append(directory / f'{name}.php')
+    for file in abandoned + kept:
+        file.parent.mkdir(exist_ok=True)
+        file.write_text('<?php')
+    link.symlink_to(content / 'index.php')
+    run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert [file for file in abandoned if file.exists()] == []
+    assert [file for file in kept if not file.exists()] == []
+    assert link.is_symlink()
+    assert len((state / 'requests').read_text().splitlines()) == 1
+
+
+def test_helper_stops_when_abandoned_probes_cannot_be_removed(tmp_path):
+    env, content, state = fake_transport(tmp_path, [SUCCESS])
+    (content / f'bioco-opcache-{"d" * 32}.php').write_text('<?php')
+    content.chmod(0o555)
+    run = subprocess.run([str(HELPER)], env=env, capture_output=True, text=True)
+    assert run.returncode == 1
+    assert 'could not remove abandoned web OPcache probes' in run.stderr
+    assert 'bioco-opcache-' not in run.stdout + run.stderr
+    assert (state / 'requests').read_text() == ''
+
+
+def test_helper_removes_the_probe_after_a_signal(tmp_path):
+    env, content, state = fake_transport(tmp_path, [['hang', 0, ''], SUCCESS])
+    process = subprocess.Popen([str(HELPER)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 20
+        while not (state / 'hanging').exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(list(content.iterdir())) == 1
+        os.killpg(process.pid, signal.SIGTERM)
+        output, errors = process.communicate(timeout=20)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 1
+    assert list(content.iterdir()) == []
+    assert len((state / 'requests').read_text().splitlines()) == 1
+    assert 'bioco-opcache-' not in output + errors
+
+
+@pytest.mark.parametrize('outage', [False, True])
+def test_helper_uses_content_route_with_real_http_transport(tmp_path, outage):
     """Host routing denies root PHP; curl must reach the allowed content URL."""
     wp_root = tmp_path / 'wp'
     (wp_root / 'wp-content').mkdir(parents=True)
@@ -91,10 +290,14 @@ def test_helper_uses_content_route_with_real_http_transport(tmp_path):
     class HostRouting(BaseHTTPRequestHandler):
         def do_POST(self):
             requests.append(self.path)
-            allowed = self.path.startswith('/wp-content/bioco-opcache-')
-            self.send_response(200 if allowed else 404)
+            allowed = self.path.startswith('/wp-content/bioco-opcache-') \
+                and re.fullmatch('[a-f0-9]{64}', self.headers['X-Bioco-Opcache-Token'] or '')
+            broken = outage and len(requests) == 1
+            self.send_response(503 if broken else 200 if allowed else 404)
             self.end_headers()
-            if allowed:
+            if broken:
+                self.wfile.write(b'<html>maintenance</html>')
+            elif allowed:
                 self.wfile.write(b'{"ok":true,"invalidated":2}')
 
         def do_GET(self):
@@ -108,13 +311,17 @@ def test_helper_uses_content_route_with_real_http_transport(tmp_path):
     server = ThreadingHTTPServer(('127.0.0.1', 0), HostRouting)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    curl = tmp_path / 'curl'
+    curl = tmp_path / 'mapped-curl'
     # Preserve real curl transport, mapping only the test HTTPS origin to HTTP.
     curl.write_text('#!/usr/bin/env python3\nimport os,sys\n'
                     f'args=[v.replace("https://staging.example.test", "http://127.0.0.1:{server.server_port}") for v in sys.argv[1:]]\n'
                     'os.execvp("curl", ["curl", *args])\n')
     curl.chmod(0o755)
-    env = os.environ | {'BIOCO_WP_HOST': 'staging.example.test', 'BIOCO_WP_USER': 'deploy',
+    pause = tmp_path / 'sleep'
+    pause.write_text('#!/bin/sh\n')
+    pause.chmod(0o755)
+    env = os.environ | {'PATH': f'{tmp_path}:{os.environ["PATH"]}',
+                        'BIOCO_WP_HOST': 'staging.example.test', 'BIOCO_WP_USER': 'deploy',
                         'BIOCO_WP_CONTENT': str(wp_root / 'wp-content'),
                         'BIOCO_RELEASE_URL': 'https://staging.example.test',
                         'BIOCO_RELEASE_SSH_BIN': str(ssh), 'BIOCO_RELEASE_CURL_BIN': str(curl)}
@@ -125,7 +332,9 @@ def test_helper_uses_content_route_with_real_http_transport(tmp_path):
         server.server_close()
         thread.join()
     assert run.returncode == 0, run.stdout + run.stderr
-    assert len(requests) == 2
-    assert requests[0].startswith('/wp-content/bioco-opcache-')
-    assert requests[1] == '/wp-json/wp/v2/users'
+    assert ('attempt=1/2 http-status=503 response=html' in run.stderr) is outage
+    *probes, users = requests
+    assert len(set(probes)) == len(probes) == (2 if outage else 1)
+    assert all(path.startswith('/wp-content/bioco-opcache-') for path in probes)
+    assert users == '/wp-json/wp/v2/users'
     assert list(wp_root.rglob('bioco-opcache-*.php')) == []
