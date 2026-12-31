@@ -9,9 +9,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
+import time
 
 import pytest
 
+from test_wordpress_production_promotion import accept_package
 from test_wordpress_release_package import git
 from test_wordpress_staging_lease import command as stage, fixture as staging_fixture
 
@@ -103,7 +106,7 @@ def production(first_release, tmp_path):
     stage_host, prod_host = tmp_path / 'stage-host', host
     shutil.copytree(host, stage_host)
     install(repo, stage_host / 'site/wp-content')
-    (stage_host / 'marker.json').write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
+    accept_package(tmp_path, repo, env, candidate, stage_host / 'marker.json')
     bins = tmp_path / 'bin'
     (bins / 'prod-ssh').write_text(f'''#!/bin/sh
 for last; do :; done
@@ -142,7 +145,8 @@ print(json.dumps({{'user': {{'login': 'coderabbitai[bot]'}}}} if sys.argv[1] == 
 
     def promote(*args):
         return subprocess.run([sys.executable, str(repo / 'wordpress/scripts/release-wordpress-production.py'), '--commit=' + candidate,
-                               '--expected-baseline=' + baseline, '--review-evidence=' + str(review), *args],
+                               '--expected-baseline=' + baseline, '--review-evidence=' + str(review),
+                               *([] if '--rollback' in args else ['--package-run-id=123']), *args],
                               cwd=repo, env=env, text=True, capture_output=True, timeout=60)
     return promote, prod_host, baseline, candidate
 
@@ -152,14 +156,21 @@ def installed(host):
     return {str(path.relative_to(content)): path.read_bytes() for path in content.rglob('*') if path.is_file()}
 
 
-def test_production_first_release_and_rollback_leave_exactly_the_baseline(production):
+def test_production_first_release_and_rollback_leave_exactly_the_baseline(production, tmp_path):
     promote, host, baseline, candidate = production
     before = installed(host)
+    ci = tmp_path / ('ci-' + candidate[:12])
+    with tarfile.open(ci / 'built/package.tar.gz') as package:
+        assert DOCS + '/bioco-docs.php' in package.getnames()
     result = promote('--apply')
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'mu-plugins/bioco-docs/bioco-docs.php' in installed(host)
-    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+    assert (host / 'site/wp-content/mu-plugins/bioco-docs/bioco-docs.php').stat().st_mtime > time.time() - 60
+    marker, staged = (json.loads((root / 'marker.json').read_text()) for root in (host, tmp_path / 'stage-host'))
+    assert marker['commit'] == candidate and marker['package_sha256'] == staged['package_sha256']
 
+    # The older baseline comes from Git, also after the package has expired.
+    (ci / 'gh').unlink()
     result = promote('--rollback', '--apply')
     assert result.returncode == 0, result.stdout + result.stderr
     assert installed(host) == before

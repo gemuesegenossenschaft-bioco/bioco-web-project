@@ -1,5 +1,6 @@
 """Isolated production promotion transport and code-only guards."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -11,6 +12,8 @@ import sys
 import time
 
 import pytest
+
+from test_wordpress_release_package import ci_fixture
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / 'wordpress/scripts/release-wordpress-production.py'
@@ -67,6 +70,19 @@ def manifest(repo, version):
     return result
 
 
+def accept_package(tmp_path, repo, env, candidate, stage_marker):
+    """Publish the CI package of the candidate and record it in the staging marker."""
+    directory = tmp_path / ('ci-' + candidate[:12])
+    directory.mkdir()
+    # The build writes its own events; the promotion must not repeat them.
+    ci_env = ci_fixture(directory, (repo, candidate, env | {'BIOCO_TEST_EVENTS': os.devnull}))[2]
+    env['BIOCO_PACKAGE_GH_BIN'] = ci_env['BIOCO_PACKAGE_GH_BIN']
+    receipt = json.loads((directory / 'built/receipt.json').read_text())
+    stage_marker.write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed',
+        'package_sha256': receipt['package_sha256'], 'validation_identity': receipt['validation_identity']}))
+    return directory
+
+
 def fixture(tmp_path):
     repo = tmp_path / 'repo'
     repo.mkdir()
@@ -82,6 +98,7 @@ def fixture(tmp_path):
     script.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCRIPT, script)
     for library in [*(ROOT / 'wordpress/scripts').glob('wordpress_*.py'),
+                    ROOT / 'wordpress/scripts/release-wordpress-package.py',
                     ROOT / 'wordpress/scripts/editorial-fingerprint.php']:
         shutil.copy2(library, script.parent / library.name)
     for name in ['release-wordpress-preflight.sh', 'deploy-wp-code.sh', 'flush-wordpress-web-opcache.sh']:
@@ -92,8 +109,11 @@ def fixture(tmp_path):
                'if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & sleep 0.3; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
                'if [ "${BIOCO_TEST_INVALID_STDERR:-0}" = 1 ]; then printf "rsync: \\377\\n"; printf "rsync: \\377\\n" >&2; fi\n'
                'echo "rollback=${BIOCO_RELEASE_ROLLBACK:-0}" >> "$BIOCO_TEST_EVENTS"\n'
-               'if [ "${BIOCO_RELEASE_ROLLBACK:-0}" = 1 ]; then cp "$BIOCO_TEST_BASELINE" "$BIOCO_TEST_PROD_MANIFEST"; else cp "$BIOCO_TEST_CANDIDATE" "$BIOCO_TEST_PROD_MANIFEST"; fi\n' if name == 'deploy-wp-code.sh' else ''))
+               'if [ "${BIOCO_RELEASE_ROLLBACK:-0}" = 1 ]; then cp "$BIOCO_TEST_BASELINE" "$BIOCO_TEST_PROD_MANIFEST"; else cp "$BIOCO_TEST_CANDIDATE" "$BIOCO_TEST_PROD_MANIFEST"; fi\n' if name == 'deploy-wp-code.sh' else '')
+            + ('for gate in pytest forms-browser required-tests hardcoded-content seed-plan php-lint divi-design-system-contract; do\n'
+               '  echo "gate=$gate status=passed"\ndone\n' if name == 'release-wordpress-preflight.sh' else ''))
         path.chmod(0o755)
+    (script.parent / 'build-divi-design-system.py').write_text('')
     smoke = repo / 'tests/wordpress-staging-render-gate.sh'
     smoke.parent.mkdir(parents=True)
     smoke.write_text('#!/bin/sh\necho smoke >> "$BIOCO_TEST_EVENTS"\n')
@@ -119,7 +139,6 @@ def fixture(tmp_path):
     prod_marker = tmp_path / 'prod-marker.json'
     prod_marker.write_text(json.dumps({'commit': baseline}))
     stage_marker = tmp_path / 'stage-marker.json'
-    stage_marker.write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
     review = tmp_path / 'review.json'
     review.write_text(json.dumps({'commit': candidate, 'accepted_baseline': baseline,
         'coderabbit_agreed': True, 'blocking_findings': [], 'review_pr': 258,
@@ -179,13 +198,14 @@ else:print('unexpected ssh command: '+cmd,file=sys.stderr);sys.exit(1)
         BIOCO_TEST_CANDIDATE=str(candidate_file), BIOCO_TEST_PROD_MARKER=str(prod_marker),
         BIOCO_TEST_STAGE_MARKER=str(stage_marker), BIOCO_TEST_CANDIDATE_SHA=candidate)
     env['BIOCO_TEST_BASELINE'] = str(baseline_file)
+    accept_package(tmp_path, repo, env, candidate, stage_marker)
     return script, env, candidate, baseline, review, events, prod_marker
 
 
-def promote(script, env, candidate, baseline, review, apply=False, rollback=False, bootstrap=False):
+def promote(script, env, candidate, baseline, review, apply=False, rollback=False, bootstrap=False, run='123'):
     return subprocess.run([str(script), '--commit='+candidate, '--expected-baseline='+baseline,
         '--review-evidence='+str(review), *(['--apply'] if apply else []),
-        *(['--rollback'] if rollback else []), *(['--bootstrap-baseline'] if bootstrap else [])], env=env,
+        *(['--rollback'] if rollback else ['--package-run-id=' + run] if run else []), *(['--bootstrap-baseline'] if bootstrap else [])], env=env,
         text=True, capture_output=True)
 
 
@@ -314,7 +334,7 @@ def test_lease_lost_during_the_grace_period_ends_the_worker_at_once(tmp_path):
         env.update(BIOCO_TEST_STUBBORN_LEADER='1', BIOCO_TEST_STUBBORN_WRITER=str(writer))
         process = subprocess.Popen(
             [str(script), '--commit=' + candidate, '--expected-baseline=' + baseline,
-             '--review-evidence=' + str(review), '--apply'], env=env, stdout=subprocess.DEVNULL,
+             '--review-evidence=' + str(review), '--package-run-id=123', '--apply'], env=env, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True,
             # A shell that runs the tests in the background ignores SIGINT for its children.
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
@@ -390,6 +410,8 @@ case "$*" in
  *) exit 9;;
 esac
 for last; do :; done
+# Another process changes the checkout after every check, just before the sync.
+case "$last" in *'wp db export'*) [ -z "${{TEST_EDIT_CHECKOUT:-}}" ] || echo changed > "$TEST_EDIT_CHECKOUT";; esac
 while [ "${{1%.test}}" = "$1" ]; do shift; done; shift
 if [ "$1" = rsync ]; then exec "$@"; fi
 exec {sys.executable} {bins}/host.py ssh "$last"
@@ -420,7 +442,7 @@ exec {sys.executable} {bins}/host.py ssh "$last"
     candidate = command(['git', 'rev-parse', 'HEAD'], repo)
     command(['git', 'update-ref', 'refs/remotes/origin/wordpress', candidate], repo)
     install('stage', candidate)
-    (tmp_path / 'stage/marker.json').write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
+    accept_package(tmp_path, repo, env, candidate, tmp_path / 'stage/marker.json')
     env['BIOCO_TEST_CANDIDATE_SHA'] = candidate
     review.write_text(json.dumps(json.loads(review.read_text()) | {'commit': candidate, 'accepted_baseline': baseline}))
     return script, env, candidate, baseline, review
@@ -447,6 +469,110 @@ def test_rollback_restores_the_exact_blobs_of_an_accepted_baseline(tmp_path):
     assert core.joinpath('owned.txt').stat().st_mode & 0o777 == 0o644
     marker = json.loads((tmp_path / 'prod/marker.json').read_text())
     assert marker['commit'] == values[3]
+
+
+def test_promotion_installs_the_package_accepted_on_staging(tmp_path):
+    values = real_sync_fixture(tmp_path)
+    script, env, candidate, baseline, _ = values
+    owned = script.parents[2] / CORE / 'owned.txt'
+    env['TEST_EDIT_CHECKOUT'] = str(owned)
+    started = datetime.now(timezone.utc).replace(microsecond=0)
+    result = promote(*values, apply=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert owned.read_text() == 'changed\n'
+    installed = Path(env['BIOCO_PROD_CONTENT']) / 'mu-plugins/bioco-core/owned.txt'
+    assert installed.read_text() == 'next candidate\n'
+    # Asset URLs carry the file time and a 1970 date can keep files out of OPcache.
+    assert installed.stat().st_mtime >= started.timestamp()
+    marker = json.loads((tmp_path / 'prod/marker.json').read_text())
+    staged = json.loads((tmp_path / 'stage/marker.json').read_text())
+    assert marker['commit'] == candidate and marker['previous'] == baseline
+    assert marker['package_sha256'] == staged['package_sha256']
+    assert marker['validation_identity'] == staged['validation_identity']
+    stamp = datetime.strptime(marker['timestamp'], '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
+    assert started <= stamp <= datetime.now(timezone.utc)
+    assert marker['timestamp'] in marker['backup']
+
+
+@pytest.mark.parametrize('apply', [False, True])
+@pytest.mark.parametrize('change, message', [
+    ('different', 'Staging did not accept this package.'),
+    ('unrecorded', 'Staging did not accept this package.'),
+    ('altered', 'Downloaded artifact differs'),
+    ('expired', 'Artifact is expired'),
+    ('absent', 'Expected one package artifact'),
+    ('other-run', 'actions/runs/124'),
+    ('no-run-id', '--package-run-id'),
+])
+def test_promotion_without_the_staged_package_stops_before_any_write(tmp_path, apply, change, message):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    before = marker.read_text()
+    ci = Path(env['BIOCO_PACKAGE_GH_BIN']).parent
+    artifacts = json.loads((ci / 'artifacts.json').read_text())
+    stage_marker = Path(env['BIOCO_TEST_STAGE_MARKER'])
+    staged = json.loads(stage_marker.read_text())
+    if change == 'different': staged['package_sha256'] = 'f' * 64
+    if change == 'unrecorded': del staged['package_sha256']
+    if change == 'altered': (ci / 'artifact.zip').write_bytes(b'changed')
+    if change == 'expired': artifacts['artifacts'][0]['expired'] = True
+    if change == 'absent': artifacts['artifacts'] = []
+    (ci / 'artifacts.json').write_text(json.dumps(artifacts))
+    stage_marker.write_text(json.dumps(staged))
+    run = {'other-run': '124', 'no-run-id': None}.get(change, '123')
+    result = promote(script, env, candidate, baseline, review, apply=apply, run=run)
+    assert result.returncode == 1, result.stdout
+    assert message in result.stderr
+    text = events.read_text() if events.exists() else ''
+    assert not any(word in text for word in ['flock -n', 'wp db export', 'deploy-wp-code.sh', 'wp option update'])
+    assert marker.read_text() == before
+
+
+def path_without(tmp_path, env, program):
+    """Offer every program of the current PATH except one."""
+    bins = tmp_path / ('without-' + program)
+    bins.mkdir()
+    for directory in env['PATH'].split(os.pathsep):
+        for file in Path(directory).glob('*'):
+            if file.name != program and not os.path.lexists(bins / file.name):
+                (bins / file.name).symlink_to(file)
+    return env | {'PATH': str(bins)}
+
+
+@pytest.mark.parametrize('program', ['php', 'curl', 'rsync', 'mktemp', 'mkdir', 'tee', 'git'])
+@pytest.mark.parametrize('apply, rollback', [(False, False), (True, False), (False, True), (True, True)])
+def test_missing_local_program_stops_before_the_production_lease(tmp_path, program, apply, rollback):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)
+    before = marker.read_text()
+    result = promote(script, path_without(tmp_path, env, program), candidate, baseline, review,
+                     apply=apply, rollback=rollback)
+    assert result.returncode == 1, result.stdout
+    assert 'Missing local programs: ' + program + '.' in result.stderr
+    assert not events.exists()
+    assert marker.read_text() == before
+
+
+def test_promotion_reuses_the_package_checks_instead_of_running_them_again(tmp_path):
+    script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
+    result = promote(script, env, candidate, baseline, review, apply=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert 'release-wordpress-preflight.sh' not in events.read_text()
+
+
+def test_rollback_needs_no_package_and_accepts_its_id_only_for_promotion(tmp_path):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback=True)
+    assert json.loads(marker.read_text())['package_sha256']
+    Path(env['BIOCO_PACKAGE_GH_BIN']).unlink()
+    refused = subprocess.run([str(script), '--commit=' + candidate, '--expected-baseline=' + baseline,
+                              '--review-evidence=' + str(review), '--package-run-id=123', '--rollback', '--apply'],
+                             env=env, text=True, capture_output=True)
+    assert refused.returncode == 1 and '--package-run-id' in refused.stderr
+    assert not events.exists()
+    result = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    restored = json.loads(marker.read_text())
+    assert restored['commit'] == baseline and restored['timestamp']
+    # Nothing was installed from a package, so the marker must not name one.
+    assert 'package_sha256' not in restored and 'validation_identity' not in restored
 
 
 def test_ignore_rules_that_change_the_sync_stop_before_production_lease(tmp_path):
@@ -516,7 +642,7 @@ def test_checkout_change_hidden_from_git_status_is_never_deployed(tmp_path, flag
     assert command(['git', 'status', '--porcelain'], repo) == ''
     result = promote(script, env, candidate, baseline, review, apply=True)
     assert result.returncode == 1, result.stdout
-    assert 'Checkout differs from the requested commit.' in result.stderr
+    assert 'index flags that can hide' in result.stderr
     assert not events.exists()
 
 
@@ -539,5 +665,7 @@ def test_workflow_has_fixed_profile_separate_secrets_and_no_caller_url():
     assert 'BIOCO_STAGE_HOST: ${{ secrets.STAGING_SSH_HOST }}' in workflow
     assert 'release-wordpress-production.py' in workflow
     assert 'review_evidence:' in workflow and 'expected_baseline:' in workflow
+    assert 'package_run_id:' in workflow and '--package-run-id="$PACKAGE_RUN_ID"' in workflow
+    assert 'actions: read' in workflow and 'actions: write' not in workflow
     assert 'BIOCO_RELEASE_URL:' not in workflow and 'wp bioco import' not in workflow
     assert 'github.ref == \'refs/heads/wordpress\'' in workflow
