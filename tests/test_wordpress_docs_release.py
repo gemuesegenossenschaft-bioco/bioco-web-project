@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -180,6 +181,28 @@ def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(produc
     result = promote('--rollback', '--apply')
     assert result.returncode != 0 and message in result.stderr, result.stderr
     assert (docs / 'bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+
+
+@pytest.mark.parametrize('command, kind', [
+    ('mkfifo {docs}/pipe', stat.S_IFIFO),
+    ('rm -r {docs}; echo foreign > {docs}', stat.S_IFREG),
+    ('mv {docs} {outside}/moved; ln -s {outside}/moved {docs}', stat.S_IFLNK)], ids=['fifo', 'file-as-directory', 'symlink-as-directory'])
+def test_production_rollback_refuses_other_entry_types(production, tmp_path, command, kind):
+    promote, host, _, candidate = production
+    assert promote('--apply').returncode == 0
+    docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
+    hook = tmp_path / 'before-check'
+    hook.write_text(f'#!/bin/sh\ngrep -q bioco-docs {loader} && exit\n{command.format(outside=tmp_path, docs=docs)}\n')
+    hook.chmod(0o755)
+    result = promote('--rollback', '--apply')
+    entry = docs / 'pipe' if kind == stat.S_IFIFO else docs
+    assert os.path.lexists(entry) and stat.S_IFMT(entry.lstat().st_mode) == kind, result.stdout + result.stderr
+    assert result.returncode != 0 and ('refuses to remove' in result.stderr or 'Symlink' in result.stderr), result.stderr
+    if kind == stat.S_IFREG:
+        assert docs.read_text() == 'foreign\n'
+    else:
+        assert (docs / 'bioco-docs.php').is_file()
     assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
 
 

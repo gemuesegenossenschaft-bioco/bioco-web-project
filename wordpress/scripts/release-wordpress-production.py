@@ -122,10 +122,16 @@ def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
         if any(path.startswith(added + '/') for path in baseline_manifest):
             continue
         # Read again under the lease. This also refuses symlinks.
-        if any(path.startswith(added + '/') and value != candidate_manifest.get(path)
+        if any((path + '/').startswith(added + '/') and value != candidate_manifest.get(path)
                for path, value in prod.manifest().items()):
             fail('Rollback refuses to remove unreviewed files in ' + added + '.')
-        prod.remote('rm -rf -- ' + shlex.quote(prod.content + '/' + added), label='remove later plugin')
+        # The manifest lists regular files only. Anything else that is no directory stays.
+        path = shlex.quote(prod.content + '/' + added)
+        if prod.remote(f'if [ -L {path} ] || {{ [ -e {path} ] && [ ! -d {path} ]; }}; then echo other; exit; fi; '
+                       f'[ -d {path} ] || exit 0; other=$(find {path} ! -type f ! -type d -print); '
+                       f'if [ -n "$other" ]; then echo other; else rm -rf -- {path}; fi',
+                       label='remove later plugin'):
+            fail('Rollback refuses to remove ' + added + ': it holds more than files and directories.')
 
 
 def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, apply, bootstrap=False, policy=None):

@@ -88,7 +88,7 @@ function bioco_docs_has_changed($changed, $version = null, $post = null) {
 
 /** Browsers send line ends as CRLF, the block editor as LF. That alone is no change. */
 function bioco_docs_lines(string $text): array {
-    return explode("\n", str_replace(["\r\n", "\r"], "\n", $text));
+    return explode("\n", str_replace("\r\n", "\n", $text));
 }
 
 /** Values of a field, where a missing one counts as its default and an empty one as none. */

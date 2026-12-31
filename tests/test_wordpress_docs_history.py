@@ -331,6 +331,14 @@ def test_a_change_of_whitespace_alone_is_a_version(site, save):
                 known.append(new[0]['id'])
 
 
+def test_only_crlf_counts_as_the_same_line_end(site):
+    client = site.client('subscriber')
+    page = create(client, 'Zeilenende', 'eins\nzwei')
+    for content, expected in (('eins\r\nzwei', 1), ('eins\rzwei', 2), ('eins\rzwei', 2), ('eins\nzwei', 3)):
+        update(client, page, content=content)
+        assert len(versions(client, page)) == expected, repr(content)
+
+
 def test_a_save_without_change_adds_no_version_even_if_fields_were_never_set(site):
     client = site.client('subscriber')
     page = create(client, 'Ohne Felder')
