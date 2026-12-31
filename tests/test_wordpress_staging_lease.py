@@ -138,6 +138,8 @@ def test_apply_installs_package_and_publishes_verified_receipt(tmp_path, fingerp
     assert (host / 'events').read_text().splitlines()[-1] == 'marker-under-lease'
     assert (host / 'site/wp-content/uploads/editor.txt').read_text() == 'editor media'
     assert (host / 'editorial').read_text() == 'editor-authored content\n'
+    # Asset URLs carry the file time and OPcache ignores files from 1970.
+    assert (host / 'site/wp-content/mu-plugins/bioco-core/owned.php').stat().st_mtime > time.time() - 60
     receipt = json.loads(next((repo / 'output/releases').glob('*.json')).read_text())
     assert receipt['status'] == 'success'
     assert receipt['installed_manifest']

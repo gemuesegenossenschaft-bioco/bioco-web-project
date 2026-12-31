@@ -3,7 +3,6 @@
 import argparse
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timezone
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,23 +10,15 @@ import re
 import shlex
 import subprocess
 import sys
-import tarfile
 import tempfile
 import uuid
 
 from wordpress_installation import Installation, Tee
-from wordpress_release import ROOT, SHA, digest, git, installed_paths, owned_files
+from wordpress_release import ROOT, SHA, digest, git, installed_paths, owned_files, package_module
 from wordpress_staging_lease import run_guarded, staging_lease
 
 
 SITE = 'https://staging.bioco.ch'
-
-
-def package_module():
-    spec = importlib.util.spec_from_file_location('release_package', ROOT / 'wordpress/scripts/release-wordpress-package.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class Staging(Installation):
@@ -125,16 +116,9 @@ class Staging(Installation):
                 or Path(backup).is_relative_to(Path(self.root))):
             raise ValueError('Backup path must be private and outside WordPress.')
         self.env['BIOCO_RELEASE_BACKUP_DIR'] = backup
-        extracted = temporary / 'source'
-        extracted.mkdir()
         # verify() checked every member against Git. The private directory is
         # not caller supplied and is never shared between concurrent releases.
-        with tarfile.open(directory / 'package.tar.gz') as archive:
-            archive.extractall(extracted, filter='data')
-        deploy = extracted / 'wordpress/scripts/deploy-wp-code.sh'
-        deploy.parent.mkdir(parents=True)
-        deploy.write_bytes(git('show', self.args.commit + ':wordpress/scripts/deploy-wp-code.sh', binary=True))
-        deploy.chmod(0o700)
+        deploy = package.extract(self.args.commit, directory, temporary / 'source')
         self.env.update(BIOCO_RELEASE_DEPLOY_SCRIPT=str(deploy), BIOCO_RELEASE_PREFLIGHT_COMMAND='/usr/bin/true',
                         BIOCO_RELEASE_TIMESTAMP=self.evidence['timestamp'],
                         BIOCO_RELEASE_LOG_DIR=str(temporary / 'worker-logs'))
