@@ -124,13 +124,14 @@ recover. Three things differ:
 - After `Rollback refuses to remove` it still resets the caches and runs the verification, so the
   older code is live. It counts as failed all the same.
 - Step 3 is a new command, `--rollback`, and needs its own approval. If moving the entry already
-  restored the older code, it prints `rollback-already-baseline` instead of `rollback-complete`
-  and changes nothing. An empty `bioco-docs` directory can stay and does no harm. The recovery is then complete if the failed run named no failed check
-  besides the refused entry.
+  restored the older code, it only resets the caches, runs the verification and prints
+  `rollback-already-baseline checks=passed` instead of `rollback-complete`. The recovery is then
+  complete too. An empty `bioco-docs` directory can stay and does no harm.
 
 Releases and rollbacks do not touch the file storage. It never lies in, above or below the web
-root or `wp-content`, also after resolving links, and both only write and delete owned
-directories below `wp-content`. Without the plugin its addresses give
+root or `wp-content`, also after resolving links. Installing code and removing a later plugin
+only write and delete owned directories below `wp-content`. The database backup goes to
+`BIOCO_PROD_BACKUP_DIR`, which the operator chooses; it must not lie in the file storage. Without the plugin its addresses give
 nothing, and the files are there again after the next release.
 
 `wp bioco verify --runtime` fails if a page is stored as public. Production promotion requires

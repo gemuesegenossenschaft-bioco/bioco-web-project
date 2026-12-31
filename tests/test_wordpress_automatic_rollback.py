@@ -238,6 +238,20 @@ def test_failed_check_after_the_rollback_does_not_skip_the_others(release):
     assert release.code() == release.before and release.marker() == release.previous
 
 
+def test_rollback_by_hand_repeats_checks_that_the_automatic_one_missed(release):
+    for step in ('before-smoke-1', 'before-cache-2', 'before-web-cache-2'):
+        release.on(step, 'exit 1')
+    failed = release.run()
+    assert failed.returncode == 1 and 'Der Code stimmt' in failed.stderr
+    release.on('before-web-cache-3', 'exit 1')
+    assert release.run(rollback=True).returncode == 1
+    again = release.run(rollback=True)
+    assert again.returncode == 0 and 'rollback-already-baseline checks=passed' in again.stdout, again.stderr
+    assert {'cache-4', 'web-cache-4'} <= set(release.log())
+    assert release.log()[-1].startswith('smoke-') and 'sync-19' not in release.log()
+    assert release.marker() == release.previous
+
+
 def test_deploy_tool_failure_after_the_last_file_still_resets_the_caches(release):
     release.on('before-smoke-1', 'exit 1')
     release.on('after-sync-18', 'exit 1')
@@ -327,7 +341,7 @@ def fail():
     raise RuntimeError('unreadable')
 
 
-@pytest.mark.parametrize('marker', [OLD, NEW, 'c' * 40, 'keiner', 'unbekannt'])
+@pytest.mark.parametrize('marker', [OLD, NEW, 'c' * 40, 'keiner', 'unbekannt', 'beschädigt'])
 @pytest.mark.parametrize('code', ['vorheriger', 'neuer', 'gemischter', 'unbekannt'])
 @pytest.mark.parametrize('failed', [False, True])
 def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed):
@@ -344,7 +358,8 @@ def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed)
     recovery.prod = SimpleNamespace(
         lease=SimpleNamespace(require=lambda: None),
         manifest=lambda: installed_code[code] if code in installed_code else fail(),
-        marker=lambda bootstrap: fail() if marker == 'unbekannt' else None if marker == 'keiner' else {'commit': marker})
+        marker=lambda bootstrap: fail() if marker == 'unbekannt' else None if marker == 'keiner'
+        else {'note': 'no commit'} if marker == 'beschädigt' else {'commit': marker})
     problems = [('smoke: ', RuntimeError('failed'))] if failed else []
     report = recovery.report(RuntimeError('cause'), problems, bootstrap=False)
     action = report.split('Nächster Schritt: ')[1]
@@ -361,6 +376,25 @@ def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed)
         assert ('Der Code stimmt' in action) == (code == 'vorheriger' and marker == OLD)
         assert ('--rollback' in action) == (marker != 'c' * 40 and (code, marker) != ('vorheriger', OLD))
         assert ('--bootstrap-baseline' in action) == (marker == 'keiner')
+        assert ('Marker klären' in action) == (marker == 'beschädigt')
+
+
+@pytest.mark.parametrize('stored', ['{"note": "no commit"}', '{"commit": "short"}', '"text"', 'false'])
+def test_damaged_marker_is_not_reported_as_absent(release, stored):
+    # Another writer damages it after the automatic rollback has written its own.
+    release.on('before-smoke-1', 'exit 1')
+    release.on('before-manifest-7', f"echo '{stored}' > {release.host}/marker.json")
+    result = release.run()
+    assert result.returncode == 1 and 'Release-Marker: beschädigt' in result.stderr, result.stderr
+    assert 'Marker klären' in result.stderr and '--bootstrap-baseline' not in result.stderr
+
+
+def test_leftover_after_a_lost_lease_must_be_clarified_first(release):
+    core = Path(release.env['BIOCO_PROD_CONTENT']) / 'mu-plugins/bioco-core'
+    release.on('after-sync-1', f'echo half > {core}/.owned.txt.Ab12Cd; ' + KILL.format(host=release.host))
+    result = release.run()
+    assert result.returncode == 1 and '.owned.txt.Ab12Cd' in result.stderr
+    assert result.stderr.index('Zuerst klären, woher') < result.stderr.index('--rollback')
 
 
 def test_special_file_in_owned_code_stops_like_a_symlink(release):
@@ -406,7 +440,7 @@ def test_rollback_marker_is_a_valid_baseline_for_release_and_rollback(release):
     result = release.run()
     release.assert_restored(result.returncode, result.stderr)
     marker = release.marker()
-    already = release.run(rollback=True)
+    already = release.run(rollback=True, apply=False)
     assert already.returncode == 0 and 'rollback-already-baseline remote-mutations=0' in already.stdout
     assert release.marker() == marker
     again = release.run()

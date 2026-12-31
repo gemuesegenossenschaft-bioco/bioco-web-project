@@ -29,6 +29,10 @@ class UnreviewedCode(ValueError):
     """A person must look at the installed files before any command changes them."""
 
 
+class DamagedMarker(ValueError):
+    """The option exists and was read, but it names no commit."""
+
+
 class Installation:
     """One WordPress installation behind SSH, bound to a fixed public identity.
 
@@ -84,7 +88,7 @@ class Installation:
             return value
         if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)
                 or not SHA.fullmatch(value['commit'])):
-            raise ValueError('A valid accepted release marker is required.')
+            raise DamagedMarker('A valid accepted release marker is required.')
         return value
 
     def publish_marker(self, marker):

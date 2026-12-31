@@ -32,7 +32,7 @@ Bricht der Schritt ab, ist Staging in diesem Zustand:
 - Der neue Code ist schon installiert. Der Webserver kann noch alten Bytecode ausführen.
 - Das Datenbank-Backup dieses Laufs liegt auf dem Server. Inhalte werden nicht zurückgesetzt.
 - Der Schritt `editor-routing-guard` kann `.htaccess` schon geändert haben. Dann liegt die vorherige Fassung neben dem Datenbank-Backup, mit der Endung `.sql.htaccess`.
-- Wurde der Lauf hart beendet, zum Beispiel nach verlorener Sperre, kann eine Sonde liegen bleiben. Ihr Token läuft nach 5 Minuten ab. Der nächste Lauf, der `cache-flush` erreicht, löscht sie vor dem eigenen Aufruf.
+- Wurde der Lauf hart beendet, zum Beispiel nach verlorener Sperre, kann eine Sonde liegen bleiben. Ihr Token läuft nach 5 Minuten ab. Ein späterer Lauf, der `cache-flush` erreicht, löscht vor dem eigenen Aufruf alle Sonden, die älter als 5 Minuten sind. Jüngere lässt er liegen, denn sie können zu einem laufenden Release gehören.
 - Der Release-Marker nennt weiterhin den bisherigen Stand. `wp bioco verify --runtime` und der Smoke-Test sind nicht gelaufen.
 
 Der nächste Lauf vergleicht Marker und installierte Dateien mit dem akzeptierten Stand:
@@ -72,7 +72,7 @@ Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderu
 Der Lauf endet immer rot, auch nach einem gelungenen Rollback. Die letzten Zeilen nennen den Fehler, das Ergebnis des Rollbacks, den installierten Code, den Release-Marker und den nächsten Schritt.
 
 - **Rollback abgeschlossen:** Der vorherige Code läuft wieder. Cache, Laufzeitprüfung und Smoke-Test sind bestanden. Der Marker nennt wieder den vorherigen Commit, dazu in `rolled_back_from` den gescheiterten und in `timestamp` den Zeitpunkt. Von diesem Stand aus ist ein neuer Release möglich.
-- **Rollback gescheitert:** bioco.ch sofort prüfen. Installierten Code und Marker nennt die Meldung. Stimmt der Code nicht, braucht es einen Rollback von Hand mit eigener Freigabe.
+- **Rollback gescheitert:** bioco.ch sofort prüfen. Scheiterte nur eine Prüfung, holt `--rollback --apply` mit eigener Freigabe Cache, Laufzeitprüfung und Smoke-Test nach. Installierten Code und Marker nennt die Meldung. Stimmt der Code nicht, braucht es einen Rollback von Hand mit eigener Freigabe.
 - **Sperre verloren:** Der Lauf schreibt nichts mehr und meldet nur den Stand. Zuerst klären, ob ein anderer Release läuft. Eine unterbrochene Übertragung kann auf dem Server noch eine Datei fertig schreiben. Der nächste Lauf vergleicht darum zuerst alle installierten Dateien.
 - **Fremde Dateien im eigenen Code:** Der Lauf löscht sie nicht. Der Rollback scheitert und nennt sie. Zuerst klären, woher sie stammen, und sie ausserhalb des eigenen Codes beiseitelegen ([ADR 0011](../adr/0011-internal-documentation.md#release)). Erst danach mit eigener Freigabe von Hand zurücksetzen. Nur Reste einer abgebrochenen Übertragung eigener Dateien räumt er selbst weg.
 

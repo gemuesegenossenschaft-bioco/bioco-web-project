@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
-from wordpress_installation import Installation, UnreviewedCode, require_programs
+from wordpress_installation import DamagedMarker, Installation, UnreviewedCode, require_programs
 from wordpress_release import (ADDED_LATER, ROOT, SHA, digest, directory_files, file_manifest, git,
                                installed_paths, owned_files, package_module, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
@@ -301,7 +301,8 @@ class AutomaticRollback:
         clarify = any(isinstance(problem, UnreviewedCode) for _, problem in problems)
         try:
             current = prod.manifest()
-            unknown = self.unknown(current)
+            # Without exception: a rollback by hand also refuses the rest of an interrupted transfer.
+            unknown = unreviewed(current, self.baseline, self.candidate)
             clarify = clarify or bool(unknown)
             same = current == self.baseline
             different = sum(current.get(path) != self.baseline.get(path) for path in current.keys() | self.baseline.keys())
@@ -316,7 +317,10 @@ class AutomaticRollback:
             unread = True
             code = 'unbekannt, der Server liess sich nicht lesen'
         try:
-            marker = (prod.marker(bootstrap=True) or {}).get('commit') or 'keiner'
+            stored = prod.marker(bootstrap=True)
+            marker = 'keiner' if stored is None else stored.get('commit') or 'beschädigt'
+        except DamagedMarker:
+            marker = 'beschädigt'
         except Exception:
             marker = 'unbekannt'
         # What is installed now decides, not only the checks before it.
@@ -339,6 +343,9 @@ class AutomaticRollback:
                            'davon beiseitelegen (ADR 0011). Erst danach ') + manual
             elif unread or marker == 'unbekannt':
                 action += 'Zuerst Code und Marker auf dem Server lesen. Weichen sie ab, ' + manual
+            elif marker == 'beschädigt':
+                action += ('Zuerst den gespeicherten Release-Marker klären: Er ist vorhanden, nennt aber keinen '
+                           'gültigen Commit. Erst danach ') + manual
             elif marker not in (self.baseline_sha, self.commit, 'keiner'):
                 action += 'Zuerst klären, welcher Lauf den fremden Marker geschrieben hat.'
             elif same and (marker == self.baseline_sha or marker == 'keiner' and bootstrap):
@@ -365,7 +372,8 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         'target': SITE, 'current_marker': previous, 'current_manifest': digest(current),
         'rollback_to': baseline_sha, 'baseline_manifest': digest(baseline_manifest),
         'baseline_projection': policy.receipt() if policy else None}, sort_keys=True), flush=True)
-    if (previous or {}).get('commit') == baseline_sha and current == baseline_manifest:
+    already = (previous or {}).get('commit') == baseline_sha and current == baseline_manifest
+    if already and not apply:
         print('rollback-already-baseline remote-mutations=0')
         return
     if not apply:
@@ -377,6 +385,11 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         if prod.marker(bootstrap=bootstrap) != previous or prod.manifest() != current:
             fail('Production changed while acquiring rollback lease.')
         if policy: policy.verify_remote(prod)
+        if already:
+            # An earlier rollback may have restored the code without finishing its checks.
+            for _, check in checks(prod, 'rollback-'): check()
+            print('rollback-already-baseline checks=passed')
+            return
         before = prod.fingerprint()
         with tempfile.TemporaryDirectory() as directory:
             script = prepare_restore(Path(directory), baseline_sha, baseline_manifest, policy)

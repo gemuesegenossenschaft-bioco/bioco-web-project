@@ -245,14 +245,17 @@ def test_code_only_rollback_restores_baseline_without_database_restore(tmp_path)
     assert 'wp db export' not in rollback_events and 'wp db import' not in rollback_events
 
 
-def test_rollback_at_accepted_baseline_preserves_marker_without_remote_write(tmp_path):
+def test_rollback_at_accepted_baseline_only_repeats_the_checks(tmp_path):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
     before = marker.read_text()
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
     assert result.returncode == 0, result.stderr + result.stdout
-    assert 'rollback-already-baseline remote-mutations=0' in result.stdout
+    assert 'rollback-already-baseline checks=passed' in result.stdout
     assert marker.read_text() == before
-    assert 'flock -n' not in events.read_text()
+    # The checks that an earlier rollback may have missed, under the lease.
+    text = events.read_text()
+    assert text.index('flock -n') < text.index('wp cache flush') < text.index('flush-wordpress-web-opcache.sh') \
+        < text.index('wp bioco verify --runtime') < text.index('smoke')
     assert 'wp option update' not in events.read_text()
     assert 'deploy-wp-code.sh' not in events.read_text()
 
