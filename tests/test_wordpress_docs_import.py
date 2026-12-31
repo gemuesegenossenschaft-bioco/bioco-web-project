@@ -211,6 +211,33 @@ def test_new_commits_and_mapping_changes_are_added(site, source):
     assert 'Vierte' in site.client('subscriber').get(f'/dokumentation/{source.tag}-giessplan/').text
 
 
+def test_versions_older_than_the_last_import_keep_their_order(site, source):
+    admin = site.client('administrator')
+    apply(admin, source.build())
+    for number, date in enumerate(('2026-02-10', '2026-02-12', '2026-02-11')):
+        source.write('garten/giessplan.md', f'# Neu\n\nNachtrag {number}.\n')
+        source.commit(date + 'T08:00:00+01:00')
+    apply(admin, source.build())
+    found = versions(site, page_id(site, source, 'giessplan'))
+    assert [version['meta'].get('_bioco_doc_version_git', '-').split(':')[0] for version in found] == ['0', '1', '2', '-', '3', '4', '5', '-']
+    dates = [version['date'] for version in found]
+    assert dates == sorted(set(dates))
+
+
+def test_newer_bundle_after_an_interruption_ends_with_the_present_text(site, source):
+    admin = site.client('administrator')
+    apply(admin, source.build())
+    next_edition(source)
+    assert interrupted(site, source, 4) == 'UNTERBROCHEN'
+    source.write('garten/giessplan.md', '# Neu\n\nNoch neuer.\n')
+    source.commit('2026-02-11T08:00:00+01:00')
+    apply(admin, source.build())
+    found = versions(site, page_id(site, source, 'giessplan'))
+    dates = [version['date'] for version in found]
+    assert dates == sorted(set(dates)) and found[-1]['meta']['_bioco_doc_archived'] == '2026-12-30'
+    assert [version['meta'].get('_bioco_doc_version_git', '-').split(':')[0] for version in found][-3:] == ['3', '4', '-']
+
+
 def test_squashed_last_commit_is_still_the_same_history(site, source):
     admin = site.client('administrator')
     bundle = source.build()

@@ -355,6 +355,21 @@ def test_merge_of_two_different_pages_stops_with_the_commit(source):
     assert result.returncode != 0 and both in result.stderr and 'zwei Seiten' in result.stderr and not source.bundle.exists()
 
 
+def test_former_page_may_be_gone_before_its_successor_appears(source):
+    source.history()
+    source.git('rm', '-q', 'docs/garten/regeln.md')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.write('hausordnung.md', '# Hausordnung\n\nGanz neu\n')
+    source.commit('2026-02-02T00:00:00+01:00')
+    mapping = source.mapping.read_text().replace('path = "garten/regeln.md"', 'path = "hausordnung.md"\nformer = "garten/regeln.md"')
+    source.mapping.write_text(mapping)
+    page = pages(source.build())['regeln']
+    assert len(page['versions']) == 2 and 'Ganz neu' in page['versions'][1]['content'] and '/garten/regeln/' in page['old_paths']
+    source.mapping.write_text(mapping.replace('former = "garten/regeln.md"', 'former = "garten/regel.md"'))
+    result = source.run()
+    assert result.returncode != 0 and 'former' in result.stderr and 'Traceback' not in result.stderr
+
+
 def test_page_edited_on_one_branch_and_moved_on_the_other_keeps_all_versions(source):
     source.history()
     path, later = 'garten/giessplan.md', 'garten/plan-neu.md'

@@ -105,7 +105,10 @@ class Checkout:
         if not versions:
             raise Problem(f'{name}: Git nennt keinen Commit für diese Seite.')
         if former:
-            earlier = self.walk(versions[0]['commit'] + '^', self.name(former))
+            # The last commit before the page that still had the old file.
+            first = versions[0]['commit']
+            ends = self.run('log', '--full-history', '--diff-filter=AM', '--format=%H', first, '--', self.name(former)).split()
+            earlier = next((self.walk(end, self.name(former)) for end in ends if end != first), None)
             if not earlier:
                 raise Problem(f'{path}: former {former} gab es vor dem ersten Commit der Seite nicht.')
             versions = earlier + versions

@@ -346,12 +346,17 @@ function bioco_docs_import_dates(int $page_id, array $page, array $versions, arr
     global $wpdb;
     $last = (string) $wpdb->get_var($wpdb->prepare(
         "SELECT MAX(post_date_gmt) FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'revision'", $page_id));
-    $after = static fn(string $gmt) => $last !== '' && $gmt <= $last ? gmdate('Y-m-d H:i:s', strtotime($last . ' +0000') + 1) : $gmt;
+    $after = static fn(string $gmt, string $last) => $last !== '' && $gmt <= $last ? gmdate('Y-m-d H:i:s', strtotime($last . ' +0000') + 1) : $gmt;
     $dates = $known['versions'] ?? [];
-    foreach ($versions as $position => $version) $dates[$position] ??= $last = $after($version['gmt']);
+    foreach ($versions as $position => $version) {
+        $dates[$position] ??= $after($version['gmt'], $last);
+        $last = max($last, $dates[$position]);
+    }
     // If the page is exactly the last version from Git, it also has its date.
     $from_git = $versions && bioco_docs_import_git_state($page, end($versions)) === $page['state'];
-    return ['versions' => $dates, 'page' => $known['page'] ?? ($from_git ? end($dates) : $after(current_time('mysql', true)))];
+    // A newer bundle can bring versions that the interrupted import did not know. The page is later than they are.
+    $page_date = array_diff_key($versions, $known['versions'] ?? []) ? null : $known['page'] ?? null;
+    return ['versions' => $dates, 'page' => $page_date ?? ($from_git ? end($dates) : $after(current_time('mysql', true), $last))];
 }
 
 /** The page at the time of a commit: classified as today, not yet archived. */
