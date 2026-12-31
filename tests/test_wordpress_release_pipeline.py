@@ -206,6 +206,7 @@ def test_preflight_lints_every_deployed_php_source():
         "bioco-core",
         "bioco-content",
         "bioco-forms",
+        "bioco-docs",
         "bioco-import",
         "themes/bioco",
         "themes/bioco-divi",

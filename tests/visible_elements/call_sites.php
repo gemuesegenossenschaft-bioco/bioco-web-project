@@ -33,7 +33,7 @@ const RECORDED = ['add_filter', 'add_action', 'add_shortcode', 'register_block_t
 // Same naming pattern, but no element on a public page. Anything else that
 // matches the pattern is reported until recorder.php observes it.
 const INERT = ['add_query_arg', 'add_option', 'add_post_meta', 'add_settings_error', 'add_theme_support', 'add_menu_page',
-    'add_submenu_page', 'add_management_page', 'register_setting', 'register_post_type', 'register_rest_route',
+    'add_submenu_page', 'wp_add_dashboard_widget', 'add_management_page', 'register_setting', 'register_post_type', 'register_post_meta', 'register_rest_route',
     'wp_register_script', 'wp_register_style', 'wp_add_inline_script', 'wp_add_inline_style'];
 // WordPress stores registrations here.
 const REGISTRIES = ['wp_filter', 'shortcode_tags'];

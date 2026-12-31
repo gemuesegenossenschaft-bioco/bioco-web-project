@@ -132,6 +132,12 @@ def test_dry_run_reports_mapping_without_remote_write(tmp_path):
     case.assert_no_remote_write()
 
 
+def test_empty_ssh_port_is_refused(tmp_path):
+    case = Case(tmp_path)
+    case.env['BIOCO_WP_SSH_PORT'] = ''
+    case.refuses('Unsafe release target or SSH port')
+
+
 def test_apply_maps_only_commit_ids_and_repeat_is_a_noop(tmp_path):
     case = Case(tmp_path)
     result = case.run('--apply')
@@ -424,7 +430,7 @@ def assert_private(case, result, *secrets):
     ('SELECT option_value#1', 'Remote step failed: read release marker (exit status 255)'),
     ('SELECT option_value#2', 'Remote step failed: read release marker (exit status 255)'),
     ('SELECT option_value#3', 'Write outcome is unknown'),
-    ('-type l -print#1', 'Remote step failed: installed code (exit status 255)'),
+    ('! -type d -print#1', 'Remote step failed: installed code (exit status 255)'),
     ('option get siteurl#1', 'Remote step failed: site identity (exit status 255)'),
     ('cat > #1', 'Remote step failed: save prior marker (exit status 255)')])
 def test_disconnect_after_output_leaks_nothing(tmp_path, disconnect, message):

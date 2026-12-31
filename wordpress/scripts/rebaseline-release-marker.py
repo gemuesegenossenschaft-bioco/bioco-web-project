@@ -5,7 +5,6 @@ import base64
 from contextlib import redirect_stderr, redirect_stdout
 import copy
 from datetime import datetime, timezone
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,9 @@ import sys
 import uuid
 
 from wordpress_containment import PURGED_DOCUMENTS
-from wordpress_release import ROOT, SHA, digest, file_manifest, git, owned_files, sha256
+from wordpress_installation import Installation, Tee
+from wordpress_release import (ROOT, SHA, digest, file_manifest, git, installed_paths, owned_files,
+                               sha256)
 from wordpress_staging_lease import staging_lease
 
 
@@ -70,14 +71,6 @@ umask 077; mkdir -p -- "$real" "$markers";
 if ! private "$real" || ! private "$markers"; then echo refused=not-owned-or-not-mode-700; exit 0; fi;
 set -C; cat > "$markers/$name"; cat -- "$markers/$name";
 """
-
-
-def staging_module():
-    spec = importlib.util.spec_from_file_location(
-        'release_staging', ROOT / 'wordpress/scripts/release-wordpress-staging.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def read_commit_map(path):
@@ -163,7 +156,7 @@ def has_commit(commit, repository):
                           capture_output=True).returncode == 0
 
 
-def prove_trees(marker, targets, installed, old_repository, installed_paths):
+def prove_trees(marker, targets, installed, old_repository):
     """Fail unless old and new commits ship the same files and modes.
 
     Return the applied exceptions: listed documents that the rewrite removed.
@@ -254,7 +247,7 @@ def swap(target, lease, stored, prior, marker):
         print('write-acknowledgement=lost confirmed-by=stored-marker')
 
 
-def rebaseline(args, target, backup, installed_paths, evidence):
+def rebaseline(args, target, backup, evidence):
     mapping = read_commit_map(args.commit_map)
     evidence['commit_map_sha256'] = sha256(args.commit_map.read_bytes())
     git('rev-parse', '--git-dir', repository=args.old_repository)
@@ -264,7 +257,7 @@ def rebaseline(args, target, backup, installed_paths, evidence):
     fields = marker_commits(prior, mapping)
     targets = resolve_targets(fields, mapping)
     installed = target.manifest()
-    exceptions = prove_trees(prior, targets, installed, args.old_repository, installed_paths)
+    exceptions = prove_trees(prior, targets, installed, args.old_repository)
     evidence['fields'] = [{'field': field_name(path), 'old': commit, 'new': targets[commit]}
                           for path, commit in fields.items()]
     evidence['exceptions'] = exceptions
@@ -312,8 +305,7 @@ def main():
     # git-filter-repo can leave refs/replace/<old>, which would present the new
     # commit under the old ID and make every tree comparison pass.
     os.environ['GIT_NO_REPLACE_OBJECTS'] = '1'
-    staging = staging_module()
-    target = staging.Installation(site, private=True)
+    target = Installation(site, credentials='BIOCO_WP_', private=True)
     backup = backup_path(args.site, target.root)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     name = stamp + '-rebaseline-' + args.site + '-' + uuid.uuid4().hex[:8]
@@ -325,11 +317,11 @@ def main():
     log_path = log_dir / (name + '.log')
     with log_path.open('x') as log:
         log_path.chmod(0o600)
-        with (redirect_stdout(staging.Tee(sys.stdout, log)),
-              redirect_stderr(staging.Tee(sys.stderr, log))):
+        with (redirect_stdout(Tee(sys.stdout, log)),
+              redirect_stderr(Tee(sys.stderr, log))):
             print('site=' + site + ' mode=' + evidence['mode'])
             try:
-                rebaseline(args, target, backup, staging.installed_paths, evidence)
+                rebaseline(args, target, backup, evidence)
             except Exception as error:
                 evidence['error'] = str(error)
                 print('rebaseline-error=' + str(error))

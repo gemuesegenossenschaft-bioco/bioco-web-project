@@ -82,8 +82,8 @@ if mode == 'ssh':
             baseline = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD^'], text=True).strip()
             subprocess.run(['git', '-C', repo, 'update-ref', 'refs/heads/wordpress', baseline], check=True)
         os.execvp('sh', shlex.split(command)[3:])
-    if ' -type f -exec sha256sum {} +' in command:
-        # Execute the Linux hash inventory with actual local fake-host bytes.
+    if ' -type f -exec sha256sum {} +' in command and not shutil.which('sha256sum'):
+        # Only without sha256sum (macOS): the same inventory of the local fake-host bytes.
         tokens = shlex.split(command.split('; ', 1)[1])
         root = Path(tokens[1].removesuffix(';'))
         sources = tokens[tokens.index('find') + 1:tokens.index('-type')]
@@ -156,6 +156,13 @@ if mode == 'rsync':
         shutil.copy2(source, target)
     if os.environ.get('TEST_PARTIAL_SYNC'):
         raise SystemExit(1)
+    if os.environ.get('TEST_INVALID_STDERR'):
+        os.write(2, b'rsync: \xff\n')
+    if os.environ.get('TEST_STUBBORN_WRITER'):
+        writer = subprocess.Popen(['bash', os.environ['TEST_STUBBORN_WRITER']])
+        beats = Path(os.environ['TEST_STUBBORN_WRITER']).with_name('stubborn-beats')
+        while not (beats.exists() and beats.stat().st_size) and writer.poll() is None:
+            time.sleep(0.02)
     if os.environ.get('TEST_LOSE_LEASE'):
         os.kill(int((host / 'holder').read_text()), signal.SIGKILL)
         time.sleep(0.2)
@@ -166,7 +173,14 @@ if mode == 'wp':
     if args[:3] in (['option', 'get', 'siteurl'], ['option', 'get', 'home']):
         print(os.environ.get('TEST_SITE_URL', 'https://staging.bioco.ch'))
     elif args[:3] == ['option', 'get', 'bioco_release_marker']:
+        # Like WP-CLI, which cannot tell a stored false from a missing option.
+        if not (host / 'marker.json').exists() or (host / 'marker.json').read_text().strip() == 'false':
+            raise SystemExit("Error: Could not get 'bioco_release_marker' option. Does it exist?")
         print((host / 'marker.json').read_text())
+    elif args == ['option', 'list', '--field=option_name']:
+        # After an SQL error WP-CLI prints nothing and still exits with 0.
+        if not os.environ.get('TEST_FAIL_OPTION_LIST'):
+            print('siteurl\nhome' + ('\nbioco_release_marker' if (host / 'marker.json').exists() else ''))
     elif args[:3] == ['option', 'update', 'bioco_release_marker']:
         # Publication must run inside the dedicated holder session.
         assert os.getppid() != 1

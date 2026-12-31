@@ -25,6 +25,7 @@ def enqueue(environment='production', host='bioco.ch', url='https://matomo.bioco
     function wp_enqueue_script(...$args) {$GLOBALS['scripts'][]=$args;}
     function wp_add_inline_script(...$args) {$GLOBALS['inline'][]=$args;}
     function wp_json_encode(...$args) {return json_encode(...$args);}
+    require 'wordpress/web/app/mu-plugins/bioco-core/includes/environment.php';
     require 'wordpress/web/app/mu-plugins/bioco-core/includes/matomo.php';
     $actions['wp_enqueue_scripts']();
     echo json_encode(['scripts'=>$scripts,'inline'=>$inline]);
