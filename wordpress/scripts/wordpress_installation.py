@@ -4,9 +4,25 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 
 from wordpress_release import ROOT, SHA, installed_sources
 from wordpress_staging_lease import run_guarded
+
+
+# Everything that stage-wordpress-code.sh, deploy-wp-code.sh, flush-wordpress-web-opcache.sh
+# and wordpress-staging-render-gate.sh start locally, most of it after the first write.
+# The preflight also needs diff; it fails on its own before any write.
+PROGRAMS = ('env', 'bash', 'ssh', 'rsync', 'php', 'curl', 'python3', 'git', 'dirname', 'find',
+            'mkdir', 'mktemp', 'rm', 'sed', 'sleep', 'tee', 'tr', 'wc')
+
+
+def require_programs():
+    """Stop before any remote call if a later release step could not run here."""
+    programs = [*PROGRAMS, os.environ.get('BIOCO_RELEASE_CURL_BIN') or 'curl']
+    missing = sorted({name for name in programs if shutil.which(name) is None})
+    if missing:
+        raise ValueError('Missing local programs: ' + ', '.join(missing) + '.')
 
 
 class Installation:

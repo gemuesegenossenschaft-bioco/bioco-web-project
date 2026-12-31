@@ -9,9 +9,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
+import time
 
 import pytest
 
+from test_wordpress_production_promotion import accept_package
 from test_wordpress_release_package import git
 from test_wordpress_staging_lease import command as stage, fixture as staging_fixture
 
@@ -103,7 +106,7 @@ def production(first_release, tmp_path):
     stage_host, prod_host = tmp_path / 'stage-host', host
     shutil.copytree(host, stage_host)
     install(repo, stage_host / 'site/wp-content')
-    (stage_host / 'marker.json').write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
+    accept_package(tmp_path, repo, env, candidate, stage_host / 'marker.json')
     bins = tmp_path / 'bin'
     (bins / 'prod-ssh').write_text(f'''#!/bin/sh
 for last; do :; done
@@ -142,7 +145,8 @@ print(json.dumps({{'user': {{'login': 'coderabbitai[bot]'}}}} if sys.argv[1] == 
 
     def promote(*args):
         return subprocess.run([sys.executable, str(repo / 'wordpress/scripts/release-wordpress-production.py'), '--commit=' + candidate,
-                               '--expected-baseline=' + baseline, '--review-evidence=' + str(review), *args],
+                               '--expected-baseline=' + baseline, '--review-evidence=' + str(review),
+                               *([] if '--rollback' in args else ['--package-run-id=123']), *args],
                               cwd=repo, env=env, text=True, capture_output=True, timeout=60)
     return promote, prod_host, baseline, candidate
 
@@ -152,14 +156,21 @@ def installed(host):
     return {str(path.relative_to(content)): path.read_bytes() for path in content.rglob('*') if path.is_file()}
 
 
-def test_production_first_release_and_rollback_leave_exactly_the_baseline(production):
+def test_production_first_release_and_rollback_leave_exactly_the_baseline(production, tmp_path):
     promote, host, baseline, candidate = production
     before = installed(host)
+    ci = tmp_path / ('ci-' + candidate[:12])
+    with tarfile.open(ci / 'built/package.tar.gz') as package:
+        assert DOCS + '/bioco-docs.php' in package.getnames()
     result = promote('--apply')
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'mu-plugins/bioco-docs/bioco-docs.php' in installed(host)
-    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+    assert (host / 'site/wp-content/mu-plugins/bioco-docs/bioco-docs.php').stat().st_mtime > time.time() - 60
+    marker, staged = (json.loads((root / 'marker.json').read_text()) for root in (host, tmp_path / 'stage-host'))
+    assert marker['commit'] == candidate and marker['package_sha256'] == staged['package_sha256']
 
+    # The older baseline comes from Git, also after the package has expired.
+    (ci / 'gh').unlink()
     result = promote('--rollback', '--apply')
     assert result.returncode == 0, result.stdout + result.stderr
     assert installed(host) == before
@@ -167,12 +178,23 @@ def test_production_first_release_and_rollback_leave_exactly_the_baseline(produc
     assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
 
 
-@pytest.mark.parametrize('command, message', [
-    ('ln -s {outside} {docs}/link', 'Symlink in installed owned code'),
-    ('echo changed > {docs}/bioco-docs.php', 'refuses to remove unreviewed files')], ids=['symlink', 'changed-file'])
-def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(production, tmp_path, command, message):
+def recover(promote, host, baseline, docs, entry, outside):
+    """ADR 0011: preserve the entry outside the owned directories, then run the same rollback again."""
+    entry.rename(outside)
+    result = promote('--rollback', '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'rollback-complete commit=' + baseline in result.stdout
+    marker = json.loads((host / 'marker.json').read_text())
+    assert (marker['commit'], marker['verify'], marker['smoke']) == (baseline, 'passed', 'passed')
+    assert not docs.exists() and os.path.lexists(outside)
+
+
+@pytest.mark.parametrize('command, entry, message', [
+    ('ln -s {outside} {docs}/link', 'link', 'Symlink in installed owned code'),
+    ('echo changed > {docs}/bioco-docs.php', 'bioco-docs.php', 'refuses to remove unreviewed files')], ids=['symlink', 'changed-file'])
+def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(production, tmp_path, command, entry, message):
     """It appears after the older code is back, just before the directory would go."""
-    promote, host, _, candidate = production
+    promote, host, baseline, candidate = production
     assert promote('--apply').returncode == 0
     docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
     hook = tmp_path / 'before-check'
@@ -182,6 +204,26 @@ def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(produc
     assert result.returncode != 0 and message in result.stderr, result.stderr
     assert (docs / 'bioco-docs.php').is_file()
     assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+    # How the ADR tells this case from a refusal before the older code is installed.
+    assert 'step=rollback-code-sync' in result.stdout and 'bioco-docs' not in loader.read_text()
+    hook.unlink()
+    recover(promote, host, baseline, docs, docs / entry, tmp_path / 'preserved')
+
+
+@pytest.mark.parametrize('command, message', [
+    ('echo foreign > {docs}/foreign', 'refuses code outside the candidate/baseline manifests'),
+    ('ln -s {docs} {docs}/foreign', 'Symlink in installed owned code')], ids=['file', 'symlink'])
+def test_rollback_refused_before_the_older_code_is_installed(production, tmp_path, command, message):
+    promote, host, baseline, candidate = production
+    assert promote('--apply').returncode == 0
+    docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
+    subprocess.run(command.format(docs=docs), shell=True, check=True)
+    before = installed(host)
+    result = promote('--rollback', '--apply')
+    assert result.returncode != 0 and message in result.stderr, result.stderr
+    assert 'step=rollback-code-sync' not in result.stdout and 'bioco-docs' in loader.read_text() and installed(host) == before
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+    recover(promote, host, baseline, docs, docs / 'foreign', tmp_path / 'preserved')
 
 
 @pytest.mark.parametrize('command, kind', [

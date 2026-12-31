@@ -11,11 +11,50 @@ Ein Push auf `wordpress`, also auch ein Merge, startet den [Workflow für Stagin
 - Anleitung: [README](../README.md#deploy-to-staging), [Runbook](../RUNBOOK-SOFTACULOUS.md), [ADR 0009](../adr/0009-staging-package-lease.md).
 - Der automatische Release liest den akzeptierten Staging-Stand aus der GitHub-Variable `STAGING_ACCEPTED_BASELINE`. Sie muss nach jedem erfolgreichen Staging-Release von Hand nachgeführt werden ([#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320)).
 
+### Wenn der Schritt `cache-flush` scheitert
+
+Der Schritt leert den WordPress-Cache und ruft danach über HTTP eine kurzlebige Sonde auf, die den OPcache des Webservers für den eigenen Code erneuert. Scheitert der Aufruf, steht im Log `http-status` und mit `response` die Art der Antwort:
+
+| `response` | Bedeutung |
+| --- | --- |
+| `empty`, `html`, `not-json` | Leere Antwort, HTML-Seite oder anderer Text statt JSON |
+| `ok-missing`, `invalidated-missing` | JSON, aber ohne `ok: true` oder ohne Anzahl der erneuerten Dateien |
+| `probe-json` | Gültige Antwort der Sonde, aber nicht mit Status 200 |
+| `timeout` | Keine vollständige Antwort innert 30 Sekunden |
+| `transport-error` | Verbindung gescheitert, mit dem Exit-Code von curl |
+
+Token, Pfad der Sonde und Inhalt der Antwort stehen nie im Log.
+
+Nach einem Fehler, der von selbst vergehen kann, folgt nach 10 Sekunden genau ein neuer Versuch mit neuer Sonde und neuem Token. Dazu zählen Zeitüberschreitung, Verbindungsabbruch, Status 5xx und eine unbrauchbare Antwort mit Status 200. Umleitungen, Status 4xx und Zertifikatsfehler brechen sofort ab. Dasselbe gilt, wenn sich eine Sonde nicht nachweislich entfernen lässt.
+
+Bricht der Schritt ab, ist Staging in diesem Zustand:
+
+- Der neue Code ist schon installiert. Der Webserver kann noch alten Bytecode ausführen.
+- Das Datenbank-Backup dieses Laufs liegt auf dem Server. Inhalte werden nicht zurückgesetzt.
+- Der Schritt `editor-routing-guard` kann `.htaccess` schon geändert haben. Dann liegt die vorherige Fassung neben dem Datenbank-Backup, mit der Endung `.sql.htaccess`.
+- Wurde der Lauf hart beendet, zum Beispiel nach verlorener Sperre, kann eine Sonde liegen bleiben. Ihr Token läuft nach 5 Minuten ab. Der nächste Lauf, der `cache-flush` erreicht, löscht sie vor dem eigenen Aufruf.
+- Der Release-Marker nennt weiterhin den bisherigen Stand. `wp bioco verify --runtime` und der Smoke-Test sind nicht gelaufen.
+
+Der nächste Lauf vergleicht Marker und installierte Dateien mit dem akzeptierten Stand:
+
+- Hat der Release keinen ausgelieferten Code geändert (`"owned_changed": []` im Log), stimmen die Dateien noch überein. Dann genügt es, den Release desselben Commits zu wiederholen; er durchläuft alle Schritte neu. So war es bei den drei Abbrüchen vom 30. und 31. Dezember 2026.
+- Hat er ausgelieferten Code geändert, bricht jeder weitere Lauf vor der Installation ab: `Staging marker or installed bytes differ from the accepted baseline.` Wiederholen hilft dann nicht. Jemand muss den Stand prüfen und den bisherigen Code wiederherstellen; einen Befehl dafür gibt es auf Staging noch nicht ([#284](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/284)).
+
 ## Produktion
 
-Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`](../scripts/release-wordpress-production.py) ([ADR 0006](../adr/0006-production-code-promotion.md)). Er verlangt `--commit`, `--expected-baseline` und mit `--review-evidence` eine private Review-Datei zum gemergten Pull Request, dazu einen erfolgreichen Staging-Release desselben Commits. Enthält der akzeptierte Git-Stand geschützte Dokumente, braucht es zusätzlich `--containment-evidence`. Der Nachweis muss belegen, dass die öffentlichen Kopien auf dem Server entfernt wurden ([ADR 0008](../adr/0008-contained-document-baseline.md)). Ohne `--apply` ist es ein Probelauf.
+Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`](../scripts/release-wordpress-production.py) ([ADR 0006](../adr/0006-production-code-promotion.md)). Er verlangt `--commit`, `--expected-baseline` und mit `--review-evidence` eine private Review-Datei zum gemergten Pull Request, dazu einen erfolgreichen Staging-Release desselben Commits und mit `--package-run-id` die GitHub-Run-ID des Paket-Laufs. Enthält der akzeptierte Git-Stand geschützte Dokumente, braucht es zusätzlich `--containment-evidence`. Der Nachweis muss belegen, dass die öffentlichen Kopien auf dem Server entfernt wurden ([ADR 0008](../adr/0008-contained-document-baseline.md)). Ohne `--apply` ist es ein Probelauf.
+
+- **Paket:** Produktion installiert das CI-Paket, das auf Staging lief. Der Befehl lädt es herunter, prüft es wie Staging und vergleicht die Prüfsumme mit dem Staging-Marker. Fehlt das Paket, ist es abgelaufen oder weicht die Prüfsumme ab, bricht er vor dem ersten Schreibzugriff ab. GitHub bewahrt Pakete 30 Tage auf.
+- **Marker:** Nach dem Release stehen in WordPress unter anderem Commit, Zeitpunkt, Paket-Prüfsumme und Validierungs-ID.
+- **Rollback:** `--rollback` stellt den akzeptierten Code aus Git wieder her. Dafür braucht es kein Paket, `--package-run-id` entfällt. Ein eigenes Plugin, das dieser Stand noch nicht enthält, wird dabei entfernt ([ADR 0011](../adr/0011-internal-documentation.md)). Auch hier schreibt erst `--apply`.
 
 Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflows/deploy-wordpress-production.yml). Er wird von Hand auf dem Branch `wordpress` gestartet und kann `--containment-evidence` nicht übergeben. Er ist noch nie gelaufen, und seine GitHub-Umgebung hat noch keine Secrets. Über GitHub lässt sich Produktion deshalb heute nicht aktualisieren ([#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344)).
+
+## Stand der Seite in WordPress
+
+Staging ist auf der Login-Seite, in der Admin-Leiste und im Divi-Builder gekennzeichnet ([#340](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/340)). Auf bioco.ch erscheinen Kennzeichnung und Kachel erst nach dem nächsten Produktions-Release.
+
+Das Dashboard zeigt allen, die Seiten bearbeiten dürfen, die Kachel «Stand der Seite» mit Umgebung, Zeitpunkt, Commit, Prüfung und Smoke-Test («Kurztest der wichtigsten Seiten»). Sie liest den Marker des letzten erfolgreichen Releases oder Rollbacks. Was der Marker nicht belegt, heisst dort «unbekannt». Bricht ein Release ab, bevor er den Marker aktualisiert, bleibt der frühere Marker stehen. Die Kachel zeigt dann weiter den früheren Stand, auch wenn schon neuer Code installiert ist.
 
 ## Während eines Releases nicht speichern
 
@@ -25,12 +64,9 @@ Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderu
 
 ## Geplant, noch nicht vorhanden
 
-- [#340](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/340): Staging und Produktion in WordPress kennzeichnen
 - [#341](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/341): Mails auf Staging abfangen
-- [#343](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/343): Produktion installiert das auf Staging geprüfte Paket
 - [#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344): GitHub-Umgebung für Produktion einrichten
 - [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach einem Staging-Release mit geändertem ausgeliefertem Code eine Freigabe anbieten
-- [#346](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/346): Stand der Seite im Dashboard anzeigen
 - [#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320): Staging-Baseline automatisch nachführen
 - [#349](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/349): Abgebrochenes Produktions-Release automatisch zurücksetzen
 - [#350](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/350): Inhalte von bioco.ch auf Knopfdruck nach Staging kopieren

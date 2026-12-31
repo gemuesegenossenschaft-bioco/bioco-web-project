@@ -122,19 +122,25 @@ def test_missing_module_is_reported_in_wp_admin_and_production_features_stay_off
     result = load_plugins(tmp_path, missing)
     assert "bioco-core/includes/environment.php" in result["notices"]
     assert result["turnstile"]["configured"] is False and result["turnstile"]["secret"] == ""
-    assert result["scripts"] == [] and result["badge"] == 0
+    assert result["scripts"] == [] and result["badge"] == result["dashboard"] == 0
 
 
 def test_missing_badge_file_is_reported_and_leaves_the_environment_module_working(tmp_path):
     result = load_plugins(tmp_path, ["bioco-core/includes/environment-badge.php"])
     assert "bioco-core/includes/environment-badge.php" in result["notices"]
     assert "environment.php" not in result["notices"]
-    assert result["badge"] == 0 and result["turnstile"]["configured"] is True
+    assert result["badge"] == result["dashboard"] == 0 and result["turnstile"]["configured"] is True
+
+
+def test_missing_dashboard_file_is_reported_and_leaves_the_badge_working(tmp_path):
+    result = load_plugins(tmp_path, ["bioco-core/includes/environment-dashboard.php"])
+    assert "bioco-core/includes/environment-dashboard.php" in result["notices"]
+    assert (result["badge"], result["dashboard"]) == (1, 0)
 
 
 def test_complete_deploy_reports_nothing_and_registers_the_badge_once(tmp_path):
     result = load_plugins(tmp_path, [])
-    assert (result["notices"], result["badge"]) == ("", 1)
+    assert (result["notices"], result["badge"], result["dashboard"]) == ("", 1, 1)
     assert result["assets"] == BADGE_ASSETS
 
 
@@ -189,7 +195,7 @@ def load_plugins(tmp_path, missing):
     };
     foreach (['login_enqueue_scripts', 'admin_enqueue_scripts'] as $hook) { $run($hook); $assets[$hook] = $urls; }
     $login = $run('login_header'); $scripts = $matomo;
-    echo json_encode(compact('notices', 'turnstile', 'scripts', 'assets', 'login') + ['badge' => count($hooks['admin_bar_menu'] ?? [])]);
+    echo json_encode(compact('notices', 'turnstile', 'scripts', 'assets', 'login') + ['badge' => count($hooks['admin_bar_menu'] ?? []), 'dashboard' => count($hooks['wp_dashboard_setup'] ?? [])]);
     ''', dict(loader=str(installed / "bioco-mu-loader.php")))
 
 
