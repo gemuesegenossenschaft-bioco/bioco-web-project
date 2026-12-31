@@ -332,6 +332,19 @@ def test_list_names_the_pages_that_use_a_file(site):
     assert 'Nutzung' in row().split('Verwendet in')[-1]
 
 
+@pytest.mark.parametrize('content', [
+    "<a href='{}'>x</a>", '<a href="{}?download=1">x</a>', '<a href="{}#page=3">x</a>', '<a href={}>x</a>', '<a href="{}/large/">x</a>',
+    '<a href="/dokumentation/d&#97tei/{id}">x</a>', '<!-- wp:file {{"href":"\\/dokumentation\\/datei\\/{id}\\/"}} /-->',
+    '<!-- wp:file {{"href":"/dokumentation/dat\\u0065i/{id}"}} /-->', '<div style="background:url({}/)">x</div>'])
+def test_use_is_found_in_every_notation(site, content):
+    _, page, file = add(site, 'Schreibweise', 'schreibweise.png', png(9, 9, seed=42))
+    text = lambda number: content.replace('{}', '/dokumentation/datei/{id}').format(id=number)
+    # Stored as it is, for example by an import. The number that only begins the same is another file.
+    site.php(f"global $wpdb; $wpdb->update($wpdb->posts, ['post_content' => json_decode(base64_decode('{base64.b64encode(json.dumps(text(file['id'])).encode()).decode()}'))], ['ID' => {page['id']}]);")
+    pages = lambda number: json.loads(site.php(f'echo json_encode(bioco_docs_file_pages({number}));'))
+    assert pages(file['id']) == [page['id']] and pages(int(f"{file['id']}0")) == pages(int(str(file['id'])[:-1] or 0)) == []
+
+
 def test_release_and_rollback_leave_files_in_place(site):
     client, _, file = add(site, 'Rollback', 'rollback.png', png(seed=51))
     before = {path: path.read_bytes() for path in stored(site)}
@@ -709,6 +722,9 @@ def test_every_notation_of_an_address_is_stored_without_a_host(site):
     for before, after in {
         "<a href='{}datei/23/?a=\"b\"'>x</a>": None, '<a href={}datei/23/?a=1&b=2>x</a>': None, '<a href={}datei/23>x</a>': None,
         f'<a href="{base.replace("/", "&#x2F;")}datei/23/?a=1&amp;b=2">x</a>': f'<a href="{own}datei/23/?a=1&amp;b=2">x</a>',
+        f'<a href={base.replace("h", "&#104;", 1)}datei/23/?q=a&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>': f'<a href={own}datei/23/?q=a&#009;b&#010;c&#012;d&#013;e&#032;f title=x>x</a>',
+        f'<a href={base.replace("h", "&#104;", 1)}datei/23/?q=a\vb title=x>x</a>': f'<a href={own}datei/23/?q=a\vb title=x>x</a>',
+        f'<a href="{base}datei/23/?a" href="{base}datei/24/?b">x</a>': f'<a href="{own}datei/23/?a" href="{base}datei/24/?b">x</a>',
         f'<a href="{base.replace(":", "&colon;", 1)}datei/23/">x</a>': f'<a href="{own}datei/23/">x</a>',
         f'<a href="{base.replace("http:", "")}datei/23/">x</a>': f'<a href="{own}datei/23/">x</a>',
         # Settings of a block: spaces, escaped slashes, unicode escapes, depth, blocks in blocks.
@@ -764,11 +780,8 @@ def test_upload_ends_when_the_database_drops_its_connection(site, hook):
         $file = bioco_docs_store_file({page['id']}, '{source}', 'Abbruch.png'); echo 'GESPEICHERT';""")
     assert 'GESPEICHERT' not in output
     assert stored(site) == before, 'no file is left without an entry'
-    assert not client_files(site, 'Abbruch')
-
-
-def client_files(site, search):
-    return site.client('editor').rest('GET', f'/bioco-docs/v1/files?search={search}').json()
+    assert site.sql("SELECT ID FROM wp_posts WHERE post_title = 'Abbruch.png'") == [], 'no entry is left without its data'
+    assert site.client('editor').rest('GET', '/bioco-docs/v1/files?search=Abbruch').headers['X-WP-Total'] == '0'
 
 
 def test_reconnecting_is_allowed_again_after_an_upload(site):

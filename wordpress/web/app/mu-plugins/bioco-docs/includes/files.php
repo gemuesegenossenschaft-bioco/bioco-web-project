@@ -114,11 +114,29 @@ function bioco_docs_unfinished_folder(?string $name = null): string {
     return $current = $name ?? $current;
 }
 
-/** A lost database connection ends the request while a file is being added. */
+/**
+ * A lost database connection ends the request while a file is being added. Nothing of it may
+ * stay: neither the folder nor an entry without its data. There may be no transactions, so
+ * this needs a new connection and the lock. Under the lock, no other entry is half written.
+ */
 add_action('shutdown', 'bioco_docs_remove_unfinished_folder');
 function bioco_docs_remove_unfinished_folder(): void {
+    global $wpdb;
     $name = bioco_docs_unfinished_folder();
-    if ($name !== '') bioco_docs_remove_folder($name);
+    if ($name === '') return;
+    bioco_docs_remove_folder($name);
+    $wpdb->reconnect_retries = 1;
+    if (!$wpdb->check_connection(false)) return;
+    bioco_docs_one_at_a_time(static function () use ($wpdb, $name) {
+        foreach ($wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = %s
+             WHERE p.post_type = %s AND (m.meta_id IS NULL OR m.meta_value LIKE %s)",
+            BIOCO_DOCS_FILE_DATA, BIOCO_DOCS_FILE_TYPE, '%' . $wpdb->esc_like($name) . '%')) as $id) {
+            $wpdb->delete($wpdb->postmeta, ['post_id' => $id]);
+            $wpdb->delete($wpdb->posts, ['ID' => $id]);
+            clean_post_cache((int) $id);
+        }
+    });
 }
 
 /** File name without any path, for display and download only. */
@@ -222,28 +240,43 @@ function bioco_docs_store_file_urls($data) {
     $type = $data['post_type'] ?? '';
     if ($type !== BIOCO_DOCS_TYPE && ($type !== 'revision' || get_post_type((int) $data['post_parent']) !== BIOCO_DOCS_TYPE)) return $data;
     $text = wp_unslash($data['post_content']);
-    $new = bioco_docs_shorten_blocks(bioco_docs_shorten_tags($text));
+    $new = bioco_docs_each_address($text, 'bioco_docs_shorten');
     return $new === $text ? $data : array_merge($data, ['post_content' => wp_slash($new)]);
 }
 
-function bioco_docs_shorten_tags(string $html): string {
+/**
+ * The one way through all fields of a page that hold an address. $change receives the source
+ * text, the decoded address and a function that encodes for this place, and returns the new
+ * source text.
+ */
+function bioco_docs_each_address(string $html, callable $change): string {
+    return bioco_docs_each_setting(bioco_docs_each_attribute($html, $change), $change);
+}
+
+function bioco_docs_each_attribute(string $html, callable $change): string {
     $tags = new class($html) extends WP_HTML_Tag_Processor {
         public function position(): array {
             $this->set_bookmark('tag');
             return [$this->bookmarks['tag']->start, $this->bookmarks['tag']->length];
         }
     };
-    $encode = static fn(string $text) => strtr($text, ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '"' => '&quot;', "'" => '&#039;', ' ' => '&#032;']);
+    $encode = static fn(string $text) => strtr($text, ['&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '"' => '&quot;', "'" => '&#039;', ' ' => '&#032;',
+        "\t" => '&#009;', "\n" => '&#010;', "\f" => '&#012;', "\r" => '&#013;']);
     $new = '';
     $done = 0;
     while ($tags->next_tag()) {
         [$start, $length] = $tags->position();
         // Attribute after attribute from the start of the tag. Text after its end is out of reach.
-        $tag = preg_replace_callback('~\G([\s/]*[^\s/>][^\s/>=]*+)(?:(\s*=\s*)("[^"]*"|\'[^\']*\'|[^\s>"\'][^\s>]*))?~', static function ($field) use ($encode) {
-            if (!isset($field[3]) || !in_array(strtolower(ltrim($field[1], " \t\r\n\f\v/")), ['src', 'href', 'data'], true)) return $field[0];
+        // Browsers and get_attribute() use the first of several attributes with the same name.
+        $names = ['src', 'href', 'data'];
+        $tag = preg_replace_callback('~\G([ \t\r\n\f/]*[^ \t\r\n\f/>][^ \t\r\n\f/>=]*+)(?:([ \t\r\n\f]*=[ \t\r\n\f]*)("[^"]*"|\'[^\']*\'|[^ \t\r\n\f>"\'][^ \t\r\n\f>]*))?~', static function ($field) use ($tags, $change, $encode, &$names) {
+            $name = strtolower(ltrim($field[1], " \t\r\n\f/"));
+            if (!in_array($name, $names, true)) return $field[0];
+            $names = array_diff($names, [$name]);
+            if (!isset($field[3])) return $field[0];
             $quote = in_array($field[3][0], ['"', "'"], true) ? $field[3][0] : '';
             $raw = $quote ? substr($field[3], 1, -1) : $field[3];
-            return $field[1] . $field[2] . $quote . bioco_docs_shorten($raw, WP_HTML_Decoder::decode_attribute($raw), $encode) . $quote;
+            return $field[1] . $field[2] . $quote . $change($raw, (string) $tags->get_attribute($name), $encode) . $quote;
         }, substr($html, $start, $length));
         $new .= substr($html, $done, $start - $done) . ($tag ?? substr($html, $start, $length));
         $done = $start + $length;
@@ -251,7 +284,7 @@ function bioco_docs_shorten_tags(string $html): string {
     return $new . substr($html, $done);
 }
 
-function bioco_docs_shorten_blocks(string $html): string {
+function bioco_docs_each_setting(string $html, callable $change): string {
     $blocks = new WP_Block_Parser();
     $blocks->document = $html;
     $blocks->offset = 0;
@@ -263,9 +296,9 @@ function bioco_docs_shorten_blocks(string $html): string {
         $blocks->offset = $start + $length;
         if (!$settings) continue;
         // String after string of the JSON, a name together with its text.
-        $block = preg_replace_callback('~("(?:[^"\\\\]|\\\\.)*+")(?:(\s*:\s*)("(?:[^"\\\\]|\\\\.)*+"))?~s', static function ($field) use ($encode) {
+        $block = preg_replace_callback('~("(?:[^"\\\\]|\\\\.)*+")(?:(\s*:\s*)("(?:[^"\\\\]|\\\\.)*+"))?~s', static function ($field) use ($change, $encode) {
             if (!isset($field[3]) || !in_array(json_decode($field[1]), ['url', 'href'], true)) return $field[0];
-            return $field[1] . $field[2] . '"' . bioco_docs_shorten(substr($field[3], 1, -1), (string) json_decode($field[3]), $encode) . '"';
+            return $field[1] . $field[2] . '"' . $change(substr($field[3], 1, -1), (string) json_decode($field[3]), $encode) . '"';
         }, substr($html, $start, $length));
         $new .= substr($html, $done, $start - $done) . ($block ?? substr($html, $start, $length));
         $done = $start + $length;
@@ -273,7 +306,7 @@ function bioco_docs_shorten_blocks(string $html): string {
     return $new . substr($html, $done);
 }
 
-/** Cuts scheme and host. $raw is $url as written in the source, $encode writes it that way. */
+/** Cuts scheme and host, for bioco_docs_each_address(). */
 function bioco_docs_shorten(string $raw, string $url, callable $encode): string {
     $base = bioco_docs_file_address($url)['base'] ?? '/';
     if ($base[0] === '/' && ($base[1] ?? '') !== '/') return $raw;

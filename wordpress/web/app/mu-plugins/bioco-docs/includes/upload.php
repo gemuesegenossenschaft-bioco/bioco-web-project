@@ -154,12 +154,37 @@ function bioco_docs_file_column($column, $id = 0): void {
     echo esc_html($pages ? implode(', ', $pages) : 'Keiner Seite');
 }
 
-/** @return int[] Pages that show a file now or did so in an older version. */
+/**
+ * Reads all pages and versions once per request.
+ *
+ * @return int[] Pages that show a file now or did so in an older version.
+ */
 function bioco_docs_file_pages(int $id): array {
     global $wpdb;
-    $found = $wpdb->get_col($wpdb->prepare(
-        "SELECT ID FROM {$wpdb->posts} WHERE post_type IN (%s, 'revision') AND post_content REGEXP %s", BIOCO_DOCS_TYPE, '/datei/' . $id . '[/"]'));
-    return array_values(array_unique(array_filter(array_map('bioco_docs_page_id', array_map('intval', $found)))));
+    static $pages = null;
+    if ($pages !== null) return array_keys($pages[$id] ?? []);
+    $pages = [];
+    $last = 0;
+    // The word 'datei' can be written differently only with a number of HTML or JSON.
+    while ($rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT c.ID, p.ID page, c.post_content FROM {$wpdb->posts} c JOIN {$wpdb->posts} p ON p.ID = IF(c.post_type = 'revision', c.post_parent, c.ID)
+         WHERE c.ID > %d AND c.post_type IN (%s, 'revision') AND p.post_type = %s
+         AND (c.post_content LIKE %s OR c.post_content LIKE %s OR c.post_content LIKE %s) ORDER BY c.ID LIMIT 100",
+        $last, BIOCO_DOCS_TYPE, BIOCO_DOCS_TYPE, '%datei%', '%&#%', '%' . $wpdb->esc_like('\\u') . '%'))) {
+        foreach ($rows as $row) {
+            // Other places can load a file too, for example a style. Rather one mention too many.
+            preg_match_all('~/datei/(\d{1,18})(?!\d)~', $row->post_content, $match);
+            $found = array_map('intval', $match[1]);
+            // Without such characters every address stands there literally.
+            if (strpbrk($row->post_content, '&\\') !== false) bioco_docs_each_address($row->post_content, static function ($raw, $url) use (&$found) {
+                $found[] = bioco_docs_file_address($url)['id'] ?? 0;
+                return $raw;
+            });
+            foreach ($found as $file) $pages[$file][(int) $row->page] = true;
+            $last = (int) $row->ID;
+        }
+    }
+    return array_keys($pages[$id] ?? []);
 }
 
 add_filter('display_post_states', 'bioco_docs_file_states', PHP_INT_MAX, 2);
