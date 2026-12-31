@@ -21,13 +21,15 @@ ROLLBACK_MARKER = {"commit": OLDER, "rolled_back_from": COMMIT, "timestamp": "20
                    "smoke": "passed", "manifest": "geheim-manifest", "editorial_fingerprint": "geheim-fingerprint",
                    "baseline_projection": {"source_commit": OLDER, "policy": "geheim-policy"}}
 RESET = "Die Seite wurde auf einen früheren Stand zurückgesetzt."
-UNKNOWN = {"Letztes Release": "unbekannt", "Code-Stand (Commit)": "unbekannt", "Prüfung": "unbekannt", "Smoke-Test": "unbekannt"}
+HINT = "Nach einem abgebrochenen Release kann anderer Code installiert sein."
+UNKNOWN = {"Letztes bestätigtes Release": "unbekannt", "Bestätigter Code-Stand": "unbekannt", "Prüfung": "unbekannt", "Kurztest der wichtigsten Seiten": "unbekannt"}
 
 
-def dashboard(site, marker, can=("edit_pages",)):
+def dashboard(site, marker, can=("edit_pages",), damage=""):
     """The widgets of one dashboard request, as {title: HTML}. `marker=False` is a missing option."""
     return php(r'''
     define('ABSPATH', __DIR__); $scenario = json_decode($argv[1], true); $hooks = $widgets = [];
+    ''' + damage + r'''
     set_error_handler(function ($level, $message) { throw new ErrorException($message); });
     function add_action($hook, $callback) { $GLOBALS['hooks'][$hook][] = $callback; }
     function wp_add_dashboard_widget($id, $title, $callback) { $GLOBALS['widgets'][$title] = $callback; }
@@ -64,16 +66,16 @@ def rows(html):
 ], ids=["staging", "production"])
 def test_release_is_shown_in_the_time_zone_of_the_site(site, marker, label, time):
     html = tile(site, marker)
-    assert f"<strong>{label}</strong>" in html and RESET not in html
-    assert rows(html) == {"Letztes Release": time, "Code-Stand (Commit)": COMMIT[:7], "Prüfung": "bestanden", "Smoke-Test": "bestanden"}
+    assert f"<strong>{label}</strong>" in html and RESET not in html and HINT in html
+    assert rows(html) == {"Letztes bestätigtes Release": time, "Bestätigter Code-Stand": COMMIT[:7], "Prüfung": "bestanden", "Kurztest der wichtigsten Seiten": "bestanden"}
     assert re.findall(r'href="([^"]*)"', html) == ["https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/commit/" + COMMIT]
 
 
 def test_rollback_says_that_the_site_was_reset():
     html = tile(LIVE, ROLLBACK_MARKER)
     assert RESET in html
-    assert rows(html) == {"Zurückgesetzt am": "31.12.2026, 11:05 Uhr", "Code-Stand (Commit)": OLDER[:7],
-                          "Prüfung": "bestanden", "Smoke-Test": "bestanden"}
+    assert rows(html) == {"Zurückgesetzt am": "31.12.2026, 11:05 Uhr", "Bestätigter Code-Stand": OLDER[:7],
+                          "Prüfung": "bestanden", "Kurztest der wichtigsten Seiten": "bestanden"}
 
 
 def test_next_release_after_a_rollback_removes_the_notice():
@@ -83,13 +85,15 @@ def test_next_release_after_a_rollback_removes_the_notice():
 @pytest.mark.parametrize("value", ["", None, True, "abc", ["x"]])
 def test_unreadable_rollback_field_claims_neither_a_rollback_nor_a_release(value):
     html = tile(LIVE, ROLLBACK_MARKER | {"rolled_back_from": value})
-    assert RESET not in html and rows(html)["Zurückgesetzt"] == "unbekannt"
+    assert RESET not in html
+    assert rows(html) == {"Zeitpunkt": "31.12.2026, 11:05 Uhr", "Bestätigter Code-Stand": OLDER[:7], "Prüfung": "bestanden",
+                          "Kurztest der wichtigsten Seiten": "bestanden", "Zurückgesetzt": "unbekannt"}
 
 
 def test_old_production_marker_without_time():
     marker = {key: value for key, value in PRODUCTION_MARKER.items() if key != "timestamp"}
-    assert rows(tile(LIVE, marker)) == {"Letztes Release": "unbekannt", "Code-Stand (Commit)": COMMIT[:7],
-                                        "Prüfung": "bestanden", "Smoke-Test": "bestanden"}
+    assert rows(tile(LIVE, marker)) == {"Letztes bestätigtes Release": "unbekannt", "Bestätigter Code-Stand": COMMIT[:7],
+                                        "Prüfung": "bestanden", "Kurztest der wichtigsten Seiten": "bestanden"}
 
 
 @pytest.mark.parametrize("marker", [False, None, "", "kaputt", 7, [], ["x"], {"commit": None}])
@@ -102,16 +106,25 @@ ATTACK = '"><script>alert(1)</script>'
 
 
 @pytest.mark.parametrize("field,label,values", [
-    ("timestamp", "Letztes Release", [ATTACK, "20261399T000000Z", "20260230T000000Z", "2026-07-01", "20260701T080000Z\n", 1, ["x"], None]),
-    ("commit", "Code-Stand (Commit)", [ATTACK, COMMIT[:39], COMMIT + "0", COMMIT + "\n", COMMIT.upper(), "g" * 40, 1, ["x"], None]),
+    ("timestamp", "Letztes bestätigtes Release", [ATTACK, "20261399T000000Z", "20260230T000000Z", "2026-07-01", "20260701T080000Z\n", "\0", "20260701T080000Z\0", "20260701\x0008000Z", 1, ["x"], None]),
+    ("commit", "Bestätigter Code-Stand", [ATTACK, COMMIT[:39], COMMIT + "0", COMMIT + "\n", COMMIT.upper(), "g" * 40, 1, ["x"], None]),
     ("verify", "Prüfung", [ATTACK, "failed", "PASSED", "passed ", True, 1, ["passed"], None]),
-    ("smoke", "Smoke-Test", [ATTACK, "skipped", True, ["passed"], None]),
+    ("smoke", "Kurztest der wichtigsten Seiten", [ATTACK, "skipped", True, ["passed"], None]),
 ])
 def test_unexpected_value_is_unknown_and_never_printed(field, label, values):
     for value in values:
         html = tile(LIVE, PRODUCTION_MARKER | {field: value})
         assert rows(html)[label] == "unbekannt", value
         assert "<script" not in html and "alert" not in html and (field != "commit" or "href" not in html)
+
+
+# Python cannot send invalid UTF-8 or objects through JSON, so PHP builds these.
+@pytest.mark.parametrize("value", ["\"\\0\"", "\"20260701T080000Z\\0\"", "\"\\xff\\xfe\"", "str_repeat('9', 5000000)", "[[['x']]]",
+                                   "new stdClass()", "unserialize('O:7:\"Missing\":0:{}')", "NAN", "PHP_INT_MAX"])
+@pytest.mark.parametrize("field", ["timestamp", "commit", "verify", "smoke", "site", "rolled_back_from"])
+def test_no_damaged_value_can_stop_the_dashboard(field, value):
+    html = dashboard(LIVE, PRODUCTION_MARKER, damage=f"$scenario['marker']['{field}'] = {value};")["Stand der Seite"]
+    assert "unbekannt" in rows(html).values() and html.endswith("</p>") and len(html) < 2000
 
 
 @pytest.mark.parametrize("site_field", ["https://staging.bioco.ch", "", None, ["x"]])

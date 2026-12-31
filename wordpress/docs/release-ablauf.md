@@ -23,7 +23,7 @@ Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflo
 
 ## Stand der Seite in WordPress
 
-Das Dashboard zeigt allen, die Seiten bearbeiten dürfen, die Kachel «Stand der Seite» mit Umgebung, Zeitpunkt, Commit, Prüfung und Smoke-Test. Sie liest den Marker des letzten erfolgreichen Releases oder Rollbacks. Was der Marker nicht belegt, heisst dort «unbekannt». Bricht ein Release ab, bleibt der Marker stehen. Die Kachel zeigt dann weiter den früheren Stand, auch wenn schon neuer Code installiert ist.
+Das Dashboard zeigt allen, die Seiten bearbeiten dürfen, die Kachel «Stand der Seite» mit Umgebung, Zeitpunkt, Commit, Prüfung und Smoke-Test («Kurztest der wichtigsten Seiten»). Sie liest den Marker des letzten erfolgreichen Releases oder Rollbacks. Was der Marker nicht belegt, heisst dort «unbekannt». Bricht ein Release ab, bleibt der Marker stehen. Die Kachel zeigt dann weiter den früheren Stand, auch wenn schon neuer Code installiert ist.
 
 ## Während eines Releases nicht speichern
 

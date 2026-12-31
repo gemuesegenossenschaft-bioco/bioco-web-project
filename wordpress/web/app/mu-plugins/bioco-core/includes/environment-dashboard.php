@@ -28,8 +28,10 @@ function bioco_environment_release(): array {
     if (array_key_exists('site', $marker) && (!is_string($marker['site'])
         || bioco_environment_host($marker['site']) !== bioco_environment_host(home_url('/')))) $marker = [];
     $commit = fn($value) => is_string($value) && preg_match('/^[0-9a-f]{40}$/D', $value) ? $value : null;
-    $stamp = is_string($marker['timestamp'] ?? null) ? $marker['timestamp'] : '';
-    $time = DateTimeImmutable::createFromFormat('Ymd\THis\Z', $stamp, new DateTimeZone('UTC'));
+    // The one format the release commands write. Checked first: the parser throws on a null byte.
+    $stamp = $marker['timestamp'] ?? null;
+    $time = is_string($stamp) && preg_match('/^[0-9]{8}T[0-9]{6}Z$/D', $stamp)
+        ? DateTimeImmutable::createFromFormat('Ymd\THis\Z', $stamp, new DateTimeZone('UTC')) : false;
     return [
         // PHP turns 30 February into 2 March: only an unchanged value is a date.
         'time' => $time && $time->format('Ymd\THis\Z') === $stamp ? $time->getTimestamp() : null,
@@ -50,17 +52,20 @@ function bioco_environment_dashboard(): void {
         printf('<div class="notice notice-warning inline"><p>%s</p></div>',
             esc_html('Die Seite wurde auf einen früheren Stand zurückgesetzt.'));
     }
+    // Null: the marker does not tell whether this was a release or a rollback.
+    $time_label = $release['rolled_back'] === null ? 'Zeitpunkt'
+        : ($release['rolled_back'] ? 'Zurückgesetzt am' : 'Letztes bestätigtes Release');
     $rows = [
-        $release['rolled_back'] ? 'Zurückgesetzt am' : 'Letztes Release' =>
+        $time_label =>
             $release['time'] === null ? $unknown : esc_html(wp_date('d.m.Y, H:i', $release['time']) . ' Uhr'),
-        'Code-Stand (Commit)' => $release['commit'] === null ? $unknown : sprintf('<a href="%s"><code>%s</code></a>',
+        'Bestätigter Code-Stand' => $release['commit'] === null ? $unknown : sprintf('<a href="%s"><code>%s</code></a>',
             esc_url('https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/commit/' . $release['commit']),
             esc_html(substr($release['commit'], 0, 7))),
         'Prüfung' => $release['verified'] ? 'bestanden' : $unknown,
-        'Smoke-Test' => $release['smoke'] ? 'bestanden' : $unknown,
+        'Kurztest der wichtigsten Seiten' => $release['smoke'] ? 'bestanden' : $unknown,
     ];
     if ($release['rolled_back'] === null) $rows['Zurückgesetzt'] = $unknown;
     echo '<table class="widefat striped"><tbody>';
     foreach ($rows as $label => $value) printf('<tr><th scope="row">%s</th><td>%s</td></tr>', esc_html($label), $value);
-    printf('</tbody></table><p class="description">%s</p>', esc_html('Abgebrochene Releases erscheinen hier nicht.'));
+    printf('</tbody></table><p class="description">%s</p>', esc_html('Nach einem abgebrochenen Release kann anderer Code installiert sein.'));
 }
