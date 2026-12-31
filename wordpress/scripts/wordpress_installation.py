@@ -10,10 +10,11 @@ from wordpress_release import ROOT, SHA, installed_sources
 from wordpress_staging_lease import run_guarded
 
 
-# Everything that deploy-wp-code.sh, flush-wordpress-web-opcache.sh and
-# wordpress-staging-render-gate.sh start locally, most of it after the first write.
-PROGRAMS = ('env', 'bash', 'ssh', 'rsync', 'php', 'curl', 'python3', 'dirname', 'find', 'mktemp',
-            'rm', 'sed', 'sleep', 'tr', 'wc')
+# Everything that stage-wordpress-code.sh, deploy-wp-code.sh, flush-wordpress-web-opcache.sh
+# and wordpress-staging-render-gate.sh start locally, most of it after the first write.
+# The preflight also needs diff; it fails on its own before any write.
+PROGRAMS = ('env', 'bash', 'ssh', 'rsync', 'php', 'curl', 'python3', 'git', 'dirname', 'find',
+            'mkdir', 'mktemp', 'rm', 'sed', 'sleep', 'tee', 'tr', 'wc')
 
 
 def require_programs():

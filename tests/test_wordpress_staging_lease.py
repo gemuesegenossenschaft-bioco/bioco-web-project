@@ -387,16 +387,18 @@ def test_canonical_staging_consumes_only_trusted_exact_ci_package(tmp_path, scen
         assert not (host / 'lock').exists()
 
 
+@pytest.mark.parametrize('program', ['php', 'mkdir', 'tee', 'git'])
 @pytest.mark.parametrize('apply', [False, True])
-def test_missing_local_program_stops_before_the_staging_lease(tmp_path, apply):
+def test_missing_local_program_stops_before_any_staging_connection(tmp_path, program, apply):
     repo, baseline, candidate, env = fixture(tmp_path)
     _, _, env = ci_fixture(tmp_path, (repo, candidate, env))
-    result = command(repo, baseline, candidate, path_without(tmp_path, env, 'php'),
+    connected = tmp_path / 'connected'
+    (tmp_path / 'bin/ssh').write_text(f'#!/bin/sh\n: > {connected}\nexit 1\n')
+    result = command(repo, baseline, candidate, path_without(tmp_path, env, program),
                      '--package-run-id=123', *(['--apply'] if apply else []))
     assert result.returncode != 0, result.stdout
-    assert 'Missing local programs: php.' in result.stderr
-    host = Path(env['BIOCO_TEST_HOST'])
-    assert not (host / 'events').exists() and not (host / 'lock').exists()
+    assert 'Missing local programs: ' + program + '.' in result.stderr
+    assert not connected.exists()
 
 
 @pytest.mark.parametrize('scenario', ['stale-marker', 'different-code', 'divergent-candidate'])

@@ -538,7 +538,7 @@ def path_without(tmp_path, env, program):
     return env | {'PATH': str(bins)}
 
 
-@pytest.mark.parametrize('program', ['php', 'curl', 'rsync', 'mktemp'])
+@pytest.mark.parametrize('program', ['php', 'curl', 'rsync', 'mktemp', 'mkdir', 'tee', 'git'])
 @pytest.mark.parametrize('apply, rollback', [(False, False), (True, False), (False, True), (True, True)])
 def test_missing_local_program_stops_before_the_production_lease(tmp_path, program, apply, rollback):
     script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)

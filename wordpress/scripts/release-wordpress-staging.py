@@ -67,7 +67,6 @@ class Staging(Installation):
                     input_text=json.dumps(self.evidence, separators=(',', ':')) + '\n')
 
     def execute(self, temporary):
-        require_programs()
         package = package_module()
         package.clean_candidate(self.args.commit)
         if git('rev-parse', 'refs/remotes/origin/wordpress') != self.args.commit:
@@ -177,6 +176,8 @@ def main():
         raise ValueError('Release requires the fixed staging identity ' + SITE)
     if not SHA.fullmatch(args.commit) or not SHA.fullmatch(args.expected_baseline):
         raise ValueError('Candidate and expected baseline must be full lowercase Git SHAs.')
+    # Outside the failure handling below, which reads the installed code over SSH.
+    require_programs()
     stage = Staging(args)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     stage.evidence['timestamp'] = stamp
