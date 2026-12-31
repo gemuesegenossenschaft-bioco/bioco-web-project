@@ -6,8 +6,10 @@ depend on the current defaults. Keep/Replace/Remove map: tests/README.md.
 import copy
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -150,29 +152,47 @@ function wp_load_alloptions() { global $options; return $options; }
 function wp_cache_get($name, $group) { return false; }
 $log = []; $revisions = [];
 function get_post($id) {
-    global $wpdb;
+    global $wpdb, $revisions;
+    if ($id === 35) return $revisions ? (object) ['post_type' => 'revision', 'post_parent' => '34', 'post_content' => end($revisions)] : null;
     $row = $wpdb->run("SELECT * FROM posts WHERE ID = $id")[1][0] ?? null;
     return $row ? (object) array_combine(['ID', 'post_type', 'post_name', 'post_status', 'post_content', 'post_modified', 'post_modified_gmt'], $row) : null;
 }
 function current_time($format, $gmt = false) { return $gmt ? '2026-12-30 16:00:00' : '2026-12-30 17:00:00'; }
-function clean_post_cache($id) {}
+function clean_post_cache($id) { global $input; if ($input['hook'] ?? false) throw new RuntimeException('Cache hook failed.'); }
 function wp_revisions_enabled($page) { global $input; return $input['revisions'] ?? true; }
 function current_user_can($capability) { global $input; return $capability === 'edit_posts' && ($input['user'] ?? true); }
 $cleared = [];
 function did_action($name) { global $cleared; return $name === 'et_core_static_resources_removed' ? count($cleared) : 0; }
-// Like Divi: no user, no writable cache folder, no message.
+// Like Divi 5.8: failed marker files and a missing user go unreported.
 if ($input['cache'] ?? true) {
     class ET_Core_PageResource {
+        static function get_cache_directory() { global $input; return $input['folder'] ?? '/missing'; }
+        static function can_write_to_filesystem() { global $input; return ($input['cache'] ?? '') !== 'read-only'; }
+        static function is_file_stale($path) { return file_exists($path . '.stale'); }
         static function remove_static_resources($id, $owner = 'core') {
             global $cleared, $input;
             if (($input['cache'] ?? '') === 'broken') throw new Error('cache');
-            if (!current_user_can('edit_posts') || ($input['cache'] ?? '') === 'read-only') return;
+            if (!current_user_can('edit_posts') || ($input['cache'] ?? '') === 'silent') return;
+            $root = self::get_cache_directory();
+            foreach ([...glob("$root/$id/et-*.css"), ...glob("$root/*/et-*tb-$id*.css"), ...glob("$root/*/et-*tb-for-$id*.css")] as $path) {
+                if (!in_array(basename($path), $input['stuck'] ?? [], true)) touch($path . '.stale');
+            }
             $cleared[] = [$id, $owner, get_post($id)->post_content];
         }
     }
 }
-function _wp_put_post_revision($page) { global $revisions; $revisions[] = $page->post_content; return 35; }
-function is_wp_error($value) { return false; }
+function _wp_put_post_revision($page) {
+    global $revisions, $input;
+    $kind = $input['revision'] ?? '';
+    if ($kind === 'throws') throw new RuntimeException('Revision hook failed.');
+    if ($kind === 'none') return 0;
+    if ($kind === 'error') return new WP_Error();
+    $revisions[] = $kind === 'filtered' ? str_replace('Vorher', '', $page->post_content) : $page->post_content;
+    return 35;
+}
+class WP_Error {}
+function wp_delete_post_revision($id) { global $revisions; array_pop($revisions); }
+function is_wp_error($value) { return $value instanceof WP_Error; }
 foreach (['native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plugins/bioco-import/includes/$file.php";
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
@@ -230,7 +250,8 @@ def missing_preset(which):
 
 def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None, **more):
     result = php(CLI, {**more, 'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
-    assert result['revision'] in (None, True)
+    # A page the command changed has its former content as the only revision, any other has none.
+    assert result['revision'] == (True if result['saved'] and 'post_content' not in race else None)
     return {key: result[key] for key in ('log', 'error', 'saved', 'content', 'cleared')}
 
 
@@ -759,17 +780,49 @@ def test_apply_clears_the_css_cache_of_the_saved_page_and_the_dry_run_does_not()
         assert preview['error'] is None and preview['cleared'] == []
 
 
-@pytest.mark.parametrize('missing,word', [({'user': False}, '--user'), ({'cache': False}, 'CSS-Cache')])
+@pytest.mark.parametrize('missing,word', [({'user': False}, '--user'), ({'cache': False}, 'CSS-Cache'), ({'cache': 'read-only'}, 'CSS-Cache')])
 def test_apply_needs_a_way_to_clear_the_css_cache_before_it_writes(missing, word):
     result = command(APPLY, **missing)
     assert word in result['error'] and result['saved'] == [] and result['log'] == []
 
 
-@pytest.mark.parametrize('cache', ['read-only', 'broken'])
-def test_an_unconfirmed_css_cache_is_not_a_success(cache):
-    result = command(APPLY, cache=cache)
+@pytest.mark.parametrize('failure', [{'cache': 'silent'}, {'cache': 'broken'}, {'hook': True}])
+def test_a_later_problem_says_that_the_page_is_saved(failure):
+    result = command(APPLY, **failure)
     assert 'umgestellt, aber' in result['error'] and len(result['saved']) == 1
     assert 'converted 34.' not in result['log']
+    # A failing WordPress hook does not keep Divi from clearing.
+    assert len(result['cleared']) == ('hook' in failure)
+
+
+@pytest.mark.parametrize('stuck', ['34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css'])
+def test_css_that_stays_valid_is_not_a_success(stuck, tmp_path):
+    names = ['34/et-core-unified-34.min.css', '34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css']
+    others = ['777/et-core-unified-777.css', '340/et-core-unified-340.css', '777/et-divi-dynamic-tb-341.css', '34/fremd.css']
+    for name in names + others:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text('alt')
+    folder = str(tmp_path)
+    result = command(APPLY, folder=folder, stuck=[Path(stuck).name])
+    assert Path(stuck).name in result['error'] and 'umgestellt, aber' in result['error'] and len(result['saved']) == 1
+    # Still stuck, then repaired.
+    again = {'content': result['content'], 'folder': folder}
+    assert Path(stuck).name in command(APPLY, stuck=[Path(stuck).name], **again)['error']
+    assert command(APPLY, **again)['error'] is None
+
+
+def test_css_already_rebuilt_from_the_saved_page_is_fine(tmp_path):
+    (tmp_path / '34').mkdir()
+    path = tmp_path / '34/et-core-unified-34.css'
+    path.write_text('neu')
+    os.utime(path, (time.time() + 60,) * 2)
+    assert command(APPLY, folder=str(tmp_path), stuck=[path.name])['error'] is None
+
+
+@pytest.mark.parametrize('revision', ['throws', 'none', 'error', 'filtered'])
+def test_without_an_exact_revision_nothing_is_written(revision):
+    result = command(APPLY, (text_section('<p>Vorher</p>'), SAVED), revision=revision)
+    assert result['error'] and result['saved'] == [] and result['cleared'] == []
 
 
 def test_without_revisions_nothing_is_written(current):

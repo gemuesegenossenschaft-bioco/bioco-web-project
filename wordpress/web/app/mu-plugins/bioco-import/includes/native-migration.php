@@ -56,7 +56,8 @@ function bioco_import_native_content(string $content): array {
  * $options lists stored option values (null: no such row) the content was computed
  * from. They are compared in the same statement, so no save can slip in between.
  */
-function bioco_import_native_save($page, string $content, array $options = []): void {
+/** Replace the content only if the page and the given option rows are still the ones that were read. */
+function bioco_import_native_update($page, string $content, array $options = []): void {
     global $wpdb;
     $unchanged = '';
     foreach ($options as $name => $value) {
@@ -72,6 +73,10 @@ function bioco_import_native_save($page, string $content, array $options = []): 
     ) . $unchanged);
     if ($updated === false) throw new RuntimeException('Cannot save migrated page: ' . $page->post_name);
     if ($updated !== 1) throw new RuntimeException('Concurrent edit: ' . $page->post_name);
+}
+
+function bioco_import_native_save($page, string $content): void {
+    bioco_import_native_update($page, $content);
     clean_post_cache($page->ID);
     // Retain the pre-migration content as a normal WordPress revision. This uses
     // the captured post rather than re-reading a row another editor may now save.
@@ -81,15 +86,44 @@ function bioco_import_native_save($page, string $content, array $options = []): 
     }
 }
 
-/** Divi silently keeps its CSS files when no user with edit_posts is set, which is the default in WP-CLI. */
-function bioco_import_divi_cache_check(): void {
-    if (!is_callable(['ET_Core_PageResource', 'remove_static_resources'])) throw new RuntimeException('Divis CSS-Cache ist nicht erreichbar. Nichts geändert.');
-    if (!current_user_can('edit_posts')) throw new RuntimeException('--apply braucht --user=<Login> mit Bearbeitungsrecht, sonst leert Divi seinen CSS-Cache nicht. Nichts geändert.');
+/** Save the captured page as a revision before it is changed, and prove that nothing was filtered out of it. */
+function bioco_import_native_revision($page): int {
+    $id = _wp_put_post_revision($page);
+    $id = is_wp_error($id) ? 0 : (int) $id;
+    $saved = $id > 0 ? get_post($id) : null;
+    if ($saved && $saved->post_type === 'revision' && (int) $saved->post_parent === (int) $page->ID && $saved->post_content === $page->post_content) return $id;
+    if ($id > 0) wp_delete_post_revision($id);
+    throw new RuntimeException('Der alte Stand liess sich nicht unverändert als Revision sichern. Mit --user=<Administrator> versuchen. Nichts geändert.');
 }
 
-/** The direct UPDATE skips save_post, so clear what Divi would clear there. True only when Divi confirms it. */
-function bioco_import_divi_cache_clear(int $id): bool {
+/** Divi silently keeps its CSS files when no user with edit_posts is set, which is the default in WP-CLI. */
+function bioco_import_divi_cache_check(): void {
+    foreach (['remove_static_resources', 'get_cache_directory', 'is_file_stale', 'can_write_to_filesystem'] as $method) {
+        if (!is_callable(['ET_Core_PageResource', $method])) throw new RuntimeException('Divis CSS-Cache ist nicht erreichbar. Nichts geändert.');
+    }
+    if (!current_user_can('edit_posts')) throw new RuntimeException('--apply braucht --user=<Login> mit Bearbeitungsrecht, sonst leert Divi seinen CSS-Cache nicht. Nichts geändert.');
+    if (!ET_Core_PageResource::can_write_to_filesystem()) throw new RuntimeException('Divi kann seinen CSS-Cache nicht schreiben. Nichts geändert.');
+}
+
+/**
+ * The direct UPDATE skips save_post, so clear what Divi would clear there. Divi ignores failed
+ * file writes, so look at the page's own and its Theme Builder files afterwards.
+ */
+function bioco_import_divi_cache_clear(int $id): void {
+    $started = time();
     $confirmed = did_action('et_core_static_resources_removed');
     ET_Core_PageResource::remove_static_resources($id, 'all');
-    return did_action('et_core_static_resources_removed') > $confirmed;
+    if (did_action('et_core_static_resources_removed') <= $confirmed) throw new RuntimeException('Divi hat das Leeren des CSS-Caches nicht bestätigt.');
+    clearstatcache();
+    $root = rtrim(ET_Core_PageResource::get_cache_directory(), '/');
+    if (!is_dir($root)) return;
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $path => $file) {
+        $name = basename($path);
+        if (!str_starts_with($name, 'et-') || !str_ends_with($name, '.css')) continue;
+        $own = str_starts_with($path, $root . '/' . $id . '/') || preg_match('/tb-(?:for-)?' . $id . '(?!\d)/', $name);
+        // A newer file was already rebuilt from the saved page.
+        if ($own && is_file($path) && !ET_Core_PageResource::is_file_stale($path) && filemtime($path) <= $started) {
+            throw new RuntimeException('Altes CSS der Seite ist noch gültig: ' . $name . '.');
+        }
+    }
 }
