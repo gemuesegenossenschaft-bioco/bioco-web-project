@@ -1,0 +1,85 @@
+name: Verify WordPress documentation
+
+# Runs the documentation (#355) in a real WordPress with the public plugins that
+# production uses. Divi is licensed and therefore missing here.
+on:
+  pull_request:
+    branches: [wordpress]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wordpress-docs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  documentation:
+    name: WordPress documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BIOCO_DOCS_TESTS: "1"
+      BIOCO_DOCS_DB: root:root@127.0.0.1:3306
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # v2
+        with:
+          php-version: "8.2"
+          extensions: dom, mysqli
+          coverage: none
+      - name: Install test dependencies
+        run: |
+          python3 -m pip install --require-hashes -r .github/workflows/requirements-ci.txt
+          python3 -m playwright install --with-deps chromium
+          sudo systemctl start mysql.service
+      - name: Fetch WordPress and plugins
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLO https://wordpress.org/wordpress-7.1.3.tar.gz
+          curl -sSfLO https://downloads.wordpress.org/plugin/seo-by-rank-math.1.0.285.zip
+          curl -sSfLO https://downloads.wordpress.org/plugin/secure-custom-fields.6.9.14.1.zip
+          sha256sum --check <<'SUMS'
+          d2a09acb6a15e3b9c471d72557753c266d6f41a79ed19bfe04cbfe49e283b2a5  wordpress-7.1.3.tar.gz
+          ff732a4a30c3947122bbe83417573a5c48d39c26b6c627e46f955abba46dbbc4  seo-by-rank-math.1.0.285.zip
+          1cdfddd4f9cec76f9ea96165f995c1bd8f3a052022799a651dca0ff78c0ea4ec  secure-custom-fields.6.9.14.1.zip
+          SUMS
+          tar xzf wordpress-7.1.3.tar.gz
+          mkdir plugins
+          unzip -q seo-by-rank-math.1.0.285.zip -d plugins
+          unzip -q secure-custom-fields.6.9.14.1.zip -d plugins
+          echo "BIOCO_DOCS_WP_CORE=$RUNNER_TEMP/wordpress" >> "$GITHUB_ENV"
+          echo "BIOCO_DOCS_PLUGINS=$RUNNER_TEMP/plugins/seo-by-rank-math:$RUNNER_TEMP/plugins/secure-custom-fields" >> "$GITHUB_ENV"
+      - name: Run documentation tests in parallel
+        run: |
+          mkdir -p output/docs
+          declare -A jobs
+          for part in access privacy history editor; do
+            python3 -m pytest "tests/test_wordpress_docs_${part}.py" -q > "output/docs/${part}.log" 2>&1 &
+            jobs[$part]=$!
+          done
+          failed=0
+          for part in "${!jobs[@]}"; do
+            wait "${jobs[$part]}" || failed=1
+            echo "== ${part}"
+            tail -n 40 "output/docs/${part}.log"
+          done
+          exit "$failed"
+      - name: Upload failure evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wordpress-docs-${{ github.event.pull_request.head.sha }}
+          path: output/docs/
+          retention-days: 14
+          if-no-files-found: warn

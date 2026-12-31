@@ -18,6 +18,7 @@ SOURCES = {
     'wordpress/web/app/mu-plugins/bioco-core': 'mu-plugins/bioco-core',
     'wordpress/web/app/mu-plugins/bioco-content': 'mu-plugins/bioco-content',
     'wordpress/web/app/mu-plugins/bioco-forms': 'mu-plugins/bioco-forms',
+    'wordpress/web/app/mu-plugins/bioco-docs': 'mu-plugins/bioco-docs',
     'wordpress/web/app/mu-plugins/bioco-import': 'mu-plugins/bioco-import',
     'wordpress/web/app/themes/bioco': 'themes/bioco',
     'wordpress/web/app/themes/bioco-divi': 'themes/bioco-divi',
@@ -166,7 +167,7 @@ else:print('unexpected ssh command: '+cmd,file=sys.stderr);sys.exit(1)
 ''')
     ssh.chmod(0o755)
     gh = tmp_path / 'gh'
-    gh.write_text('#!/usr/bin/env python3\nimport json,os,sys\nif sys.argv[1]=="api":print(json.dumps({"user":{"login":os.getenv("BIOCO_TEST_REVIEW_AUTHOR","coderabbitai[bot]")}}))\nelse:print(json.dumps({"state":"MERGED","baseRefName":"wordpress","mergeCommit":{"oid":os.environ["BIOCO_TEST_CANDIDATE_SHA"]},"statusCheckRollup":[{"__typename":"CheckRun","name":n,"conclusion":"FAILURE" if os.getenv("BIOCO_TEST_BAD_CHECK")==n else "SUCCESS"} for n in ["WordPress tests","WordPress PHP and shell lint","WordPress generation and conformance"]]}))\n')
+    gh.write_text('#!/usr/bin/env python3\nimport json,os,sys\nif sys.argv[1]=="api":print(json.dumps({"user":{"login":os.getenv("BIOCO_TEST_REVIEW_AUTHOR","coderabbitai[bot]")}}))\nelse:print(json.dumps({"state":"MERGED","baseRefName":"wordpress","mergeCommit":{"oid":os.environ["BIOCO_TEST_CANDIDATE_SHA"]},"statusCheckRollup":[{"__typename":"CheckRun","name":n,"conclusion":"FAILURE" if os.getenv("BIOCO_TEST_BAD_CHECK")==n else "SUCCESS"} for n in ["WordPress tests","WordPress PHP and shell lint","WordPress generation and conformance","WordPress documentation"]]}))\n')
     gh.chmod(0o755)
     events = tmp_path / 'events'
     env = {k:v for k,v in os.environ.items() if not k.startswith('BIOCO_')}
@@ -244,7 +245,7 @@ def test_first_unmarked_promotion_requires_explicit_bootstrap_and_exact_baseline
     assert 'remote-mutations=0' in result.stdout
 
 
-@pytest.mark.parametrize('change', ['identity', 'review', 'staging', 'manifest', 'check', 'author'])
+@pytest.mark.parametrize('change', ['identity', 'review', 'staging', 'manifest', 'check', 'docs-check', 'author'])
 def test_conflicts_stop_before_production_lease_or_backup(tmp_path, change):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
     if change == 'identity': env['BIOCO_TEST_WRONG_IDENTITY'] = '1'
@@ -252,6 +253,7 @@ def test_conflicts_stop_before_production_lease_or_backup(tmp_path, change):
     if change == 'staging': Path(env['BIOCO_TEST_STAGE_MARKER']).write_text(json.dumps({'commit':baseline,'verify':'passed','smoke':'passed'}))
     if change == 'manifest': Path(env['BIOCO_TEST_PROD_MANIFEST']).write_text('{}')
     if change == 'check': env['BIOCO_TEST_BAD_CHECK'] = 'WordPress tests'
+    if change == 'docs-check': env['BIOCO_TEST_BAD_CHECK'] = 'WordPress documentation'
     if change == 'author': env['BIOCO_TEST_REVIEW_AUTHOR'] = 'other-user'
     result = promote(script, env, candidate, baseline, review, apply=True)
     assert result.returncode != 0
@@ -362,7 +364,7 @@ def real_sync_fixture(tmp_path):
     script, env, *_, review, _, _ = fixture(tmp_path)
     repo = script.parents[2]
     shutil.copy2(ROOT / 'wordpress/scripts/deploy-wp-code.sh', script.parent / 'deploy-wp-code.sh')
-    for plugin in ('core', 'content', 'forms', 'import'):
+    for plugin in ('core', 'content', 'forms', 'docs', 'import'):
         (repo / f'wordpress/web/app/mu-plugins/bioco-{plugin}/bioco-{plugin}.php').write_text('<?php\n')
     # Copied by the sync, although new releases may not contain it.
     (repo / CORE / 'accepted.sql').write_text('$Format:%H$\n')

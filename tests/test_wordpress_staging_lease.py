@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def fixture(tmp_path):
     repo, _, env = package_fixture(tmp_path)
     scripts = repo / 'wordpress/scripts'
-    for plugin in ('bioco-core', 'bioco-content', 'bioco-forms', 'bioco-import'):
+    for plugin in ('bioco-core', 'bioco-content', 'bioco-forms', 'bioco-docs', 'bioco-import'):
         (repo / 'wordpress/web/app/mu-plugins' / plugin / (plugin + '.php')).write_text('<?php /* plugin */\n')
     for name in ('release-wordpress-staging.sh', 'release-wordpress-staging.py',
                  'stage-wordpress-code.sh', 'wordpress_staging_lease.py', 'wordpress_installation.py',
@@ -322,7 +322,7 @@ def test_competing_callers_share_one_host_lease(tmp_path):
         (host / 'continue').touch()
         stdout, stderr = first.communicate(timeout=20)
     assert first.returncode == 0, stdout + stderr
-    assert (host / 'events').read_text().splitlines().count('sync') == 8
+    assert (host / 'events').read_text().splitlines().count('sync') == 9
     assert (host / 'events').read_text().splitlines().count('marker-under-lease') == 1
 
 
