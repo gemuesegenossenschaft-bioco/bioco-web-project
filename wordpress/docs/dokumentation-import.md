@@ -46,8 +46,11 @@ ihn. Auch unvollständige Klone (shallow) und ersetzte Commits lehnt es ab.
 Titel, Adresse, Bereich und Schlüssel haben höchstens 200 Zeichen. Symbolische Links liest das
 Werkzeug nicht.
 
-Seiten ohne Commit und Verzeichnisse ohne Git ergeben Seiten ohne Verlauf. So kommen auch neue
-Anleitungen in die Dokumentation.
+`--source` ist das oberste Verzeichnis des Klons. Kann Git ihn nicht öffnen, bricht das Werkzeug mit
+der Meldung von Git ab. Seiten im Klon ohne Commit haben keinen Verlauf.
+
+Neue Anleitungen aus einem Ordner ohne Git kommen mit `--without-history` in die Dokumentation, ohne
+frühere Fassungen.
 
 Unterstützt sind Überschriften, Listen, Checklisten, Tabellen, Codeblöcke, Zitate, Trennlinien,
 Hinweisboxen (`!!! warning "Titel"`), Register (`=== "Titel"`) und relative Links. HTML im

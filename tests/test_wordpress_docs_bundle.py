@@ -22,6 +22,7 @@ def convert(source, markdown):
     """Blocks of one plain page."""
     source.write('neu.md', markdown)
     source.mapping.write_text('source = "x"\n[[pages]]\nkey = "neu"\npath = "neu.md"\ntitle = "Neu"\nslug = "neu"\nsection = "Redaktion"\n')
+    source.commit('2026-01-01T00:00:00+01:00')
     return source.build()['pages'][0]['content']
 
 
@@ -106,7 +107,7 @@ def test_images_are_marked_and_listed(source):
     source.commit('2026-01-01T00:00:00+01:00')
     source.write('neu.md', '# Neu\n\nOhne Bild\n')
     source.commit('2026-01-02T00:00:00+01:00')
-    assert source.build()['pages'][0]['images'] == [] and '1 Bilder nur in älteren Fassungen' in source.report
+    assert source.build()['pages'][0]['images'] == [] and '3 Bilder nur in älteren Fassungen' in source.report
 
 
 def test_plain_markdown_without_git_history(source):
@@ -115,15 +116,84 @@ def test_plain_markdown_without_git_history(source):
     source.mapping.write_text('source = "neu"\n[[pages]]\nkey = "neu"\npath = "neu/anleitung.md"\ntitle = "Anleitung"\nslug = "anleitung"\n'
                               'section = "Redaktion"\n[links]\n"frueher.md" = "alter-plan"\n')
     page = source.build()['pages'][0]
-    assert page['versions'] == [] and page['old_paths'] == []
+    assert page['versions'] == [] and page['old_paths'] == [] and 'Ohne Commit, daher ohne Verlauf: neu/anleitung.md' in source.report
     assert 'bioco-doc:alter-plan' in page['content'] and page['unresolved'] == ['../garten/regeln.md']
     assert 'tags' not in page['content']
 
 
-def test_directory_without_git(tmp_path):
-    source = Source(tmp_path)
-    (source.root / '.git').rename(tmp_path / 'weg')
-    assert '<p>Text</p>' in convert(source, '# Neu\n\nText\n')
+def refused(source, *words, options=()):
+    result = source.run(*options)
+    assert result.returncode != 0 and not source.bundle.exists() and 'Traceback' not in result.stderr
+    assert all(word in result.stderr for word in words), result.stderr
+
+
+def test_directory_without_git_needs_the_option(source):
+    source.history()
+    (source.root / '.git').rename(source.root.parent / 'weg')
+    refused(source, '--without-history')
+    assert all(page['versions'] == [] for page in source.build('--without-history')['pages'])
+    assert 'Ohne Git-Verlauf' in source.report
+
+
+@pytest.mark.parametrize('kind', ['file', 'dangling link', 'empty directory', 'head', 'parent'])
+def test_git_metadata_that_git_cannot_open_stops(source, kind):
+    source.history()
+    git = source.root / '.git'
+    git.rename(source.root.parent / 'weg')
+    message = 'not a git repository'
+    if kind == 'file':  # a copied worktree
+        git.write_text('gitdir: /nirgends/.git/worktrees/kopie\n')
+    elif kind == 'dangling link':
+        git.symlink_to('/nirgends')
+    elif kind == 'empty directory':
+        git.mkdir()
+    elif kind == 'head':  # the branch is lost, and with it all commits
+        (source.root.parent / 'weg').rename(git)
+        (git / 'refs/heads/main').unlink()
+        message = 'HEAD'
+    else:
+        (source.root.parent / '.git').write_text('gitdir: /nirgends\n')
+    refused(source, 'Git: fatal', message)
+    refused(source, '.git', options=['--without-history'])
+
+
+def test_git_that_refuses_or_is_missing_stops(source, monkeypatch, tmp_path):
+    source.history()
+    monkeypatch.setenv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    refused(source, 'dubious ownership')
+    monkeypatch.delenv('GIT_TEST_ASSUME_DIFFERENT_OWNER')
+    monkeypatch.setenv('PATH', str(tmp_path))
+    refused(source, "'git'")
+
+
+def test_directory_inside_a_clone_stops(source):
+    source.history()
+    source.root = source.root / 'docs'
+    source.mapping.write_text(source.mapping.read_text().replace('source = "beispiel"', 'source = "beispiel"\ndocs_dir = "."'))
+    refused(source, 'oberste')
+
+
+def test_environment_and_settings_do_not_change_the_history(source, monkeypatch, tmp_path):
+    commits = source.history()
+    source.git('config', 'diff.renameLimit', '1')
+    for name in ('a.md', 'b.md'):
+        source.write(name, edited(name * 9))
+    source.commit('2026-02-01T00:00:00+01:00')
+    for name in ('a.md', 'b.md'):
+        source.git('mv', 'docs/' + name, 'docs/garten/' + name)
+        source.write('garten/' + name, edited(name * 9) + 'Ergänzt.\n')
+    source.commit('2026-02-02T00:00:00+01:00')
+    (tmp_path / 'anders').mkdir()
+    other = Source(tmp_path / 'anders')
+    other.write('index.md', '# Fremd\n')
+    other.write('garten/giessplan.md', '# Fremd\n')
+    other.write('garten/regeln.md', '# Fremd\n')
+    other.commit('2026-01-01T00:00:00+01:00')
+    monkeypatch.setenv('GIT_DIR', str(other.root / '.git'))
+    assert [entry['commit'] for entry in pages(source.build())['giessplan']['versions']] == commits
+    monkeypatch.delenv('GIT_DIR')
+    source.mapping.write_text(source.mapping.read_text().replace('"garten/regeln.md"', '"garten/a.md"'))
+    assert len(pages(source.build())['regeln']['versions']) == 2
 
 
 def test_uncommitted_change_of_a_page_with_history_stops(source):
@@ -232,7 +302,9 @@ def test_symbolic_links_never_lead_out_of_the_source(source, tmp_path, kind, git
     source.mapping.write_text(f'source = "x"\n[[pages]]\nkey = "neu"\npath = "{path}"\ntitle = "Neu"\nslug = "neu"\nsection = "R"\n')
     if git:
         source.commit('2026-01-01T00:00:00+01:00')
-    result = source.run()
+    else:
+        (source.root / '.git').rename(tmp_path / 'weg')
+    result = source.run(*[] if git else ['--without-history'])
     assert result.returncode != 0 and ('Symbolische' in result.stderr or 'nicht gefunden: ' + path in result.stderr) and 'Traceback' not in result.stderr
     assert not source.bundle.exists()
 

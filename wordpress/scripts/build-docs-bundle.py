@@ -32,6 +32,9 @@ PAGE_KEYS = {'key', 'path', 'title', 'slug', 'section', 'order', 'archived', 'su
 LONGEST = 200
 LARGEST = 1024 * 1024  # characters of one text, as in import.php
 KEY = re.compile(r'[a-z0-9]+([-/][a-z0-9]+)*')
+# Would point Git at another repository or change what it finds, for example inside a Git hook.
+REDIRECTS = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+             'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_GRAFT_FILE', 'GIT_SHALLOW_FILE', 'GIT_REPLACE_REF_BASE'}
 SCHEMES = {'http', 'https', 'mailto', 'tel'}
 INLINE = {'a', 'strong', 'em', 'code', 'del', 'sub', 'sup', 'br'}
 TOP = 'seitenanfang'  # id of the main part in template.php
@@ -49,19 +52,27 @@ class Problem(Exception):
 class Checkout:
     """Pages of one directory: committed ones from Git, all others from disk."""
 
-    def __init__(self, root, docs_dir):
-        self.root, self.docs, self.trees = root, docs_dir, {}
-        top = subprocess.run(['git', '-C', str(root), 'rev-parse', '--show-toplevel'], text=True, capture_output=True)
-        self.has_git = top.returncode == 0 and Path(top.stdout.strip()).resolve() == root
-        self.tracked = set()
-        if self.has_git and self.run('rev-list', '-n1', '--all'):
-            self.tracked = set(self.run('ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0'))
-            if self.run('rev-parse', '--is-shallow-repository').strip() == 'true':
-                raise Problem('Der Git-Klon ist unvollständig (shallow). Bitte vollständig klonen.')
-            self.require_linear_history()
+    def __init__(self, root, docs_dir, without_history=False):
+        self.root, self.docs, self.trees, self.tracked = root, docs_dir, {}, set()
+        # Also a dangling link or a file that names a lost directory: there was a history once.
+        found = next((folder / '.git' for folder in (root, *root.parents) if os.path.lexists(folder / '.git')), None)
+        if without_history:
+            if found:
+                raise Problem(f'--without-history gilt nur für Ordner ohne Git, aber es gibt {found}.')
+            return
+        if not found:
+            raise Problem(f'{root} hat keinen Git-Verlauf. Für Seiten ohne Verlauf --without-history angeben.')
+        # From here on every failed Git command stops the tool, see run().
+        if Path(self.run('rev-parse', '--show-toplevel').strip()).resolve() != root:
+            raise Problem('source muss das oberste Verzeichnis des Git-Klons sein.')
+        self.tracked = set(self.run('ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0'))
+        if self.run('rev-parse', '--is-shallow-repository').strip() != 'false':
+            raise Problem('Der Git-Klon ist unvollständig (shallow). Bitte vollständig klonen.')
+        self.require_linear_history()
 
     def run(self, *args):
-        result = subprocess.run(['git', '-C', str(self.root), '-c', 'core.quotepath=off', *args], capture_output=True)
+        result = subprocess.run(['git', '-C', str(self.root), '-c', 'core.quotepath=off', *args], capture_output=True,
+                                env={name: value for name, value in os.environ.items() if name not in REDIRECTS})
         if result.returncode:
             raise Problem('Git: ' + result.stderr.decode('utf-8', 'replace').strip())
         return result.stdout.decode('utf-8', 'replace')
@@ -152,7 +163,7 @@ class Checkout:
         """Path that a page of the commit had in this parent, or None if it did not exist yet."""
         if self.tree(parent).get(path) == self.tree(commit)[path]:
             return path
-        moves = self.run('diff-tree', '-r', '-z', '--break-rewrites', '--find-renames', '--diff-filter=R', '--name-status', parent, commit).split('\0')
+        moves = self.run('diff-tree', '-r', '-z', '--break-rewrites', '--find-renames', '-l0', '--diff-filter=R', '--name-status', parent, commit).split('\0')
         return dict(zip(moves[2::3], moves[1::3])).get(path) or (path if path in self.tree(parent) else None)
 
     def deleted(self):
@@ -537,14 +548,18 @@ def normal(path):
     return os.path.normpath(path).replace(os.sep, '/')
 
 
-def build(root, mapping, notes):
-    source = Checkout(root, mapping.get('docs_dir', 'docs'))
+def build(root, mapping, notes, without_history=False):
+    source = Checkout(root, mapping.get('docs_dir', 'docs'), without_history)
+    if without_history:
+        notes.append('Ohne Git-Verlauf gebaut (--without-history).')
     files = source.files()
     mapped = {}
     for page in mapping['pages']:
         if page['path'] not in files:
             raise Problem(f'Seite nicht gefunden: {page["path"]}')
         history = source.history(page['path'], page.get('former'))
+        if not history and not without_history:
+            notes.append('Ohne Commit, daher ohne Verlauf: ' + page['path'])
         for version in history:
             version['path'] = source.docs_path(version['name'])
         mapped[page['path']] = history
@@ -632,6 +647,7 @@ def main():
     for name, text in (('source', 'Verzeichnis mit den Seiten, meist ein Git-Klon'), ('mapping', 'Zuordnung als TOML-Datei'),
                        ('output', 'Zieldatei des Pakets')):
         parser.add_argument('--' + name, required=True, type=Path, help=text)
+    parser.add_argument('--without-history', action='store_true', help='Ordner ohne Git: Seiten ohne frühere Fassungen')
     options = parser.parse_args()
     try:
         source, mapping, output = (path.resolve() for path in (options.source, options.mapping, options.output))
@@ -641,7 +657,7 @@ def main():
         if not source.is_dir():
             raise Problem(f'Verzeichnis nicht gefunden: {source}')
         notes = []
-        bundle = build(source, read_mapping(mapping), notes)
+        bundle = build(source, read_mapping(mapping), notes, options.without_history)
         text = json.dumps(bundle, ensure_ascii=False, indent=1)
         output.unlink(missing_ok=True)
         with open(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as file:
