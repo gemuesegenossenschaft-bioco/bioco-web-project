@@ -5,12 +5,15 @@
  * Author: bioco
  *
  * Decisions and limits: wordpress/adr/0011-internal-documentation.md
+ * Own host with the accounts of the main site: wordpress/adr/0013-documentation-host-login.md
  */
 
 if (!defined('ABSPATH')) exit;
 
 const BIOCO_DOCS_TYPE = 'bioco_doc';
 
+require_once __DIR__ . '/includes/host.php';
+require_once __DIR__ . '/includes/handoff.php';
 require_once __DIR__ . '/includes/content.php';
 require_once __DIR__ . '/includes/access.php';
 require_once __DIR__ . '/includes/history.php';

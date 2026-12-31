@@ -3,7 +3,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-/** The one check for reading. A second host with its own login (#358) changes only this. */
+/** The one check for reading. On the own host the account comes from its session, see host.php. */
 function bioco_docs_can_read(): bool {
     return is_user_logged_in() && current_user_can('read_private_bioco_docs');
 }
