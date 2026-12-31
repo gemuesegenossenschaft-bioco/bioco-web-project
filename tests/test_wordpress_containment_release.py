@@ -183,9 +183,19 @@ def test_changed_proof_or_manifest_never_publishes_success(tmp_path, fault):
     ssh.write_text(source)
     result = run(values, apply=True)
     assert result.returncode != 0, result.stdout
-    assert json.loads(marker.read_text()) == {'commit': baseline}
+    accepted = json.loads(marker.read_text())
+    assert accepted['commit'] == baseline
     if fault.endswith('lease'):
+        assert accepted == {'commit': baseline}
         assert 'deploy-wp-code.sh' not in events.read_text()
     else:
         assert 'deploy-wp-code.sh' in events.read_text()
-        assert 'wp option update bioco_release_marker' not in events.read_text()
+        updates = [line for line in events.read_text().splitlines() if 'wp option update' in line]
+        if fault == 'proof-final':
+            # The proof holds again: the automatic rollback restores the projection and says so.
+            assert len(updates) == 2 and '"rolled_back_from"' in updates[1]
+            assert accepted['baseline_projection']['protected_file_count'] == 3
+            assert json.loads(Path(env['BIOCO_TEST_PROD_MANIFEST']).read_text()) == json.loads(
+                Path(env['BIOCO_TEST_BASELINE']).read_text())
+        else:
+            assert not updates and accepted == {'commit': baseline}

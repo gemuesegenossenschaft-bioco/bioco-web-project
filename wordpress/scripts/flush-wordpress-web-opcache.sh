@@ -27,9 +27,10 @@ elseif (!is_array($v) || ($v["ok"] ?? false) !== true) echo "ok-missing";
 elseif (!is_int($v["invalidated"] ?? null)) echo "invalidated-missing";
 else echo "web-opcache invalidated=", $v["invalidated"], " security-hook=", (int) ($v["security_hook"] ?? false);'
 
-# A killed run cannot clean up. Under the release lease no other run owns a probe.
+# A killed run cannot clean up. After a lost lease this command can still run late on the
+# server, so it spares every probe whose token (5 minutes) can still be valid.
 hex32="$(printf '[0-9a-f]%.0s' {1..32})"
-remote "find '${wp_root}/wp-content/' -maxdepth 1 -type f -name 'bioco-opcache-${hex32}.php' -delete" \
+remote "find '${wp_root}/wp-content/' -maxdepth 1 -type f -name 'bioco-opcache-${hex32}.php' -mmin +5 -delete" \
   || { echo 'ERROR: could not remove abandoned web OPcache probes.' >&2; exit 1; }
 
 newline=$'\n'
