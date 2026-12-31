@@ -722,7 +722,9 @@ def test_every_notation_of_an_address_is_stored_without_a_host(site):
     for before, after in {
         "<a href='{}datei/23/?a=\"b\"'>x</a>": None, '<a href={}datei/23/?a=1&b=2>x</a>': None, '<a href={}datei/23>x</a>': None,
         f'<a href="{base.replace("/", "&#x2F;")}datei/23/?a=1&amp;b=2">x</a>': f'<a href="{own}datei/23/?a=1&amp;b=2">x</a>',
-        f'<a href={base.replace("h", "&#104;", 1)}datei/23/?q=a&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>': f'<a href={own}datei/23/?q=a&#009;b&#010;c&#012;d&#013;e&#032;f title=x>x</a>',
+        f'<a href={base.replace("h", "&#104;", 1)}datei/23/?q=a&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>': f'<a href={own}datei/23/?q=a&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>',
+        f'<a href={base}d&#97;tei/23/?q=datei/&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>': f'<a href={own}d&#97;tei/23/?q=datei/&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>',
+        f'<a href={base.replace("h", "&#104;", 1)}d&#97;tei/23/?q=datei/&#9;b&#10;c&#12;d&#13;e&#32;f title=x>x</a>': f'<a href={own}datei/23/?q=datei/&#009;b&#010;c&#012;d&#013;e&#032;f title=x>x</a>',
         f'<a href={base.replace("h", "&#104;", 1)}datei/23/?q=a\vb title=x>x</a>': f'<a href={own}datei/23/?q=a\vb title=x>x</a>',
         f'<a href="{base}datei/23/?a" href="{base}datei/24/?b">x</a>': f'<a href="{own}datei/23/?a" href="{base}datei/24/?b">x</a>',
         f'<a href="{base.replace(":", "&colon;", 1)}datei/23/">x</a>': f'<a href="{own}datei/23/">x</a>',
@@ -791,3 +793,51 @@ def test_reconnecting_is_allowed_again_after_an_upload(site):
         try { bioco_docs_one_at_a_time(function () { throw new LogicException('x'); }); } catch (LogicException $error) { $seen[] = $state(); }
         echo json_encode($seen);"""))
     assert state == [[0, 1], [3, 0], [3, 0]]
+
+
+@pytest.mark.parametrize('hook', ['add_post_metadata', 'added_post_meta', 'save_post_bioco_doc_file'])
+def test_the_next_upload_removes_what_an_unreachable_database_left(site, hook):
+    client, name = site.client('editor'), 'Ausfall-' + hook.replace('_', '-')
+    page = create(client, 'Ausfall')
+    complete = upload(client, page['id'], f'{name}-vorher.pdf', pdf('vorher')).json()
+    broken = upload(client, page['id'], f'{name}-ohne-Datei.pdf', pdf('ohne Datei')).json()
+    files = set(stored(site))
+    source = site.root.parent / 'ausfall.png'
+    source.write_bytes(png(seed=76))
+    output = site.php(f"""add_action('{hook}', function ($value) {{
+            global $wpdb; static $once = false;
+            if (!$once) {{ $once = true; $id = $wpdb->get_var('SELECT CONNECTION_ID()'); (new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST))->query("KILL $id");
+                $wpdb->dbhost = '127.0.0.1:1'; }}
+            return $value; }});
+        $file = bioco_docs_store_file({page['id']}, '{source}', '{name}.png'); echo 'GESPEICHERT';""")
+    assert 'GESPEICHERT' not in output and set(stored(site)) == files
+    entries = lambda: {row['ID'] for row in site.sql(f"SELECT ID FROM wp_posts WHERE post_type = 'bioco_doc_file' AND post_title LIKE '{name}%'")}
+    total = lambda: client.rest('GET', f'/bioco-docs/v1/files?search={name}').headers['X-WP-Total']
+    known = {str(complete['id']), str(broken['id'])}
+    assert len(entries() - known) == 1 and total() == '3', 'the database was away during the cleanup'
+    # A missing folder can also mean storage that is away for a moment. Such an entry stays.
+    folder = site.php(f"echo bioco_docs_folder(bioco_docs_file_data({broken['id']})['folder']);")
+    shutil.rmtree(folder)
+    # So does an entry of another kind without this data.
+    other = site.php("echo wp_insert_post(['post_type' => 'post', 'post_title' => 'Fremd', 'post_status' => 'draft']);")
+    after = upload(client, page['id'], f'{name}-nachher.pdf', pdf('nachher'))
+    assert after.status == 201
+    assert entries() == known | {str(after.json()['id'])} and total() == '3'
+    assert site.sql(f'SELECT ID FROM wp_posts WHERE ID = {other}') and client.get(complete['source_url']).body == pdf('vorher')
+    left = site.sql("SELECT COUNT(*) c FROM wp_postmeta m LEFT JOIN wp_posts p ON p.ID = m.post_id WHERE p.ID IS NULL AND m.meta_key LIKE '_bioco_doc_file%'")
+    assert left[0]['c'] == '0'
+
+
+def test_a_waiting_upload_removes_nothing(site, limits):
+    """Only the upload that has the lock cleans up. Another one may be half written."""
+    page = create(site.client('editor'), 'Warten')
+    source = site.root.parent / 'warten.pdf'
+    source.write_bytes(pdf('warten'))
+    limits(wait=0)
+    answer = json.loads(site.php(f"""$seen = []; add_filter('add_post_metadata', function ($value) use (&$seen) {{
+            if ($seen) return $value;
+            $script = "\\$_SERVER['HTTP_HOST'] = '{site.base[7:]}'; require '{site.root}/wp-load.php'; echo bioco_docs_store_file({page['id']}, '{source}', 'Zweite.pdf')->get_error_code();";
+            $seen[] = shell_exec(escapeshellarg(PHP_BINARY) . ' -d disable_functions=posix_getpwuid -r ' . escapeshellarg($script));
+            return $value; }});
+        $id = bioco_docs_store_file({page['id']}, '{source}', 'Erste.pdf'); echo json_encode([$seen, bioco_docs_file_path($id) !== null]);"""))
+    assert answer == [['bioco_docs_file_busy'], True]

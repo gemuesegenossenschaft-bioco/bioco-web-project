@@ -71,6 +71,7 @@ function bioco_docs_store_file(int $page_id, string $source, string $name, int $
         if ($account && !bioco_docs_within_hourly_limit($account)) {
             return new WP_Error('bioco_docs_file_hourly', 'Zu viele Dateien in kurzer Zeit. Bitte in einer Stunde nochmals versuchen.', ['status' => 429]);
         }
+        bioco_docs_remove_broken_entries();
         return bioco_docs_add_file($page_id, $source, bioco_docs_file_name($name));
     });
 }
@@ -91,7 +92,7 @@ function bioco_docs_add_file(int $page_id, string $source, string $name) {
     bioco_docs_unfinished_folder(basename($folder));
     // Names on disk are fixed, nothing of the request becomes part of a path.
     $file = 'full.' . array_search($type, bioco_docs_file_types(), true);
-    $sizes = new WP_Error('bioco_docs_storage', 'Die Datei liess sich nicht speichern. Bitte die Administration informieren.', ['status' => 503]);
+    $sizes = $failed = new WP_Error('bioco_docs_storage', 'Die Datei liess sich nicht speichern. Bitte die Administration informieren.', ['status' => 503]);
     if (@copy($source, "$folder/$file") && hash_file('sha256', "$folder/$file") === $hash) {
         @chmod("$folder/$file", 0600);
         $sizes = $type === 'application/pdf' ? [] : bioco_docs_file_sizes($folder, $file, $type);
@@ -100,9 +101,14 @@ function bioco_docs_add_file(int $page_id, string $source, string $name) {
     }
     $id = is_wp_error($sizes) ? $sizes : wp_insert_post(wp_slash([
         'post_type' => BIOCO_DOCS_FILE_TYPE, 'post_status' => 'private', 'post_parent' => $page_id, 'post_title' => $name, 'post_mime_type' => $type,
-        'meta_input' => [BIOCO_DOCS_FILE_HASH => $hash, BIOCO_DOCS_FILE_DATA => ['folder' => basename($folder), 'sizes' =>
-            ['full' => ['file' => $file, 'type' => $type] + bioco_docs_file_dimensions("$folder/$file", $type)] + $sizes]],
+        'meta_input' => [BIOCO_DOCS_FILE_HASH => $hash],
     ]), true);
+    // The data comes last, after everything that others do on saving. It makes the entry complete.
+    if (is_int($id) && !add_post_meta($id, BIOCO_DOCS_FILE_DATA, wp_slash(['folder' => basename($folder), 'sizes' =>
+        ['full' => ['file' => $file, 'type' => $type] + bioco_docs_file_dimensions("$folder/$file", $type)] + $sizes]), true)) {
+        bioco_docs_remove_broken_entries();
+        $id = $failed;
+    }
     if (is_wp_error($id)) bioco_docs_remove_folder(basename($folder));
     bioco_docs_unfinished_folder('');
     return $id;
@@ -117,7 +123,7 @@ function bioco_docs_unfinished_folder(?string $name = null): string {
 /**
  * A lost database connection ends the request while a file is being added. Nothing of it may
  * stay: neither the folder nor an entry without its data. There may be no transactions, so
- * this needs a new connection and the lock. Under the lock, no other entry is half written.
+ * this needs a new connection and the lock. If the database stays away, the next upload does it.
  */
 add_action('shutdown', 'bioco_docs_remove_unfinished_folder');
 function bioco_docs_remove_unfinished_folder(): void {
@@ -127,16 +133,24 @@ function bioco_docs_remove_unfinished_folder(): void {
     bioco_docs_remove_folder($name);
     $wpdb->reconnect_retries = 1;
     if (!$wpdb->check_connection(false)) return;
-    bioco_docs_one_at_a_time(static function () use ($wpdb, $name) {
-        foreach ($wpdb->get_col($wpdb->prepare(
-            "SELECT p.ID FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = %s
-             WHERE p.post_type = %s AND (m.meta_id IS NULL OR m.meta_value LIKE %s)",
-            BIOCO_DOCS_FILE_DATA, BIOCO_DOCS_FILE_TYPE, '%' . $wpdb->esc_like($name) . '%')) as $id) {
-            $wpdb->delete($wpdb->postmeta, ['post_id' => $id]);
-            $wpdb->delete($wpdb->posts, ['ID' => $id]);
-            clean_post_cache((int) $id);
-        }
-    });
+    bioco_docs_one_at_a_time(static fn() => bioco_docs_remove_broken_entries($name));
+}
+
+/**
+ * Removes entries that never received their data, and the entry of $folder. Call it only
+ * inside the lock: then no upload is between entry and data. Nothing else creates entries of
+ * this type. An entry with data stays, even if its folder is missing.
+ */
+function bioco_docs_remove_broken_entries(string $folder = ''): void {
+    global $wpdb;
+    foreach ($wpdb->get_col($wpdb->prepare(
+        "SELECT p.ID FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = %s
+         WHERE p.post_type = %s AND (m.meta_id IS NULL OR (%s <> '' AND m.meta_value LIKE %s))",
+        BIOCO_DOCS_FILE_DATA, BIOCO_DOCS_FILE_TYPE, $folder, '%' . $wpdb->esc_like($folder) . '%')) as $id) {
+        $wpdb->delete($wpdb->postmeta, ['post_id' => $id]);
+        $wpdb->delete($wpdb->posts, ['ID' => $id]);
+        clean_post_cache((int) $id);
+    }
 }
 
 /** File name without any path, for display and download only. */
@@ -310,7 +324,9 @@ function bioco_docs_each_setting(string $html, callable $change): string {
 function bioco_docs_shorten(string $raw, string $url, callable $encode): string {
     $base = bioco_docs_file_address($url)['base'] ?? '/';
     if ($base[0] === '/' && ($base[1] ?? '') !== '/') return $raw;
-    $tail = str_starts_with($raw, $base) ? substr($raw, strlen($base)) : $encode(substr($url, strlen($base)));
+    // Keep the rest as written wherever its start stands there literally.
+    $literal = !str_contains($base, 'datei/') && substr_count($raw, 'datei/') === substr_count($url, 'datei/');
+    $tail = str_starts_with($raw, $base) ? substr($raw, strlen($base)) : ($literal ? strstr($raw, 'datei/') : $encode(substr($url, strlen($base))));
     return $encode((string) parse_url(home_url('/dokumentation/'), PHP_URL_PATH)) . $tail;
 }
 
