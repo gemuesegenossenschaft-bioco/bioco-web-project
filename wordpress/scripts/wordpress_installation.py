@@ -78,17 +78,15 @@ class Installation:
     def marker(self, *, bootstrap=False):
         """Read the accepted marker; bootstrap also accepts one without a commit, or none (None)."""
         # WP-CLI also fails when it cannot read, and its list can then be empty without an error.
-        # Only a list that names siteurl, which always exists, proves whether the marker is absent.
-        # The two words are no JSON, so no stored value can look like them.
+        # Only a list with siteurl, which always exists, but without the marker proves that it is
+        # absent. Otherwise the read has failed. The word is no JSON, so no stored value looks like it.
         missing = (' 2>/dev/null || { names=$(wp option list --field=option_name) '
                    '&& echo "$names" | grep -qx siteurl '
-                   '&& if echo "$names" | grep -qx bioco_release_marker; then echo unusable; else echo absent; fi; }'
-                   ) if bootstrap else ''
+                   '&& ! echo "$names" | grep -qx bioco_release_marker && echo absent; }') if bootstrap else ''
         text = self.wp('option get bioco_release_marker --format=json' + missing, label='read release marker')
         if bootstrap and text == 'absent':
             return None
-        # WP-CLI refuses to print a stored false.
-        value = None if bootstrap and text == 'unusable' else json.loads(text)
+        value = json.loads(text)
         if bootstrap and isinstance(value, dict) and value.get('commit') is None:
             return value
         if (not isinstance(value, dict) or not isinstance(value.get('commit'), str)

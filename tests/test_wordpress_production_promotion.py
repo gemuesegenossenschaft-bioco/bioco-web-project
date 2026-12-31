@@ -665,7 +665,7 @@ def test_bootstrap_rollback_accepts_a_marker_without_commit(tmp_path, stored):
     else: marker.unlink()
     review.write_text(json.dumps(json.loads(review.read_text()) | {'bootstrap_baseline': True}))
     refused = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
-    assert refused.returncode == 1 and (marker.read_text() if stored else not marker.exists())
+    assert refused.returncode == 1 and (marker.read_text() == stored if stored else not marker.exists())
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=True, bootstrap=True)
     assert result.returncode == 0, result.stderr + result.stdout
     assert json.loads(marker.read_text())['commit'] == baseline

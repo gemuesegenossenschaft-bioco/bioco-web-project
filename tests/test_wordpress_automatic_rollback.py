@@ -401,7 +401,7 @@ def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed)
 
 @pytest.mark.parametrize('stored', [
     '{"note": "no commit"}', '{"commit": null}', '{"commit": "short"}', '{"commit": 5}', '{}', '[]', '["a"]',
-    '""', '"text"', '5', '0', 'true', 'false', 'null'])
+    '""', '"text"', '5', '0', 'true', 'null'])
 def test_damaged_marker_is_not_reported_as_absent(release, stored):
     # Another writer damages it after the automatic rollback has written its own.
     release.on('before-smoke-1', 'exit 1')
@@ -409,6 +409,22 @@ def test_damaged_marker_is_not_reported_as_absent(release, stored):
     result = release.run()
     assert result.returncode == 1 and 'Release-Marker: beschädigt' in result.stderr, result.stderr
     assert 'Marker klären' in result.stderr and '--bootstrap-baseline' not in result.stderr
+
+
+@pytest.mark.parametrize('stored', [None, 'false'], ids=['valid-marker', 'stored-false'])
+def test_failed_marker_read_is_unknown_even_if_the_list_names_it(release, stored):
+    release.on('before-smoke-1', 'exit 1')
+    # WP-CLI reports a stored false like an error, so both cases look the same.
+    failing = f'echo false > {release.host}/marker.json' if stored else f': > {release.tmp}/fail-get'
+    release.on('before-manifest-7', failing)
+    wp = release.tmp / 'bin/wp'
+    wp.write_text(wp.read_text().replace(
+        '#!/bin/sh', f'#!/bin/sh\ncase "$*" in "option get bioco"*) [ ! -e {release.tmp}/fail-get ] || exit 1;; esac', 1))
+    result = release.run()
+    assert result.returncode == 1 and 'Release-Marker: unbekannt' in result.stderr, result.stderr
+    assert 'auf dem Server lesen' in result.stderr and '--bootstrap-baseline' not in result.stderr
+    if not stored:
+        assert release.marker()['commit'] == release.baseline
 
 
 def test_leftover_after_a_lost_lease_must_be_clarified_first(release):
