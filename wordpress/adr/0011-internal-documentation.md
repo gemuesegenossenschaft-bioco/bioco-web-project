@@ -78,8 +78,10 @@ follow.
   Dateien», which names the pages that use a file. Older versions then lose it too. If a file
   cannot be removed from disk, its record stays and the deletion can be repeated.
 - **Seams.** `bioco_docs_store_file()` adds a file (#357) and returns the same number when called
-  twice. `bioco_docs_file_url()` builds every address. The reading view replaces stored
-  addresses by the current one, so pages survive a new host (#358).
+  twice. `bioco_docs_file_url()` builds every address. Pages and versions store file addresses
+  without a host, as `/dokumentation/datei/<number>/`. The reading view turns them into the
+  current address, so pages survive a new host (#358), its removal and a move of the website.
+  Addresses on foreign hosts stay as they are.
 
 ## Release
 
@@ -91,21 +93,27 @@ pages stay private.
 
 **If a rollback refuses,** the marker still names the candidate. The output tells how far it got:
 
-- Without the line `step=rollback-code-sync`, the check of the installed files refused. The
-  candidate is still installed and nothing has changed.
-- With that line, the older code is installed. If the cleanup of the plugin directory refused,
-  the cache reset and the verification have not run. The next `step=` lines show whether they have.
+- Without the line `step=rollback-code-sync`, the check of the installed files refused. This
+  attempt has changed nothing.
+- With that line, the sync of the older code has started. The line appears before the sync and
+  does not prove that it finished. The sync is complete if `Rollback refuses to remove` or a
+  later `step=` line follows, because both come only after the deploy tool has succeeded.
+  Without them, treat the installed code as mixed.
+- After `Rollback refuses to remove`, the older code is installed, but the cache reset and the
+  verification have not run.
 
-The message may name only the plugin directory or no path at all. To recover in both cases:
+The message may name only the plugin directory or no path at all. To recover in every case:
 
-1. Find the entry. In a checkout of the candidate, compare each owned directory without writing:
+1. Find the entry. First check each owned directory itself, without a slash at the end:
+   `ssh <host> ls -ld <wp-content>/<target>`. The line must start with `d`. With `l` the
+   directory is a symlink and is itself the entry: rsync would follow it and show nothing.
+   Then compare each directory in a checkout of the candidate without writing:
    `rsync -rcni --delete <source>/ <host>:<wp-content>/<target>/`. Lines with `deleting` are
-   entries that do not belong there, other lines are changed or missing files. After the older
-   code is installed, only `mu-plugins/bioco-docs` matters. In `bioco-import`, `content-seed`
-   has its own source.
+   entries that do not belong there, other lines are changed or missing files. After a complete
+   sync only `mu-plugins/bioco-docs` matters. In `bioco-import`, `content-seed` has its own source.
 2. Inspect the entry and preserve it by moving it out of the owned directories.
-3. Run the same rollback again. It is complete only when it prints `rollback-complete`: then the
-   verification has passed and the marker names the older commit.
+3. Run the same rollback again. The rollback is complete only when it prints
+   `rollback-complete`: then the verification has passed and the marker names the older commit.
 
 Releases and rollbacks do not touch the file storage. Without the plugin its addresses give
 nothing, and the files are there again after the next release.

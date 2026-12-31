@@ -44,13 +44,14 @@ function bioco_docs_rest_file(WP_REST_Request $request) {
 
 /** The media tab, galleries and the link search of the editor read this list. */
 function bioco_docs_rest_files(WP_REST_Request $request) {
+    // An unknown type finds nothing.
+    $types = array_map(static fn($type) => ['image' => 'image', 'file' => 'application/pdf'][$type] ?? 'none/none', wp_parse_list($request['media_type'] ?? []));
     $query = new WP_Query([
-        'post_type' => BIOCO_DOCS_FILE_TYPE, 'post_status' => 'private', 's' => sanitize_text_field((string) $request['search']),
+        'post_type' => BIOCO_DOCS_FILE_TYPE, 'post_mime_type' => $types, 'post_status' => 'private', 's' => sanitize_text_field((string) $request['search']),
         'post__in' => wp_parse_id_list($request['include'] ?? []), 'orderby' => $request['include'] ? 'post__in' : 'date',
         'posts_per_page' => min(100, max(1, (int) ($request['per_page'] ?? 10))), 'paged' => max(1, (int) $request['page']),
     ]);
     $files = array_filter(array_map('bioco_docs_file_answer', wp_list_pluck($query->posts, 'ID')));
-    if ($request['media_type']) $files = array_filter($files, static fn($file) => in_array($file['media_type'], wp_parse_list($request['media_type']), true));
     $response = new WP_REST_Response(array_values($files));
     $response->header('X-WP-Total', (string) $query->found_posts);
     $response->header('X-WP-TotalPages', (string) $query->max_num_pages);

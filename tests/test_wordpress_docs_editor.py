@@ -158,7 +158,9 @@ def test_picture_and_pdf_survive_upload_save_and_reopen(site, page, role):
     page.reload()
     page.wait_for_function("wp.data?.select('core/block-editor')?.getBlocks().length === 3")
     after = page.evaluate(blocks)
-    assert after == before and all(block['valid'] for block in after)
+    # Pages store the addresses without a host.
+    assert after == [block | {'url': block['url'].removeprefix(site.base)} for block in before] and all(block['valid'] for block in after)
+    assert all(block['url'].startswith('/dokumentation/datei/') for block in after if block['id'])
     frame = page.frame_locator('iframe[name=editor-canvas]') if page.locator('iframe[name=editor-canvas]').count() else page
     picture = frame.locator('[data-type="core/image"] img').first
     picture.wait_for()
@@ -182,5 +184,5 @@ def test_picture_and_pdf_survive_upload_save_and_reopen(site, page, role):
     link = page.locator('article .wp-block-file a').first.get_attribute('href')
     assert site.client('subscriber').get(link).body == pdf()
     page.context.clear_cookies()
-    assert [page.request.get(block['url'], max_redirects=0).status for block in after if block['url']] == [302] * 4
+    assert [page.request.get(site.base + block['url'], max_redirects=0).status for block in after if block['url']] == [302] * 4
     assert library == [] and page.errors == []

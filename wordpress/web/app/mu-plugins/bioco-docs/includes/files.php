@@ -83,9 +83,9 @@ function bioco_docs_add_file(int $page_id, string $source, string $name) {
         'meta_key' => BIOCO_DOCS_FILE_HASH, 'meta_value' => $hash]) as $known) {
         if ($known->post_title === $name && bioco_docs_file_path($known->ID)) return $known->ID;
     }
-    if (bioco_docs_storage_used() + (int) filesize($source) > bioco_docs_file_limits()['total']) {
-        return new WP_Error('bioco_docs_file_full', 'Der Speicher der Dokumentation ist voll. Bitte die Administration informieren.', ['status' => 400]);
-    }
+    $total = bioco_docs_file_limits()['total'];
+    $full = new WP_Error('bioco_docs_file_full', 'Der Speicher der Dokumentation ist voll. Bitte die Administration informieren.', ['status' => 400]);
+    if (bioco_docs_storage_used() + (int) filesize($source) > $total) return $full;
     $folder = bioco_docs_new_folder();
     if (is_wp_error($folder)) return $folder;
     // Names on disk are fixed, nothing of the request becomes part of a path.
@@ -94,9 +94,11 @@ function bioco_docs_add_file(int $page_id, string $source, string $name) {
     if (@copy($source, "$folder/$file") && hash_file('sha256', "$folder/$file") === $hash) {
         @chmod("$folder/$file", 0600);
         $sizes = $type === 'application/pdf' ? [] : bioco_docs_file_sizes($folder, $file, $type);
+        // The smaller sizes count too, and nobody knows their weight before they exist.
+        if (!is_wp_error($sizes) && bioco_docs_storage_used() > $total) $sizes = $full;
     }
     $id = is_wp_error($sizes) ? $sizes : wp_insert_post(wp_slash([
-        'post_type' => BIOCO_DOCS_FILE_TYPE, 'post_status' => 'private', 'post_parent' => $page_id, 'post_title' => $name,
+        'post_type' => BIOCO_DOCS_FILE_TYPE, 'post_status' => 'private', 'post_parent' => $page_id, 'post_title' => $name, 'post_mime_type' => $type,
         'meta_input' => [BIOCO_DOCS_FILE_HASH => $hash, BIOCO_DOCS_FILE_DATA => ['folder' => basename($folder), 'sizes' =>
             ['full' => ['file' => $file, 'type' => $type] + bioco_docs_file_dimensions("$folder/$file", $type)] + $sizes]],
     ]), true);
@@ -170,26 +172,46 @@ function bioco_docs_file_url(int $id, string $size = 'full'): string {
     return bioco_docs_url('datei/' . $id . ($size === 'full' ? '' : '/' . $size));
 }
 
-/** Number of the file that an address in a page names, whatever base it was built with, or 0. */
-function bioco_docs_file_id(string $url, ?string &$size = null): int {
-    if (!preg_match('#^(.*/)datei/(\d+)(?:/([a-z]+))?/?$#', $url, $match)) return 0;
+/** @return string[] Bases of file addresses on the hosts of this installation, without the scheme. */
+function bioco_docs_file_bases(): array {
     $bases = [bioco_docs_url(), home_url('/dokumentation/')];
-    foreach ($bases as $base) $bases[] = (string) parse_url($base, PHP_URL_PATH);
-    $size = $match[3] ?? 'full';
-    return in_array(set_url_scheme($match[1], 'https'), array_map(static fn($base) => set_url_scheme($base, 'https'), $bases), true) ? (int) $match[2] : 0;
+    // The own host of the documentation (#358). The main site must know its addresses as well.
+    if (function_exists('bioco_docs_host') && bioco_docs_host() !== '') $bases[] = 'https://' . bioco_docs_host() . '/';
+    return array_unique(array_map(static fn($base) => strtolower((string) preg_replace('#^https?:#i', '', $base)), $bases));
+}
+
+/** Number of the file that an address in a page names, or 0. Addresses on foreign hosts give 0. */
+function bioco_docs_file_id(string $url, ?string &$size = null): int {
+    if (!preg_match('~^(?:https?:)?(/[^?#]*/)datei/(\d+)(?:/([a-z]+))?/?(?:#.*)?$~iD', $url, $match)) return 0;
+    $size = ($match[3] ?? '') ?: 'full';
+    $stored = !str_starts_with($match[1], '//') && preg_match('~^/(?:[\w.-]+/)*dokumentation/$~D', $match[1]);
+    return $stored || in_array(strtolower($match[1]), bioco_docs_file_bases(), true) ? (int) $match[2] : 0;
 }
 
 /**
- * Pages store the address of the day they were written. When showing them, use the current
- * one, so old versions keep their pictures after the documentation moved to another host.
+ * Pages and their versions store file addresses without a host. They stay valid when the
+ * documentation gets its own host, loses it again, or the website moves. Only addresses in
+ * tags and block settings change, never the visible text.
  */
+add_filter('wp_insert_post_data', 'bioco_docs_store_file_urls', PHP_INT_MAX);
+function bioco_docs_store_file_urls($data) {
+    $type = $data['post_type'] ?? '';
+    if ($type !== BIOCO_DOCS_TYPE && ($type !== 'revision' || get_post_type((int) $data['post_parent']) !== BIOCO_DOCS_TYPE)) return $data;
+    $bases = implode('|', array_map(static fn($base) => preg_quote($base, '~'), bioco_docs_file_bases()));
+    $path = (string) parse_url(home_url('/dokumentation/'), PHP_URL_PATH);
+    $text = preg_replace_callback('~<!--.*?-->|<(?:"[^"]*"|\'[^\']*\'|[^\'">])*+>~s', static fn($part) => preg_replace(
+        '~(?<=["\'])(?:https?:)?(?:' . $bases . ')(?=datei/\d+[/"\'\#])~i', $path, $part[0]), wp_unslash($data['post_content']));
+    return is_string($text) ? array_merge($data, ['post_content' => wp_slash($text)]) : $data;
+}
+
+/** When showing a page, use the current address. */
 function bioco_docs_current_file_urls(string $html): string {
     $tags = new WP_HTML_Tag_Processor($html);
     while ($tags->next_tag()) {
         foreach (['src', 'href', 'data'] as $name) {
             $url = $tags->get_attribute($name);
             if (!is_string($url) || !($id = bioco_docs_file_id($url, $size))) continue;
-            $tags->set_attribute($name, bioco_docs_file_url($id, $size));
+            $tags->set_attribute($name, bioco_docs_file_url($id, $size) . strstr($url, '#'));
             // WordPress hides the PDF view until a script runs that this page does not have.
             if ($name === 'data') $tags->remove_attribute('hidden');
         }

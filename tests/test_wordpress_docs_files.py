@@ -512,6 +512,12 @@ def test_limits_apply_before_anything_is_stored(site, limits):
     limits(total=sum(path.stat().st_size for path in before) + 100)
     assert 'Speicher der Dokumentation ist voll' in upload(client, page['id'], 'voll.pdf', pdf('voll')).json()['message']
     assert stored(site) == before
+    # The picture alone fits, its smaller sizes do not.
+    picture = png(seed=81)
+    limits(total=sum(path.stat().st_size for path in before) + len(picture))
+    answer = upload(client, page['id'], 'knapp.png', picture)
+    assert (answer.status, answer.json()['code']) == (400, 'bioco_docs_file_full')
+    assert stored(site) == before and not client.rest('GET', '/bioco-docs/v1/files?search=knapp').json()
 
 
 def test_hourly_limit_counts_every_attempt_per_account(site, limits):
@@ -602,9 +608,62 @@ def test_pages_show_files_under_the_current_address(site):
     assert f'src="{file["source_url"]}"' in text and 'https://example.test/datei/5/' in text
     shown = re.search('<object[^>]*>', text)[0]
     assert f'data="{paper["source_url"]}"' in shown and ' hidden' not in shown.replace('bind--hidden', '')
-    attack = saved['content']['raw'].replace(f'data="{paper["source_url"]}"', 'data="https://evil.example/x"')
-    assert 'evil.example' not in client.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}', {'content': attack}).json()['content']['raw']
+    assert f'data="/dokumentation/datei/{paper["id"]}/"' in saved['content']['raw']
+    for foreign_address in ('https://evil.example/x', f'https://evil.example/dokumentation/datei/{paper["id"]}/', f'//evil.example/dokumentation/datei/{paper["id"]}/'):
+        attack = saved['content']['raw'].replace(f'data="/dokumentation/datei/{paper["id"]}/"', f'data="{foreign_address}"')
+        assert foreign_address in attack
+        assert 'data="' not in client.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}', {'content': attack}).json()['content']['raw']
     client.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}', {'content': picture_block(file) + view + foreign})
     moved = site.php(f"add_filter('bioco_docs_base_url', fn() => 'https://doku.example.test/'); echo bioco_docs_content(get_post({page['id']}))[0];")
     assert f'src="https://doku.example.test/datei/{file["id"]}/"' in moved and f'data="https://doku.example.test/datei/{paper["id"]}/"' in moved
     assert site.base + '/dokumentation/datei' not in moved and 'https://example.test/datei/5/' in moved
+
+
+def test_stored_addresses_do_not_depend_on_a_host(site):
+    """Pages survive a new host, its removal and a new address of the website."""
+    client, page, file = add(site, 'Host', 'host.png', png(9, 9, seed=72))
+    number, own = file['id'], f'/dokumentation/datei/{file["id"]}/'
+    # BIOCO_DOCS_HOST is the setting of the own host for the documentation.
+    host = ("putenv('BIOCO_DOCS_HOST=doku.example.test');"
+            "if (!function_exists('bioco_docs_host')) { function bioco_docs_host() { return (string) getenv('BIOCO_DOCS_HOST'); } }")
+    content = (f'<!-- wp:image {{"id":{number}}} --><figure class="wp-block-image"><img src="https://doku.example.test/datei/{number}/" alt=""/></figure><!-- /wp:image -->'
+               f'<!-- wp:image {{"id":{number},"href":"{site.base}{own}"}} --><figure class="wp-block-image"><img src="{site.base}{own}large/" alt=""/></figure><!-- /wp:image -->'
+               f'<!-- wp:paragraph --><p>Siehe "{site.base}{own}" <a href="https://doku.example.test/datei/{number}/#page=3">Seite 3</a>'
+               f' <a href="https://example.test{own}">fremd</a> <a href="//example.test/datei/{number}/">fremd</a>'
+               f' <a href="https://doku.example.test.evil.example/datei/{number}/">fremd</a> C:\\Ablage</p><!-- /wp:paragraph -->')
+    save = lambda text: f"wp_update_post(wp_slash(['ID' => {page['id']}, 'post_content' => {json.dumps(text).replace('$', chr(92) + '$')}]));"
+    raw = f"echo get_post({page['id']})->post_content;"
+    saved = site.php(host + save(content) + raw)
+    assert f'<img src="{own}"' in saved and f'"href":"{own}"}}' in saved and f'src="{own}large/"' in saved and f'href="{own}#page=3"' in saved
+    foreign = [f'https://example.test{own}', f'//example.test/datei/{number}/', f'https://doku.example.test.evil.example/datei/{number}/']
+    assert all(f'href="{url}"' in saved for url in foreign), 'foreign hosts stay foreign'
+    assert f'Siehe "{site.base}{own}"' in saved and 'C:\\Ablage' in saved, 'text is not an address'
+
+    show = f"echo bioco_docs_content(get_post({page['id']}))[0];"
+    on_host = site.php(host + "add_filter('bioco_docs_base_url', fn() => 'https://doku.example.test/');" + show)
+    after = site.php(show)
+    moved = site.php("add_filter('home_url', fn($url, $path) => 'https://neu.example.test' . $path, 10, 2);" + show)
+    for text, base in ((on_host, 'https://doku.example.test/'), (after, site.base + '/dokumentation/'), (moved, 'https://neu.example.test/dokumentation/')):
+        assert f'src="{base}datei/{number}/"' in text and f'src="{base}datei/{number}/large/"' in text and f'href="{base}datei/{number}/#page=3"' in text
+        assert all(f'href="{url}"' in text for url in foreign)
+
+    # The same content with full addresses is no change, and versions store the short form too.
+    count = f"echo count(wp_get_post_revisions({page['id']}));"
+    assert site.php(count) == site.php(host + save(content) + count)
+    assert site.php(f"echo current(wp_get_post_revisions({page['id']}))->post_content;") == saved
+
+
+def test_list_filters_by_type_before_it_counts(site):
+    client = site.client('subscriber')
+    page = create(client, 'Filter')
+    for number in range(3):
+        assert upload(client, page['id'], f'sieb{number}.png', png(9, 9, seed=90 + number)).status == 201
+        assert upload(client, page['id'], f'sieb{number}.pdf', pdf(f'sieb{number}')).status == 201
+    found = lambda query: client.rest('GET', '/bioco-docs/v1/files?search=sieb&' + query)
+    for kind in ('image', 'file'):
+        pages = [found(f'media_type={kind}&per_page=2&page={number}') for number in (1, 2)]
+        assert [len(answer.json()) for answer in pages] == [2, 1]
+        assert {file['media_type'] for answer in pages for file in answer.json()} == {kind}
+        assert {(answer.headers['X-WP-Total'], answer.headers['X-WP-TotalPages']) for answer in pages} == {('3', '2')}
+    for query, total in {'media_type=image,file': '6', 'media_type[]=image&media_type[]=file': '6', 'per_page=2': '6', 'media_type=video': '0', 'media_type=%25': '0'}.items():
+        assert found(query).headers['X-WP-Total'] == total, query

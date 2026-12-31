@@ -224,6 +224,7 @@
     {"id": "hook:wp_get_revision_ui_diff:bioco_docs_compare_fields", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/history.php", "owner": "not_visible"},
     {"id": "hook:wp_insert_post_data:bioco_docs_detach_version", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/history.php", "owner": "not_visible"},
     {"id": "hook:wp_insert_post_data:bioco_docs_store_file_private", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/files.php", "owner": "not_visible"},
+    {"id": "hook:wp_insert_post_data:bioco_docs_store_file_urls", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/files.php", "owner": "not_visible"},
     {"id": "hook:wp_insert_post_data:bioco_docs_store_private", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/content.php", "owner": "not_visible"},
     {"id": "hook:wp_kses_allowed_html:bioco_docs_allow_pdf_view", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/upload.php", "owner": "not_visible"},
     {"id": "hook:wp_loaded:bioco_image_delivery_use_core_responsive_sizes", "kind": "hook", "source": "mu-plugins/bioco-core/includes/image-delivery.php", "owner": "not_visible"},
