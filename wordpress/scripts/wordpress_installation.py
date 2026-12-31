@@ -25,6 +25,10 @@ def require_programs():
         raise ValueError('Missing local programs: ' + ', '.join(missing) + '.')
 
 
+class UnreviewedCode(ValueError):
+    """A person must look at the installed files before any command changes them."""
+
+
 class Installation:
     """One WordPress installation behind SSH, bound to a fixed public identity.
 
@@ -69,7 +73,9 @@ class Installation:
 
     def marker(self, *, bootstrap=False):
         """Read the accepted marker; bootstrap also accepts one without a commit, or none (None)."""
-        missing = " 2>/dev/null || printf 'null\\n'" if bootstrap else ''
+        # WP-CLI also fails when it cannot read. Only a successful search proves an absent option.
+        missing = (' 2>/dev/null || { found=$(wp option list --search=bioco_release_marker --field=option_name) '
+                   '&& [ -z "$found" ] && echo null; }') if bootstrap else ''
         value = json.loads(self.wp('option get bioco_release_marker --format=json' + missing,
                                    label='read release marker'))
         if bootstrap and (value is None or isinstance(value, dict) and value.get('commit') is None):
@@ -89,7 +95,7 @@ class Installation:
     def manifest(self):
         prefix = 'cd ' + shlex.quote(self.content) + '; find ' + installed_sources()
         if self.remote(prefix + ' -type l -print', label='installed code'):
-            raise ValueError('Symlink in installed owned code.')
+            raise UnreviewedCode('Symlink in installed owned code.')
         found = {}
         for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
             match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)

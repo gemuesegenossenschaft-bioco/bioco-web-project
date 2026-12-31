@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
-from wordpress_installation import Installation, require_programs
+from wordpress_installation import Installation, UnreviewedCode, require_programs
 from wordpress_release import (ADDED_LATER, ROOT, SHA, digest, directory_files, file_manifest, git,
                                installed_paths, owned_files, package_module, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
@@ -127,6 +127,12 @@ def checks(prod, prefix=''):
             ('smoke', lambda: step(prod, prefix + 'smoke', [str(SMOKE)]))]
 
 
+def interrupted_transfer(path, candidate_manifest):
+    """rsync writes .name.XXXXXX next to the file it installs; both returning steps may delete a leftover."""
+    match = re.fullmatch(r'(.+/)\.([^/]+)\.[A-Za-z0-9]{6}', path)
+    return bool(match) and match[1] + match[2] in candidate_manifest
+
+
 def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
     """The deploy tool of an older baseline does not know plugins added after it."""
     for added in ADDED_LATER.values():
@@ -134,15 +140,19 @@ def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
             continue
         # Read again under the lease. This also refuses symlinks.
         if any((path + '/').startswith(added + '/') and value != candidate_manifest.get(path)
-               for path, value in prod.manifest().items()):
-            fail('Rollback refuses to remove unreviewed files in ' + added + '.')
+               and not interrupted_transfer(path, candidate_manifest) for path, value in prod.manifest().items()):
+            raise UnreviewedCode('Rollback refuses to remove unreviewed files in ' + added + '.')
         # The manifest lists regular files only. Anything else that is no directory stays.
         path = shlex.quote(prod.content + '/' + added)
-        if prod.remote(f'if [ -L {path} ] || {{ [ -e {path} ] && [ ! -d {path} ]; }}; then echo other; exit; fi; '
-                       f'[ -d {path} ] || exit 0; other=$(find {path} ! -type f ! -type d -print); '
-                       f'if [ -n "$other" ]; then echo other; else rm -rf -- {path}; fi',
-                       label='remove later plugin'):
-            fail('Rollback refuses to remove ' + added + ': it holds more than files and directories.')
+        # Inside the locked session: a removal that outlives the connection keeps the lock.
+        status = prod.lease.execute(
+            f'set -eu; if [ -L {path} ] || {{ [ -e {path} ] && [ ! -d {path} ]; }}; then exit 3; fi; '
+            f'[ -d {path} ] || exit 0; other=$(find {path} ! -type f ! -type d -print); '
+            f'[ -z "$other" ] || exit 3; rm -rf -- {path}')
+        if status == 3:
+            raise UnreviewedCode('Rollback refuses to remove ' + added + ': it holds more than files and directories.')
+        if status:
+            fail('Remote step failed: remove later plugin (exit status ' + str(status) + ').')
 
 
 def prepare_restore(directory, baseline_sha, baseline_manifest, policy):
@@ -228,22 +238,22 @@ class AutomaticRollback:
             try:
                 self.restore(previous, problems)
             except Exception as problem:
-                problems.append(str(problem) or repr(problem))
+                problems.append(('', problem))
             report = self.report(error, problems, bootstrap=previous is None)
         raise RuntimeError(report) from error
 
     def restore(self, previous, problems):
         prod = self.prod
         # Only file reads before the code is back: the failed code can break WP-CLI.
-        unknown = [path for path in unreviewed(prod.manifest(), self.baseline, self.candidate)
-                   if not self.interrupted_transfer(path)]
+        unknown = self.unknown(prod.manifest())
         if unknown:
-            fail('Rollback refuses code outside the candidate/baseline manifests: ' + ', '.join(unknown[:5]) + '.')
+            raise UnreviewedCode('Rollback refuses code outside the candidate/baseline manifests: '
+                                 + ', '.join(unknown[:5]) + '.')
         try:
             restore_code(prod, self.script, self.baseline, self.candidate)
         except Exception as problem:
             prod.lease.require()
-            problems.append('code: ' + str(problem))
+            problems.append(('code: ', problem))
             if prod.manifest() != self.baseline:
                 return
             # Only a check of the deploy tool failed. The restored code still needs its caches reset.
@@ -254,24 +264,24 @@ class AutomaticRollback:
                 check()
             except Exception as problem:
                 prod.lease.require()
-                problems.append(name + ': ' + str(problem))
+                problems.append((name + ': ', problem))
         if not problems:
             # Read now and not compared: edits made in the meantime are welcome.
             publish_rollback(prod, self.commit, self.baseline_sha, self.baseline, self.policy, prod.fingerprint())
 
     def restore_marker(self, previous):
-        """Marker and code agree from here on, even if a later check fails."""
-        prod = self.prod
-        # An unanswered marker command can still run, so queue the old marker behind it.
-        if prod.lease.unanswered or prod.marker(bootstrap=True) != previous:
-            prod.publish_marker(previous or {
-                'commit': self.baseline_sha, 'rolled_back_from': self.commit,
-                'timestamp': utc_stamp(), 'manifest': digest(self.baseline)})
+        """Marker and code agree from here on, even if a later check fails.
 
-    def interrupted_transfer(self, path):
-        """rsync writes .name.XXXXXX first; the restoring sync deletes a leftover."""
-        match = re.fullmatch(r'(.+/)\.([^/]+)\.[A-Za-z0-9]{6}', path)
-        return bool(match) and match[1] + match[2] in self.candidate
+        Write without reading first: the marker may be unreadable, and an unanswered
+        marker command can still run. The session queues this one behind it.
+        """
+        self.prod.publish_marker(previous or {
+            'commit': self.baseline_sha, 'rolled_back_from': self.commit,
+            'timestamp': utc_stamp(), 'manifest': digest(self.baseline)})
+
+    def unknown(self, current):
+        return [path for path in unreviewed(current, self.baseline, self.candidate)
+                if not interrupted_transfer(path, self.candidate)]
 
     def verify_code(self):
         if self.prod.manifest() != self.baseline: fail('Rollback code changed during verification.')
@@ -284,31 +294,39 @@ class AutomaticRollback:
         except RuntimeError:
             prod.lease, lost = None, True  # Reading stays allowed.
         same = False
+        clarify = any(isinstance(problem, UnreviewedCode) for _, problem in problems)
         try:
             current = prod.manifest()
+            unknown = self.unknown(current)
+            clarify = clarify or bool(unknown)
             same = current == self.baseline
             different = sum(current.get(path) != self.baseline.get(path) for path in current.keys() | self.baseline.keys())
             code = ('vorheriger Code ' + self.baseline_sha if same else
                     'neuer Code ' + self.commit if current == self.candidate else
                     f'gemischter Code, {different} Dateien weichen vom vorherigen Stand {self.baseline_sha} ab')
+            if unknown:
+                code += ' (unbekannt: ' + ', '.join(unknown[:5]) + ')'
+        except UnreviewedCode as problem:
+            code, clarify = 'unbekannt, ' + str(problem).rstrip('.'), True
         except Exception:
             code = 'unbekannt, der Server liess sich nicht lesen'
         try:
             marker = (prod.marker(bootstrap=bootstrap) or {}).get('commit') or 'keiner'
         except Exception:
-            marker = 'nicht lesbar'
+            marker = 'unbekannt'
         if not problems:
             result = 'abgeschlossen, Cache, Laufzeitprüfung und Smoke-Test bestanden'
             action = 'Ursache beheben, dann einen neuen Release prüfen und freigeben lassen.'
         else:
-            result = 'gescheitert: ' + ' | '.join(problems)
+            result = 'gescheitert: ' + ' | '.join(name + (str(problem) or repr(problem)) for name, problem in problems)
             action = 'bioco.ch sofort prüfen. '
             if lost:
                 result += ' Ohne Sperre hat der Lauf nichts mehr geschrieben.'
                 action += 'Klären, ob ein anderer Release läuft. '
             action += ('Der Code stimmt; gescheiterte Prüfung klären, vor dem nächsten Release.'
                        if same and marker in (self.baseline_sha, 'keiner') else
-                       'Danach mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
+                       ('Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen. Erst danach '
+                        if clarify else 'Danach ') + 'mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
                        'statt --package-run-id, zuerst ohne --apply.')
         return '\n'.join([str(error) or repr(error), 'Automatischer Rollback: ' + result,
                           'Installiert: ' + code + '. Release-Marker: ' + marker

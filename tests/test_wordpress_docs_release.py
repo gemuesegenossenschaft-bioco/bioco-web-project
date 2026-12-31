@@ -116,7 +116,6 @@ case "$*" in
      # Each test may act right before a command, while the rollback holds its lease.
      case "$last" in
        *" -type l "*) if [ -f {prod_host}/holder ] && [ -x {tmp_path}/before-check ]; then {tmp_path}/before-check; fi ;;
-       *"rm -rf -- "*) if [ -x {tmp_path}/before-removal ]; then {tmp_path}/before-removal; fi ;;
      esac
      case "$last" in *"wp option update"*) export BIOCO_TEST_LEASE_OWNER="$(cat {prod_host}/holder)" ;; esac ;;
 esac
@@ -130,7 +129,11 @@ print(json.dumps({{'user': {{'login': 'coderabbitai[bot]'}}}} if sys.argv[1] == 
         'WordPress tests', 'WordPress PHP and shell lint', 'WordPress generation and conformance',
         *(['WordPress documentation'] * (not os.path.exists({str(tmp_path / 'no-docs-check')!r}))))]}}))
 ''')
-    for name in ('prod-ssh', 'gh'):
+    (bins / 'rm').write_text(f'''#!/bin/sh
+case "$*" in *mu-plugins/bioco-docs) if [ -x {tmp_path}/before-removal ]; then {tmp_path}/before-removal; fi ;; esac
+exec {shutil.which('rm')} "$@"
+''')
+    for name in ('prod-ssh', 'gh', 'rm'):
         (bins / name).chmod(0o755)
     review = tmp_path / 'review.json'
     review.write_text(json.dumps({
@@ -217,15 +220,31 @@ def test_production_rollback_refuses_other_entry_types(production, tmp_path, com
     assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
 
 
-def test_lost_lease_cancels_the_removal_of_a_later_plugin(production, tmp_path):
+def test_removal_that_outlives_the_connection_keeps_the_lock(production, tmp_path):
+    """No other release can start while the server still deletes."""
     promote, host, _, candidate = production
     assert promote('--apply').returncode == 0
-    hook = tmp_path / 'before-removal'
-    hook.write_text(f'#!/bin/sh\nkill -9 "$(cat {host}/holder)"\nsleep 5\n')
+    hook, lock = tmp_path / 'before-removal', tmp_path / 'lock-state'
+    # A real server keeps running a command whose connection is gone, hence the own session.
+    hook.write_text(f'''#!{sys.executable}
+import fcntl, os, signal, time
+os.setsid()
+os.kill(int(open({str(host / 'holder')!r}).read()), signal.SIGKILL)
+time.sleep(0.3)
+try:
+    fcntl.flock(open({str(host / 'lock')!r}, 'a'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    state = 'free'
+except BlockingIOError:
+    state = 'held'
+open({str(lock)!r}, 'w').write(state)
+''')
     hook.chmod(0o755)
     result = promote('--rollback', '--apply')
     assert result.returncode != 0 and 'Production server lease was lost.' in result.stderr, result.stderr
-    assert (host / 'site/wp-content/mu-plugins/bioco-docs/bioco-docs.php').is_file()
+    deadline = time.monotonic() + 10
+    while not (lock.exists() and lock.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert lock.read_text() == 'held'
     assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
 
 

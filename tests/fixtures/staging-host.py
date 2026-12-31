@@ -173,7 +173,12 @@ if mode == 'wp':
     if args[:3] in (['option', 'get', 'siteurl'], ['option', 'get', 'home']):
         print(os.environ.get('TEST_SITE_URL', 'https://staging.bioco.ch'))
     elif args[:3] == ['option', 'get', 'bioco_release_marker']:
+        if not (host / 'marker.json').exists():
+            raise SystemExit("Error: Could not get 'bioco_release_marker' option. Does it exist?")
         print((host / 'marker.json').read_text())
+    elif args[:3] == ['option', 'list', '--search=bioco_release_marker']:
+        if (host / 'marker.json').exists():
+            print('bioco_release_marker')
     elif args[:3] == ['option', 'update', 'bioco_release_marker']:
         # Publication must run inside the dedicated holder session.
         assert os.getppid() != 1

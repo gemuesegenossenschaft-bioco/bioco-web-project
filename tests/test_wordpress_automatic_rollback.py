@@ -253,6 +253,8 @@ def test_rollback_leaves_unreviewed_code_to_a_person(release, kind):
     result = release.run()
     assert result.returncode == 1 and 'Automatischer Rollback: gescheitert' in result.stderr
     assert ('themes/bioco/foreign.php' if kind == 'file' else 'Symlink in installed owned code') in result.stderr
+    assert 'Zuerst klären, woher die unbekannten Dateien' in result.stderr
+    assert result.stderr.index('Zuerst klären') < result.stderr.index('--rollback')
     assert os.path.lexists(foreign) and 'sync-10' not in release.log()
     assert release.marker() == release.previous
 
@@ -271,6 +273,49 @@ def test_late_marker_command_cannot_overwrite_the_restored_marker(release):
     assert 'server lease did not respond' in result.stderr
     release.assert_restored(result.returncode, result.stderr)
     assert 'marker-write-3' in release.log()
+
+
+def test_unreadable_marker_is_overwritten_not_taken_for_granted(release):
+    release.on('after-marker-write-1', 'exit 1')  # Stored, but reported as failed.
+    release.on('before-marker-read-3', 'exit 1')
+    release.on('before-marker-read-4', 'exit 1')
+    result = release.run()
+    assert result.returncode == 1 and 'Automatischer Rollback: gescheitert: release marker' in result.stderr
+    assert 'Release-Marker: unbekannt' in result.stderr
+    assert release.code() == release.before and release.marker() == release.previous
+
+
+def test_failed_bootstrap_read_is_not_an_absent_marker(release):
+    (release.host / 'marker.json').unlink()
+    release.review.write_text(json.dumps(json.loads(release.review.read_text()) | {'bootstrap_baseline': True}))
+    preview = release.run(apply=False, bootstrap=True)
+    assert preview.returncode == 0 and '"previous_marker": null' in preview.stdout, preview.stderr
+    # WP-CLI cannot read the production database.
+    wp = release.tmp / 'bin/wp'
+    wp.write_text(wp.read_text().replace(
+        '#!/bin/sh', '#!/bin/sh\ncase "$BIOCO_TEST_HOST:$*" in */prod:"option get bioco"*|*/prod:"option list"*) exit 1;; esac', 1))
+    refused = release.run(bootstrap=True)
+    assert refused.returncode == 1 and 'read release marker' in refused.stderr
+    assert not (release.host / 'lock').exists()
+
+
+def test_signal_does_not_wait_for_the_marker_answer(release):
+    started, done, late = (release.tmp / name for name in ('started', 'done', 'late'))
+    release.on('before-marker-write-1', f': > {started}; sleep 8')
+    release.on('after-marker-write-1', f': > {done}')
+    release.on('before-sync-10', f'[ ! -e {done} ] || : > {late}')
+    process = release.start()
+    try:
+        wait_for(started, process)
+        process.send_signal(signal.SIGTERM)
+        stderr = process.communicate(timeout=60)[1]
+    finally:
+        process.kill()
+        process.wait()
+    assert 'Interrupted by SIGTERM.' in stderr
+    assert done.exists() and not late.exists(), 'the rollback waited for the answer'
+    # The late answer belongs to the abandoned marker, not to the restoring one.
+    release.assert_restored(process.returncode, stderr)
 
 
 def test_first_marked_release_records_the_baseline_after_a_rollback(release):
@@ -302,7 +347,7 @@ def test_rollback_marker_is_a_valid_baseline_for_release_and_rollback(release):
     assert release.marker().keys() == marker.keys()
 
 
-@pytest.mark.parametrize('when', ['before-marker-write-1', 'after-marker-write-1'])
+@pytest.mark.parametrize('when', ['before-marker-write-1', 'after-marker-write-1', 'before-marker-write-2', 'after-marker-write-2'])
 def test_failed_rollback_marker_still_names_the_previous_commit(release, when):
     release.on('before-smoke-1', 'exit 1')
     release.on(when, 'exit 1')
@@ -415,6 +460,23 @@ def test_first_release_of_a_later_plugin_is_removed_again(production, tmp_path):
     marker = json.loads((host / 'marker.json').read_text())
     assert marker['commit'] == baseline and marker['rolled_back_from'] == candidate
     assert (host / 'editorial').read_text() == 'saved\n'
+
+
+@pytest.mark.parametrize('name, removed', [('.bioco-docs.php.Ab12Cd', True), ('.foreign.php.Ab12Cd', False)])
+def test_only_own_transfer_leftovers_of_a_later_plugin_are_removed(production, tmp_path, name, removed):  # noqa: F811
+    promote_docs, host, _, _ = production
+    docs = host / 'site/wp-content/mu-plugins/bioco-docs'
+    before = installed(host)
+    hook = tmp_path / 'before-check'
+    hook.write_text(f'#!/bin/sh\n[ ! -d {docs} ] || echo half > {docs}/{name}\n')
+    hook.chmod(0o755)
+    result = promote_docs('--apply')
+    assert result.returncode == 1
+    if removed:
+        assert 'Automatischer Rollback: abgeschlossen' in result.stderr, result.stderr
+        assert installed(host) == before and not docs.exists()
+    else:
+        assert 'Zuerst klären' in result.stderr and (docs / name).is_file()
 
 
 def test_workflow_passes_a_cancellation_to_the_release():

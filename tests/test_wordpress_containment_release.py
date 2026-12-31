@@ -193,7 +193,7 @@ def test_changed_proof_or_manifest_never_publishes_success(tmp_path, fault):
         updates = [line for line in events.read_text().splitlines() if 'wp option update' in line]
         if fault == 'proof-final':
             # The proof holds again: the automatic rollback restores the projection and says so.
-            assert len(updates) == 1 and '"rolled_back_from"' in updates[0]
+            assert len(updates) == 2 and '"rolled_back_from"' in updates[1]
             assert accepted['baseline_projection']['protected_file_count'] == 3
             assert json.loads(Path(env['BIOCO_TEST_PROD_MANIFEST']).read_text()) == json.loads(
                 Path(env['BIOCO_TEST_BASELINE']).read_text())
