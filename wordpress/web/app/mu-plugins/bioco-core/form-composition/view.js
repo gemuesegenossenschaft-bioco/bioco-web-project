@@ -84,13 +84,12 @@
    * The storage knows the latest request in this tab, the history entry also survives a reload without any storage.
    * Both hold `<time>:<id>`, and the newer one decides: either may be out of date.
    */
-  /** Null means that nothing is remembered, an empty text that the latest request was answered. */
   function pendingRead(form) {
     var key = pendingKey(form);
     var markers = [(window.history.state || {})[key]];
     try { markers.push(window.sessionStorage.getItem(key)); } catch (error) { /* Blocked storage. */ }
     var latest = markers.filter(function (marker) {return /^\d{13}:([a-f0-9]{32})?$/.test(marker);}).sort().pop();
-    return latest ? latest.slice(14) : null;
+    return latest ? latest.slice(14) : '';
   }
   /** An empty id marks the request as answered. A browser that remembers nothing still sends the request. */
   function pendingWrite(form, id) {
@@ -101,11 +100,10 @@
     try { window.sessionStorage.setItem(key, entry[key]); } catch (error) { /* Blocked or full. */ }
   }
   /** A retry repeats the identity, the backend then keeps a single record. */
-  function identify(form, restored) {
+  function identify(form) {
     var identity = form.querySelector('[name="submissionId"]');
-    if (!identity) return;
+    if (!identity || identity.value) return;
     var pending = pendingRead(form);
-    if (identity.value && (restored !== true || pending === null)) return;
     // The original date may have passed since; the server knows whether the request is stored.
     if (pending) own(scopeFor(form), '[data-bioco-field="trial-request.start_date"]').forEach(function (input) {input.removeAttribute('min');});
     identity.value = pending || Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
@@ -164,8 +162,9 @@
       errorText: function (json) {return errorText(form, json);},
       messageText: function (target, text, error) {
         if (!error || !own(scope, '.bioco-form-state-error').length) return text;
-        // The error row replaces the message. Without a place for details, it would hide that the request is stored.
-        return text === configFor(target).conflictError && !own(scope, '[data-bioco-form-error-detail]').length ? text : '';
+        // The error row replaces the message. Without visible details, it would hide that the request is stored.
+        var detailed = own(scope, '[data-bioco-form-error-detail]').some(function (detail) {return detail.getClientRects().length > 0;});
+        return text === configFor(target).conflictError && !detailed ? text : '';
       },
       onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {
@@ -191,8 +190,13 @@
         }
       }
     });
-    // Back and Forward may show this page as it was left, while a later visit has sent a request.
-    if (type === 'trial-request') window.addEventListener('pageshow', function (event) {if (event.persisted) identify(form, true);});
+    // Back and Forward may show this page as it was left, while a later visit still waits for its answer.
+    // A form that was already sent keeps its identity, so its retry stays a retry.
+    if (type === 'trial-request') window.addEventListener('pageshow', function (event) {
+      if (!event.persisted || scope.getAttribute('data-bioco-form-state') !== 'idle' || !pendingRead(form)) return;
+      form.querySelector('[name="submissionId"]').value = '';
+      identify(form);
+    });
     if (form.biocoFormsReady) controls.forEach(function (input) {input.disabled = false;});
   }
   function connectDoi(scope) {

@@ -484,12 +484,8 @@ def test_a_page_restored_by_back_or_forward_takes_over_the_latest_request(browse
         page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
         now = identity.input_value()
         assert re.fullmatch('[a-f0-9]{32}', now)
-        if later == 'pending':
-            assert now == other
-        elif later == 'answered' or own == 'conflict':
-            assert now not in (first, other)
-        else:
-            assert now == first
+        # A form that was already sent repeats its own request; only an unused one takes over.
+        assert now == (other if own == 'unused' and later == 'pending' else first)
         assert send(page, 1 if own == 'unused' else 2, 'success') == now
     finally:
         context.close()
@@ -558,14 +554,20 @@ def test_conflict_text_is_a_saved_divi_field(rendered):
     assert module['attributes']['conflict_error']['settings']['innerContent']['item']['component']['name'] == 'divi/textarea'
 
 
-@pytest.mark.parametrize('row', ['with details', 'without details', 'empty', 'none'])
+@pytest.mark.parametrize('row', ['with details', 'without details', 'empty', 'none', 'hidden details', 'hidden wrapper', 'details in success', 'details in pending'])
 def test_conflict_text_is_visible_with_every_error_row(browser, rendered, row):
     page, context = open_page(browser, rendered['public'])
     try:
         page.evaluate('''(row)=>{const el=document.querySelector('.bioco-form-state-error');
             if (row==='none') el.remove();
             if (row==='without details') el.innerHTML='<p>Bitte versuche es erneut</p>';
-            if (row==='empty') el.innerHTML='';}''', row)
+            if (row==='empty') el.innerHTML='';
+            const detail=document.querySelector('[data-bioco-form-error-detail]');
+            if (row==='hidden details') detail.style.display='none';
+            if (row==='hidden wrapper') detail.parentNode.style.display='none';
+            if (row.startsWith('details in')) {
+                const other=document.createElement('div'); other.className='bioco-form-state-'+row.split(' ')[2]; other.hidden=true;
+                el.after(other); other.append(detail);}}''', row)
         fill(page)
         page.evaluate('window.answers.push({status:400,body:{success:false,error:"Allgemein",conflict:true}})')
         send(page, 1, 'error')
