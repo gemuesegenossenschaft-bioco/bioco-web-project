@@ -24,6 +24,7 @@ add_action('wp_loaded', 'bioco_image_delivery_use_core_responsive_sizes', 100);
 final class Bioco_Converter_Metadata {
     /** Head tags by marker, null while no enclosing buffer is open. */
     private static ?array $held = null;
+    private static bool $sitemap = false;
 
     /** The plugin opens its buffer on init 10, this one has to be open by then. */
     public static function enclose_converter(): void {
@@ -63,12 +64,20 @@ final class Bioco_Converter_Metadata {
         }
     }
 
+    /** Rank Math asks for these headers right before it prints a sitemap, not for a 404 page. */
+    public static function notice_sitemap($headers) {
+        self::$sitemap = self::$held !== null;
+
+        return $headers;
+    }
+
     /** Only machines read a sitemap. Without a directory the plugin leaves it unchanged. */
     public static function exempt_sitemap($directory) {
-        return get_query_var('sitemap') ? '' : $directory;
+        return self::$sitemap ? '' : $directory;
     }
 }
 add_action('init', 'Bioco_Converter_Metadata::enclose_converter', 5);
 add_action('rank_math/head', 'Bioco_Converter_Metadata::hold', PHP_INT_MIN);
 add_action('rank_math/head', 'Bioco_Converter_Metadata::mark', PHP_INT_MAX);
+add_filter('rank_math/sitemap/http_headers', 'Bioco_Converter_Metadata::notice_sitemap');
 add_filter('webpc_dir_name', 'Bioco_Converter_Metadata::exempt_sitemap', PHP_INT_MAX);

@@ -34,7 +34,7 @@ Der Labortest lief nicht auf dem Hosting (lsapi). Der Nachweis auf Staging steht
 Der Code greift deshalb vor dem Plugin ein und sucht keine URLs:
 
 - **Kopfdaten:** Die Ausgabe von `rank_math/head` wird beiseitegelegt. Im HTML steht an ihrer Stelle eine Marke, bis das Plugin fertig ist. Ein Ausgabepuffer, der den des Plugins umschliesst, setzt danach das unveränderte Original ein.
-- **Sitemap:** Bei einer Sitemap-Anfrage liefert der Plugin-Filter `webpc_dir_name` kein Verzeichnis. Das Plugin gibt die Sitemap dann unverändert aus.
+- **Sitemap:** Sobald Rank Math eine Sitemap ausgibt, liefert der Plugin-Filter `webpc_dir_name` kein Verzeichnis. Das Plugin gibt die Sitemap dann unverändert aus.
 
 Metadaten, die nicht über `rank_math/head` laufen, schreibt das Plugin weiterhin um. Eine Pass-Thru-Adresse, die schon im Seiteninhalt gespeichert ist, korrigiert der Code nicht. Ein solches Bild steht im Inhalt von `/mitmachen`; dort das Bild neu auswählen.
 

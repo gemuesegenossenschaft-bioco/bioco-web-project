@@ -144,12 +144,24 @@ def test_head_tags_in_a_rest_response_stay_valid_json():
     assert json.loads(output) == {'head': HEAD}
 
 
-@pytest.mark.parametrize('sitemap,address', [('1', PHOTO), ('page', PHOTO), ('', WRAPPED)])
-def test_only_the_sitemap_is_exempt_as_a_whole(sitemap, address):
-    entry = '<urlset><image:loc>{}</image:loc></urlset>'
+def test_sitemap_keeps_canonical_urls():
+    sitemap = f'<urlset><image:loc>{PHOTO}</image:loc></urlset>'
     # Rank Math prints it on parse_query and exits, before template_redirect.
-    output, _ = response(f"do_action('init'); echo '{entry.format(PHOTO)}'; exit;", sitemap=sitemap)
-    assert output == entry.format(address)
+    output, _ = response(f"do_action('init'); apply_filters('rank_math/sitemap/http_headers', []); echo '{sitemap}'; exit;")
+    assert output == sitemap
+
+
+def test_html_page_for_an_unknown_sitemap_still_converts_images():
+    """Rank Math sends no sitemap headers for it, only the query variable is set."""
+    assert response(page(), sitemap='missing')[0] == f'<head>{HEAD}</head>{CONVERTED}'
+
+
+@pytest.mark.parametrize('mode', ['htaccess', 'htaccess_bypassing', 'passthru'])
+def test_directory_is_hidden_only_from_pass_thru(mode):
+    """The Bypassing Nginx mode would match foreign URLs without a directory."""
+    output, _ = response("do_action('init'); apply_filters('rank_math/sitemap/http_headers', []);"
+                         "echo '[' . apply_filters('webpc_dir_name', 'wp-content/uploads') . ']';", mode=mode)
+    assert output == ('[]' if mode == 'passthru' else '[wp-content/uploads]')
 
 
 def test_enclosing_buffer_is_open_before_the_plugin_starts():
