@@ -101,7 +101,7 @@ for line in sys.stdin:
     print(json.dumps([cursor.rowcount, cursor.fetchall()]), flush=True)
 PY;
             $this->process = proc_open(['python3', '-c', $code], [['pipe', 'r'], ['pipe', 'w']], $this->sqlite);
-            $this->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt)');
+            $this->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt, post_parent)');
             $this->run('CREATE TABLE options (option_name, option_value)');
             return;
         }
@@ -111,7 +111,7 @@ PY;
         $engine = getenv('BIOCO_TEST_MYSQL_ENGINE') ?: 'InnoDB';
         $this->run("CREATE DATABASE $name DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci");
         $this->mysql->select_db($name);
-        $this->run("CREATE TABLE posts (ID bigint PRIMARY KEY, post_type varchar(20), post_name varchar(200), post_status varchar(20), post_content longtext, post_modified datetime, post_modified_gmt datetime) ENGINE=$engine");
+        $this->run("CREATE TABLE posts (ID bigint PRIMARY KEY, post_type varchar(20), post_name varchar(200), post_status varchar(20), post_content longtext, post_modified datetime, post_modified_gmt datetime, post_parent bigint) ENGINE=$engine");
         $this->run("CREATE TABLE options (option_name varchar(191) UNIQUE, option_value longtext) ENGINE=$engine");
         register_shutdown_function(fn() => $this->run("DROP DATABASE $name"));
     }
@@ -136,12 +136,14 @@ PY;
     function query($sql) {
         global $input;
         if ($input['race']) $this->run($input['race']);
-        return $this->run($sql)[0];
+        $changed = $this->run($sql)[0];
+        if ($input['late'] ?? false) throw new RuntimeException('Query hook failed.');
+        return $changed;
     }
 }
 $wpdb = new FakeDatabase();
 $before = $input['content'] ?? serialize_blocks($input['blocks']);
-$wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00'));
+$wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s, 0)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00'));
 $options = ['et_divi_builder_global_presets_d5' => serialize($input['divi']['presets']), 'et_divi_global_variables' => serialize($input['divi']['variables'])];
 foreach ($options as $name => $value) $wpdb->run($wpdb->prepare('INSERT INTO options VALUES (%s, %s)', $name, $value));
 // WordPress loaded its option cache before the command started.
@@ -150,12 +152,11 @@ function maybe_unserialize($value) { return unserialize($value); }
 function get_option($name) { global $options, $input; return $input['filter'][$name] ?? (isset($options[$name]) ? unserialize($options[$name]) : false); }
 function wp_load_alloptions() { global $options; return $options; }
 function wp_cache_get($name, $group) { return false; }
-$log = []; $revisions = [];
+$log = [];
 function get_post($id) {
-    global $wpdb, $revisions;
-    if ($id === 35) return $revisions ? (object) ['post_type' => 'revision', 'post_parent' => '34', 'post_content' => end($revisions)] : null;
+    global $wpdb;
     $row = $wpdb->run("SELECT * FROM posts WHERE ID = $id")[1][0] ?? null;
-    return $row ? (object) array_combine(['ID', 'post_type', 'post_name', 'post_status', 'post_content', 'post_modified', 'post_modified_gmt'], $row) : null;
+    return $row ? (object) array_combine(['ID', 'post_type', 'post_name', 'post_status', 'post_content', 'post_modified', 'post_modified_gmt', 'post_parent'], $row) : null;
 }
 function current_time($format, $gmt = false) { return $gmt ? '2026-12-30 16:00:00' : '2026-12-30 17:00:00'; }
 function clean_post_cache($id) { global $input; if ($input['hook'] ?? false) throw new RuntimeException('Cache hook failed.'); }
@@ -174,7 +175,7 @@ if ($input['cache'] ?? true) {
             if (($input['cache'] ?? '') === 'broken') throw new Error('cache');
             if (!current_user_can('edit_posts') || ($input['cache'] ?? '') === 'silent') return;
             $root = self::get_cache_directory();
-            foreach ([...glob("$root/$id/et-*.css"), ...glob("$root/*/et-*tb-$id*.css"), ...glob("$root/*/et-*tb-for-$id*.css")] as $path) {
+            foreach ([...glob("$root/$id/et-*.css"), ...glob("$root/*/et-*tb-$id*.css"), ...glob("$root/*/et-*tb-for-$id*.css"), ...glob("$root/et-*"), ...glob("$root/*/et-*wpe-$id*.css")] as $path) {
                 if (!in_array(basename($path), $input['stuck'] ?? [], true)) touch($path . '.stale');
             }
             $cleared[] = [$id, $owner, get_post($id)->post_content];
@@ -182,21 +183,30 @@ if ($input['cache'] ?? true) {
     }
 }
 function _wp_put_post_revision($page) {
-    global $revisions, $input;
+    global $wpdb, $input;
     $kind = $input['revision'] ?? '';
     if ($kind === 'throws') throw new RuntimeException('Revision hook failed.');
     if ($kind === 'none') return 0;
     if ($kind === 'error') return new WP_Error();
-    $revisions[] = $kind === 'filtered' ? str_replace('Vorher', '', $page->post_content) : $page->post_content;
+    $content = $kind === 'filtered' ? str_replace('Vorher', '', $page->post_content) : $page->post_content;
+    $wpdb->run($wpdb->prepare("INSERT INTO posts VALUES (35, 'revision', 'r', 'inherit', %s, %s, %s, %d)", $content, $page->post_modified, $page->post_modified_gmt, $page->ID));
+    // Hooks that work past WordPress, unnoticed by its object cache.
+    if ($kind === 'removed') $wpdb->run('DELETE FROM posts WHERE ID = 35');
+    if ($kind === 'moved') $wpdb->run('UPDATE posts SET post_parent = 7 WHERE ID = 35');
     return 35;
 }
 class WP_Error {}
-function wp_delete_post_revision($id) { global $revisions; array_pop($revisions); }
+function wp_delete_post_revision($id) {
+    global $wpdb, $input;
+    if ($input['veto'] ?? false) return null;
+    $wpdb->run("DELETE FROM posts WHERE ID = $id");
+}
 function is_wp_error($value) { return $value instanceof WP_Error; }
 foreach (['native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plugins/bioco-import/includes/$file.php";
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
 $after = get_post(34);
+$revisions = array_column($wpdb->run('SELECT post_content FROM posts WHERE ID <> 34')[1], 0);
 echo json_encode(['cleared' => $cleared, 'log' => $log, 'error' => $error, 'content' => $after->post_content, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
     'status' => $after->post_status, 'revision' => $revisions === [] ? null : $revisions === [$before]]);
 """
@@ -250,8 +260,9 @@ def missing_preset(which):
 
 def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None, **more):
     result = php(CLI, {**more, 'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
+    left = more.get('veto') and result['revision'] is not None
     # A page the command changed has its former content as the only revision, any other has none.
-    assert result['revision'] == (True if result['saved'] and 'post_content' not in race else None)
+    assert left or result['revision'] == (True if result['saved'] and 'post_content' not in race else None)
     return {key: result[key] for key in ('log', 'error', 'saved', 'content', 'cleared')}
 
 
@@ -786,18 +797,18 @@ def test_apply_needs_a_way_to_clear_the_css_cache_before_it_writes(missing, word
     assert word in result['error'] and result['saved'] == [] and result['log'] == []
 
 
-@pytest.mark.parametrize('failure', [{'cache': 'silent'}, {'cache': 'broken'}, {'hook': True}])
+@pytest.mark.parametrize('failure', [{'cache': 'silent'}, {'cache': 'broken'}, {'hook': True}, {'late': True}])
 def test_a_later_problem_says_that_the_page_is_saved(failure):
     result = command(APPLY, **failure)
     assert 'umgestellt, aber' in result['error'] and len(result['saved']) == 1
     assert 'converted 34.' not in result['log']
     # A failing WordPress hook does not keep Divi from clearing.
-    assert len(result['cleared']) == ('hook' in failure)
+    assert len(result['cleared']) == ('cache' not in failure)
 
 
-@pytest.mark.parametrize('stuck', ['34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css'])
+@pytest.mark.parametrize('stuck', ['et-core-unified-34-1.css', '777/et-core-unified-wpe-34.css', '34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css'])
 def test_css_that_stays_valid_is_not_a_success(stuck, tmp_path):
-    names = ['34/et-core-unified-34.min.css', '34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css']
+    names = ['et-core-unified-34-1.css', '777/et-core-unified-wpe-34.css', '34/et-core-unified-34.min.css', '34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css']
     others = ['777/et-core-unified-777.css', '340/et-core-unified-340.css', '777/et-divi-dynamic-tb-341.css', '34/fremd.css']
     for name in names + others:
         (tmp_path / name).parent.mkdir(exist_ok=True)
@@ -811,15 +822,29 @@ def test_css_that_stays_valid_is_not_a_success(stuck, tmp_path):
     assert command(APPLY, **again)['error'] is None
 
 
-def test_css_already_rebuilt_from_the_saved_page_is_fine(tmp_path):
-    (tmp_path / '34').mkdir()
-    path = tmp_path / '34/et-core-unified-34.css'
-    path.write_text('neu')
+@pytest.mark.parametrize('linked', [False, True])
+def test_a_newer_date_and_a_linked_folder_hide_no_valid_css(linked, tmp_path):
+    folder, target = tmp_path / 'cache', tmp_path / 'ziel'
+    folder.mkdir()
+    (target if linked else folder / '34').mkdir()
+    if linked:
+        (folder / '34').symlink_to(target)
+    path = folder / '34/et-core-unified-34.css'
+    path.write_text('alt')
     os.utime(path, (time.time() + 60,) * 2)
-    assert command(APPLY, folder=str(tmp_path), stuck=[path.name])['error'] is None
+    result = command(APPLY, folder=str(folder), stuck=[path.name])
+    assert path.name in result['error'] and 'umgestellt, aber' in result['error']
 
 
-@pytest.mark.parametrize('revision', ['throws', 'none', 'error', 'filtered'])
+def test_a_revision_that_cannot_be_removed_is_named():
+    page = (text_section('<p>Vorher</p>'), SAVED)
+    assert 'Die Revision 35 ist noch vorhanden.' in command(APPLY, page, revision='filtered', veto=True)['error']
+    result = command(APPLY, race="UPDATE posts SET post_status = 'publish' WHERE ID = 34", veto=True)
+    assert 'Concurrent edit: wir Die Revision 35' in result['error'] and result['saved'] == []
+    assert 'Alter Stand gesichert als Revision 35.' in command(APPLY)['log']
+
+
+@pytest.mark.parametrize('revision', ['throws', 'none', 'error', 'filtered', 'removed', 'moved'])
 def test_without_an_exact_revision_nothing_is_written(revision):
     result = command(APPLY, (text_section('<p>Vorher</p>'), SAVED), revision=revision)
     assert result['error'] and result['saved'] == [] and result['cleared'] == []

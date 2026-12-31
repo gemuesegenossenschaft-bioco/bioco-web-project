@@ -244,7 +244,7 @@ class Bioco_Import_CLI_Command {
      * [--apply]
      * : Alten Stand als Revision sichern, geschützt gegen gleichzeitige Änderungen
      * speichern und danach Divis CSS-Cache der Seite leeren. Braucht --user=<Login> mit Bearbeitungsrecht
-     * und aktive Revisionen. Währenddessen nicht in Divi arbeiten: Neu angelegte
+     * (edit_posts), am besten Administrator, und aktive Revisionen. Währenddessen nicht in Divi arbeiten: Neu angelegte
      * Variablen-Modi bemerkt der Befehl nicht. Auf einer schon umgestellten Seite
      * wird nur der Cache geleert.
      *
@@ -259,6 +259,7 @@ class Bioco_Import_CLI_Command {
         $post = get_post((int) $id);
         if (!$post || $post->post_type !== 'page') WP_CLI::error('--post must identify a page.');
         if ($post->post_status === 'trash') WP_CLI::error('The page is in the trash.');
+        $problems = [];
         try {
             if ($apply) bioco_import_divi_cache_check();
             // Read the stored presets first: the save then proves they are still the checked ones.
@@ -271,18 +272,24 @@ class Bioco_Import_CLI_Command {
             if ($plan['state'] === 'former' && !wp_revisions_enabled($post)) throw new RuntimeException('Revisionen sind für diese Seite ausgeschaltet, der alte Stand ginge verloren. Nichts geändert.');
             if ($apply && $plan['state'] === 'former') {
                 $revision = bioco_import_native_revision($post);
+                WP_CLI::log('Alter Stand gesichert als Revision ' . $revision . '.');
                 try { bioco_import_native_update($post, $plan['content'], $options); }
-                catch (Throwable $error) { wp_delete_post_revision($revision); throw $error; }
+                catch (Throwable $error) {
+                    // A hook can fail after the database has already saved the page.
+                    $written = bioco_import_native_written((int) $post->ID, $plan['content']);
+                    if ($written === null) throw new RuntimeException($error->getMessage() . ' Ob die Seite umgestellt ist, liess sich nicht feststellen.');
+                    if (!$written) throw new RuntimeException($error->getMessage() . bioco_import_native_revision_discard($revision));
+                    $problems[] = $error->getMessage();
+                }
             }
         } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }
         if ($apply) {
             // The page is saved from here on, so every later problem has to say so.
-            $problems = [];
             try { clean_post_cache((int) $post->ID); }
             catch (Throwable $error) { $problems[] = $error->getMessage(); }
             try { bioco_import_divi_cache_clear((int) $post->ID); }
             catch (Throwable $error) { $problems[] = $error->getMessage(); }
-            if ($problems) WP_CLI::error($post->post_name . ': Die Seite ist umgestellt, aber ein Cache ist nicht sicher geleert: ' . implode(' ', $problems) . ' Befehl erneut ausführen oder das statische CSS in den Divi-Optionen leeren.');
+            if ($problems) WP_CLI::error($post->post_name . ': Die Seite ist umgestellt, aber danach gab es Probleme: ' . implode(' ', $problems) . ' Befehl erneut ausführen oder das statische CSS in den Divi-Optionen leeren.');
             WP_CLI::log('Divi-CSS-Cache der Seite geleert.');
         }
         if ($plan['state'] === 'current') WP_CLI::success('unchanged ' . $post->ID . ': bereits umgestellt.');

@@ -86,14 +86,34 @@ function bioco_import_native_save($page, string $content): void {
     }
 }
 
-/** Save the captured page as a revision before it is changed, and prove that nothing was filtered out of it. */
+/** Save the captured page as a revision before it is changed, and prove in the database that nothing was filtered out. */
 function bioco_import_native_revision($page): int {
-    $id = _wp_put_post_revision($page);
+    global $wpdb;
+    try { $id = _wp_put_post_revision($page); }
+    catch (Throwable $error) { throw new RuntimeException('Fehler beim Sichern des alten Stands: ' . $error->getMessage() . ' Die Seite ist nicht geändert, eine Revision kann schon angelegt sein.'); }
     $id = is_wp_error($id) ? 0 : (int) $id;
-    $saved = $id > 0 ? get_post($id) : null;
-    if ($saved && $saved->post_type === 'revision' && (int) $saved->post_parent === (int) $page->ID && $saved->post_content === $page->post_content) return $id;
-    if ($id > 0) wp_delete_post_revision($id);
-    throw new RuntimeException('Der alte Stand liess sich nicht unverändert als Revision sichern. Mit --user=<Administrator> versuchen. Nichts geändert.');
+    // Not get_post(): the object cache may still hold what was meant to be saved.
+    if ($id > 0 && (int) $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM {$wpdb->posts} WHERE ID = %d AND post_type = 'revision' AND post_parent = %d AND BINARY post_content = BINARY %s",
+        $id, $page->ID, $page->post_content
+    )) === 1) return $id;
+    throw new RuntimeException('Der alte Stand liess sich nicht unverändert als Revision sichern. Mit --user=<Administrator> versuchen. Die Seite ist nicht geändert.' . ($id > 0 ? bioco_import_native_revision_discard($id) : ''));
+}
+
+/** Remove a revision that is not needed. Returns a note for the error message if it stays. */
+function bioco_import_native_revision_discard(int $id): string {
+    global $wpdb;
+    try { wp_delete_post_revision($id); } catch (Throwable $error) {}
+    $left = $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->posts} WHERE ID = %d", $id));
+    return $left === null || (int) $left > 0 ? ' Die Revision ' . $id . ' ist noch vorhanden.' : '';
+}
+
+/** What the database holds now: true for the new content, false for any other, null if it cannot be read. */
+function bioco_import_native_written(int $id, string $content): ?bool {
+    global $wpdb;
+    try { $saved = $wpdb->get_var($wpdb->prepare("SELECT post_content FROM {$wpdb->posts} WHERE ID = %d", $id)); }
+    catch (Throwable $error) { return null; }
+    return is_string($saved) ? $saved === $content : null;
 }
 
 /** Divi silently keeps its CSS files when no user with edit_posts is set, which is the default in WP-CLI. */
@@ -107,22 +127,21 @@ function bioco_import_divi_cache_check(): void {
 
 /**
  * The direct UPDATE skips save_post, so clear what Divi would clear there. Divi ignores failed
- * file writes, so look at the page's own and its Theme Builder files afterwards.
+ * file writes, so afterwards look at every file it clears for a page. A file a visitor rebuilt
+ * in between is reported too: its date does not prove which content it was built from.
  */
 function bioco_import_divi_cache_clear(int $id): void {
-    $started = time();
     $confirmed = did_action('et_core_static_resources_removed');
     ET_Core_PageResource::remove_static_resources($id, 'all');
     if (did_action('et_core_static_resources_removed') <= $confirmed) throw new RuntimeException('Divi hat das Leeren des CSS-Caches nicht bestätigt.');
     clearstatcache();
     $root = rtrim(ET_Core_PageResource::get_cache_directory(), '/');
     if (!is_dir($root)) return;
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $path => $file) {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS | FilesystemIterator::FOLLOW_SYMLINKS)) as $path => $file) {
         $name = basename($path);
         if (!str_starts_with($name, 'et-') || !str_ends_with($name, '.css')) continue;
-        $own = str_starts_with($path, $root . '/' . $id . '/') || preg_match('/tb-(?:for-)?' . $id . '(?!\d)/', $name);
-        // A newer file was already rebuilt from the saved page.
-        if ($own && is_file($path) && !ET_Core_PageResource::is_file_stale($path) && filemtime($path) <= $started) {
+        $own = dirname($path) === $root || str_starts_with($path, $root . '/' . $id . '/') || preg_match('/(?:tb|tb-for|wpe)-' . $id . '(?!\d)/', $name);
+        if ($own && is_file($path) && !ET_Core_PageResource::is_file_stale($path)) {
             throw new RuntimeException('Altes CSS der Seite ist noch gültig: ' . $name . '.');
         }
     }
