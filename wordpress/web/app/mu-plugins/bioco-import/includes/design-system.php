@@ -204,7 +204,7 @@ final class Bioco_Divi_Foundation {
     }
 
     /**
-     * Stored rows behind timeline_preset_difference(), for the conditional page save.
+     * Stored rows behind timeline_presets(), for the conditional page save.
      * Divi reads through WordPress' option cache, so that cache must hold the same rows.
      */
     public static function timeline_preset_options(): array {
@@ -224,78 +224,59 @@ final class Bioco_Divi_Foundation {
     }
 
     /**
-     * First preset whose effective values no longer match the seeded ones, or null.
-     * Covers everything a saved timeline container inherits: its own presets, the
-     * variables they use and Divi's default presets.
+     * Everything a saved section inherits: the presets it names, Divi's default presets
+     * for its block types and for all option groups, and the variables behind them.
+     * Values of global colors are not part of it: they cannot move the layout.
      */
-    public static function timeline_preset_difference(): ?string {
+    public static function timeline_presets(array $section): array {
         $api = '\\ET\\Builder\\Packages\\GlobalData\\';
         if (!class_exists($api . 'GlobalPreset') || !class_exists($api . 'GlobalData')) throw new RuntimeException('Divi 5 must be active.');
         $data = ($api . 'GlobalPreset')::get_data();
-        $seeded = $live = [];
-        foreach (bioco_divi_design_manifest()['tokens'] as $category => $tokens) {
-            foreach ($tokens as $token) $seeded[bioco_divi_token_id($token, $category)] = $token['value'];
-        }
-        foreach (($api . 'GlobalData')::get_global_variables() as $items) {
+        $state = ['module' => [], 'group' => [], 'variables' => []];
+        $groups = static function(array $refs) use (&$add): void {
+            foreach ($refs as $ref) {
+                foreach ((array) ($ref['presetId'] ?? []) as $id) $add('group', (string) ($ref['groupName'] ?? ''), (string) $id);
+            }
+        };
+        $add = static function(string $type, string $key, string $id) use (&$state, &$groups, $data): void {
+            if (isset($state[$type][$key]['items'][$id])) return;
+            // Only the stamps of the last save are left out; a missing preset is a state too.
+            $preset = $data[$type][$key]['items'][$id] ?? null;
+            $state[$type][$key]['items'][$id] = is_array($preset) ? array_diff_key($preset, ['created' => true, 'updated' => true, 'version' => true]) : 'missing';
+            if (is_array($preset)) $groups($preset['groupPresets'] ?? []);
+        };
+        $default = static function(string $type, string $key) use (&$state, $add, $data): void {
+            $id = (string) ($data[$type][$key]['default'] ?? '');
+            $preset = $data[$type][$key]['items'][$id] ?? [];
+            // Divi creates empty default presets on its own; they pass nothing on.
+            if (!array_filter(array_map(static fn($store) => bioco_import_timeline_normalized((array) ($preset[$store] ?? [])), ['attrs', 'styleAttrs', 'renderAttrs', 'groupPresets']))) return;
+            $state[$type][$key]['default'] = $id;
+            $add($type, $key, $id);
+        };
+        $walk = static function(array $block) use (&$walk, $add, $groups, $default): void {
+            $name = (string) ($block['blockName'] ?? '');
+            $default('module', $name);
+            foreach ((array) ($block['attrs']['modulePreset'] ?? []) as $id) $add('module', $name, (string) $id);
+            $groups($block['attrs']['groupPreset'] ?? []);
+            foreach ($block['innerBlocks'] ?? [] as $child) $walk($child);
+        };
+        $walk($section);
+        foreach (array_keys($data['group'] ?? []) as $key) $default('group', (string) $key);
+        $variables = [];
+        foreach (($api . 'GlobalData')::get_global_variables() as $type => $items) {
             foreach ((array) $items as $id => $item) {
                 $item = (array) $item;
-                if (($item['status'] ?? '') === 'active') $live[$id] = $item['value'] ?? null;
+                $variables[$id] = ['type' => $type, 'value' => $item['value'] ?? null, 'status' => $item['status'] ?? null];
             }
         }
-        // Compare values, not references: an edited variable changes the preset too.
-        $resolve = static function(array $attrs, array $values) use (&$resolve): array {
-            foreach ($attrs as $key => $value) {
-                if (is_array($value)) $attrs[$key] = $resolve($value, $values);
-                elseif (is_string($value) && preg_match('/^\$variable\((.+)\)\$$/sD', $value, $match)) {
-                    $reference = json_decode($match[1], true)['value'] ?? [];
-                    if (empty($reference['settings']) && isset($values[$reference['name'] ?? ''])) $attrs[$key] = $values[$reference['name']];
-                }
-            }
-            return bioco_import_timeline_normalized($attrs);
-        };
-        $refs = static function(array $preset): array {
-            $groups = [];
-            foreach ($preset['groupPresets'] ?? [] as $attr => $ref) {
-                if (!empty($ref['presetId'])) $groups[$attr] = [array_values((array) $ref['presetId']), $ref['groupName'] ?? ''];
-            }
-            return $groups;
-        };
-        // Rows set their own width, so the row preset's width is never inherited.
-        // The section does inherit one: it has no width of its own.
-        $effective = static function(array $attrs, array $values, string $module) use ($resolve): array {
-            if ($module === 'divi/row') unset($attrs['module']['decoration']['sizing']['desktop']['value']['width'], $attrs['module']['decoration']['sizing']['desktop']['value']['maxWidth']);
-            return $resolve($attrs, $values);
-        };
-        $checked = [];
-        foreach (self::preset_definitions() as $preset) {
-            if (!in_array($preset['name'], ['BIOCO Standard Section', 'BIOCO Section Spacing', 'BIOCO Content Row'], true)) continue;
-            $id = 'bioco-' . substr(hash('sha256', $preset['type'] . $preset['name']), 0, 16);
-            $checked[] = $id;
-            $saved = $data[$preset['type']][$preset['type'] === 'module' ? $preset['moduleName'] : $preset['groupName']]['items'][$id] ?? null;
-            if (!is_array($saved) || $refs($saved) !== $refs($preset)) return $preset['name'];
-            $expected = $effective($preset['attrs'] ?? [], $seeded, $preset['moduleName']);
-            // Divi keeps up to three copies; each one present must match, and one must exist.
-            $stores = array_filter(array_map(static fn($store) => $effective($saved[$store] ?? [], $live, $preset['moduleName']), ['attrs', 'styleAttrs', 'renderAttrs']));
-            foreach ($stores ?: [[]] as $values) {
-                if ($values !== $expected) return $preset['name'];
-            }
+        // A variable may itself refer to another one.
+        $source = bioco_import_timeline_json([$section, $state]);
+        while (preg_match_all('/gvid-[\w-]+/', $source, $matches)) {
+            $new = array_diff(array_unique($matches[0]), array_keys($state['variables']));
+            foreach ($new as $id) $state['variables'][$id] = $variables[$id] ?? 'missing';
+            $source = bioco_import_timeline_json(array_intersect_key($state['variables'], array_flip($new)));
         }
-        // Containers without their own preset, and group settings, fall back to defaults.
-        foreach (['module', 'group'] as $type) {
-            foreach ($data[$type] ?? [] as $key => $presets) {
-                $id = $presets['default'] ?? '';
-                if ($id === '' || in_array($id, $checked, true) || !is_array($presets['items'][$id] ?? null)) continue;
-                if ($type === 'module' && !in_array($key, ['divi/section', 'divi/row', 'divi/column'], true)) continue;
-                $saved = $presets['items'][$id];
-                $layout = $refs($saved);
-                foreach (['attrs', 'styleAttrs', 'renderAttrs'] as $store) {
-                    $attrs = bioco_import_timeline_normalized($saved[$store] ?? []);
-                    $layout += array_diff_key($attrs['module']['decoration'] ?? [], ['background' => true]) + ($attrs['module']['advanced'] ?? []) + ($attrs['css'] ?? []);
-                }
-                if ($layout) return $key . ' default (' . ($saved['name'] ?? $id) . ')';
-            }
-        }
-        return null;
+        return bioco_import_timeline_normalized($state);
     }
 
     private static function presets_apply(array $data): void {

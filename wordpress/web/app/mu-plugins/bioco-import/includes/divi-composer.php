@@ -778,7 +778,7 @@ final class Bioco_Import_Divi_Composer {
         $align = self::modifier($values['align'] ?? '', ['left', 'center'], 'left');
         $desktop = static fn(array $value): array => ['desktop' => ['value' => $value]];
         // 80% / 1080px is the row geometry of the neighbouring page sections.
-        // Changes here also belong in bioco_import_timeline_layouts().
+        // Changes here also belong in bioco_import_timeline_layout().
         $rowDecoration = [
             'sizing' => $desktop(['width' => '80%', 'maxWidth' => ['md' => '820px', 'lg' => '1080px', 'xl' => '1280px'][$container], 'alignment' => 'center']),
             'spacing' => $desktop(['padding' => ['top' => '0px', 'right' => '0px', 'bottom' => '0px', 'left' => '0px'], 'margin' => ['bottom' => '28px']]),

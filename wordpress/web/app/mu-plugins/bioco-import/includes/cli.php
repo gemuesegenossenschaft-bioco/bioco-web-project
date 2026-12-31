@@ -222,40 +222,50 @@ class Bioco_Import_CLI_Command {
     }
 
     /**
-     * Move a saved timeline from the former import layout to the current one.
+     * Stellt eine gespeicherte Timeline auf das aktuelle Import-Layout um.
      *
-     * Texts, order, anchors and presets stay. A timeline whose layout was edited
-     * in Divi is refused as a whole and named with the affected control. The same
-     * applies when a preset or variable the timeline inherits from was edited.
+     * Geschrieben wird nur, wenn der Abschnitt samt Texten und alles, was er aus
+     * Presets und Variablen erbt, exakt einem bekannten Fingerabdruck entspricht
+     * (bioco_import_timeline_fingerprints()). Jede Abweichung bricht für die ganze
+     * Seite ab. Dann die Timeline von Hand in Divi umstellen oder den Stand mit
+     * --dump prüfen und seine Fingerabdrücke per Pull Request aufnehmen.
      *
      * ## OPTIONS
      *
      * --post=<id>
-     * : The page, including an unpublished QA copy.
+     * : Die Seite, auch eine unveröffentlichte Testkopie.
+     *
+     * [--dry-run]
+     * : Nur prüfen und Fingerabdrücke ausgeben. Das ist der Standard.
+     *
+     * [--dump]
+     * : Zusätzlich den verglichenen Stand als JSON ausgeben. Nicht mit --apply.
      *
      * [--apply]
-     * : Save with concurrent-edit protection and a revision. Default is dry-run.
+     * : Speichern, geschützt gegen gleichzeitige Änderungen und mit Revision.
      *
      * @subcommand timeline-layout
      * @when after_wp_load
      */
     public function timeline_layout($args, $assoc_args) {
+        $apply = !empty($assoc_args['apply']);
+        if ($apply && (!empty($assoc_args['dry-run']) || !empty($assoc_args['dump']))) WP_CLI::error('--apply lässt sich nicht mit --dry-run oder --dump verbinden.');
         $id = (string) ($assoc_args['post'] ?? '');
         if (!ctype_digit($id) || (int) $id < 1) WP_CLI::error('--post must be a positive numeric page ID.');
         $post = get_post((int) $id);
         if (!$post || $post->post_type !== 'page') WP_CLI::error('--post must identify a page.');
         if ($post->post_status === 'trash') WP_CLI::error('The page is in the trash.');
         try {
-            [$content, $count, $found] = bioco_import_timeline_layout_content($post->post_content);
-            if (!$found) throw new RuntimeException('No native timeline found.');
             // Read the stored presets first: the save then proves they are still the checked ones.
-            // This also applies when nothing is left to convert: the result inherits from them.
-            $presets = Bioco_Divi_Foundation::timeline_preset_options();
-            $preset = Bioco_Divi_Foundation::timeline_preset_difference();
-            if ($preset !== null) throw new RuntimeException('Timeline preset was edited, adjust the timeline in Divi: ' . $preset);
-            if ($count && !empty($assoc_args['apply'])) bioco_import_native_save($post, $content, $presets);
+            $options = Bioco_Divi_Foundation::timeline_preset_options();
+            $plan = bioco_import_timeline_plan($post->post_content, ['Bioco_Divi_Foundation', 'timeline_presets']);
+            foreach ($plan['fingerprints'] as $name => $fingerprint) WP_CLI::log($name . ': ' . $fingerprint);
+            if (!empty($assoc_args['dump'])) WP_CLI::log($plan['dump']);
+            if ($plan['state'] === null) throw new RuntimeException('Unbekannter Stand der Timeline, nichts geändert. Von Hand in Divi umstellen oder den Fingerabdruck neu aufnehmen.');
+            if ($apply && $plan['state'] === 'former') bioco_import_native_save($post, $plan['content'], $options);
         } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }
-        WP_CLI::success((empty($assoc_args['apply']) ? 'would-convert ' : 'converted ') . $post->ID . ': ' . $count . ' of ' . $found . ' timeline(s).');
+        if ($plan['state'] === 'current') WP_CLI::success('unchanged ' . $post->ID . ': bereits umgestellt.');
+        else WP_CLI::success(($apply ? 'converted ' : 'would-convert ') . $post->ID . '.');
     }
 
     /**

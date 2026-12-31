@@ -1,13 +1,11 @@
-"""Saved native timeline: former import layout to the current one (#213).
+"""Saved native timeline: only known saved states are converted to the current layout (#213).
 
-The fixture is the composer output from before the change, so it does not depend
-on the current defaults. Keep/Replace/Remove map: tests/README.md.
+The fixture is the complete output of the import before the change, so it does not
+depend on the current defaults. Keep/Replace/Remove map: tests/README.md.
 """
 import copy
 import hashlib
-import itertools
 import json
-import re
 import subprocess
 from pathlib import Path
 
@@ -19,86 +17,18 @@ from test_wordpress_seed_warning_fixes import _wir_plan
 from test_wordpress_verify_runtime import WP_SERIALIZER_STUB
 
 ROOT = Path(__file__).parents[1]
-THEME = ROOT / 'wordpress/web/app/themes/bioco-divi/style.css'
 SAVED = json.loads((ROOT / 'tests/fixtures/timeline-saved-2026-10.json').read_text())
+UNKNOWN = 'wir: Unbekannter Stand der Timeline, nichts geändert. Von Hand in Divi umstellen oder den Fingerabdruck neu aufnehmen.'
 
 
 def php(script, payload):
-    script = script.replace('WP_SERIALIZER', WP_SERIALIZER_STUB)
     result = subprocess.run(['php', '-r', script], cwd=ROOT, input=json.dumps(payload), text=True, capture_output=True, check=True)
     assert not result.stderr
     return json.loads(result.stdout)
 
 
-def convert(blocks):
-    return php(HARNESS.replace('bioco_import_editorial_content', 'bioco_import_timeline_layout_content'), blocks)
-
-
 def controls(block):
-    return block['attrs']['module']['decoration']
-
-
-def without_layout(tree):
-    tree = copy.deepcopy(tree)
-    for block in walk([tree]):
-        block['attrs'].get('module', {}).pop('decoration', None)
-    return [(b['blockName'], b['attrs']) for b in walk([tree])]
-
-
-def test_saved_import_layout_becomes_exactly_the_current_import_layout():
-    plan = next(item for item in _wir_plan() if item['block'] == 'timeline')
-    plan['values']['items'] = plan['values']['items'][:2]
-    before = _compose({'block': 'rich-text', 'values': {'text': '<p>Vorher</p>'}})
-    result = convert([before, SAVED])
-    assert result['count'] == 1 and result['second'] == 0 and result['stable']
-    assert result['blocks'][0]['attrs'] == before['attrs']
-    expected = _compose(plan)
-    assert [b['attrs'] for b in walk([result['blocks'][1]])] == [b['attrs'] for b in walk([expected])]
-
-
-def test_added_reordered_and_restyled_entries_keep_everything_but_the_layout():
-    saved = copy.deepcopy(SAVED)
-    added = copy.deepcopy(saved['innerBlocks'][1])
-    added['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['id'] = 'neu'
-    added['innerBlocks'][0]['innerBlocks'][0]['attrs']['module']['decoration']['background']['desktop']['value']['color'] = '#8ab272'
-    saved['innerBlocks'].append(added)
-    saved['innerContent'].append(None)
-    saved['innerBlocks'][1:3] = reversed(saved['innerBlocks'][1:3])
-    saved['innerBlocks'][0]['innerBlocks'][0]['innerBlocks'][0]['attrs']['modulePreset'] = ['editor-preset']
-    result = convert([saved])
-    assert result['count'] == 1
-    timeline = result['blocks'][0]
-    assert without_layout(timeline) == without_layout(saved)
-    assert controls(timeline['innerBlocks'][3]['innerBlocks'][0]['innerBlocks'][0])['background']['desktop']['value']['color'] == '#8ab272'
-
-
-@pytest.mark.parametrize('width', ['820px', '1280px'])
-def test_other_import_widths_stay(width):
-    saved = copy.deepcopy(SAVED)
-    for row in saved['innerBlocks']:
-        controls(row)['sizing']['desktop']['value']['maxWidth'] = width
-    result = convert([saved])
-    assert result['count'] == 1 and result['second'] == 0
-    for row in result['blocks'][0]['innerBlocks']:
-        assert controls(row)['sizing']['desktop']['value'] == {'width': '80%', 'maxWidth': width, 'alignment': 'center'}
-
-
-PARTS = {
-    'section': lambda t: t,
-    'header': lambda t: t['innerBlocks'][0],
-    'header column': lambda t: t['innerBlocks'][0]['innerBlocks'][0],
-    'item': lambda t: t['innerBlocks'][2],
-    'badge': lambda t: t['innerBlocks'][2]['innerBlocks'][0],
-    'content': lambda t: t['innerBlocks'][2]['innerBlocks'][1],
-}
-EDITS = {
-    'sizing': {'maxWidth': '900px'},
-    'spacing': {'margin': {'top': '40px'}},
-    'layout': {'columnGap': '40px'},
-    'border': {'styles': {'left': {'width': '7px'}}},
-    'transform': {'translate': {'x': '9px'}},
-    'position': {'mode': 'relative'},
-}
+    return block['attrs']['module'].setdefault('decoration', {})
 
 
 def merge(target, change):
@@ -109,298 +39,9 @@ def merge(target, change):
             target[key] = item
 
 
-def leaves(node, path=()):
-    for key, item in node.items():
-        if isinstance(item, dict):
-            yield from leaves(item, path + (key,))
-        else:
-            yield path + (key,)
+def css_class(block):
+    return block['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']
 
-
-def php_many(trees):
-    """One PHP process for a whole class of inputs."""
-    script = HARNESS.split('try {')[0] + r"""
-    $out = [];
-    foreach (json_decode(stream_get_contents(STDIN), true) as $tree) {
-        try { $out[] = ['count' => bioco_import_timeline_layout_content(serialize_blocks([$tree]))[1]]; }
-        catch (RuntimeException $error) { $out[] = ['error' => $error->getMessage()]; }
-    }
-    echo json_encode($out);"""
-    return php(script, trees)
-
-
-@pytest.fixture(scope='module')
-def current():
-    return convert([SAVED])['blocks'][0]
-
-
-@pytest.mark.parametrize('state', ['former', 'current'])
-def test_any_layout_edit_on_any_device_or_state_is_refused(state, current):
-    base = SAVED if state == 'former' else current
-    names, trees = [], []
-    for part, find in PARTS.items():
-        for control, change in EDITS.items():
-            for device, mode in [('desktop', 'value'), ('tablet', 'value'), ('phone', 'value'), ('desktop', 'hover')]:
-                tree = copy.deepcopy(base)
-                merge(controls(find(tree)), {control: {device: {mode: change}}})
-                names.append((part, control, device, mode)); trees.append(tree)
-        # Every value the import wrote, removed and changed.
-        geometry = {k: v for k, v in controls(find(base)).items() if k not in ('background', 'attributes')}
-        for path in leaves(geometry):
-            for action in ('remove', 'change'):
-                tree = copy.deepcopy(base)
-                node = controls(find(tree))
-                for key in path[:-1]:
-                    node = node[key]
-                if action == 'remove':
-                    del node[path[-1]]
-                else:
-                    node[path[-1]] = '13px'
-                names.append((part, *path, action)); trees.append(tree)
-        for attrs in ({'css': {'desktop': {'value': {'mainElement': 'margin-left:9px'}}}}, {'modulePreset': ['editor-preset']}):
-            tree = copy.deepcopy(base)
-            find(tree)['attrs'].update(attrs)
-            names.append((part, *attrs)); trees.append(tree)
-    results = php_many(trees)
-    assert len(results) > 200
-    assert [n for n, r in zip(names, results, strict=True) if 'imeline' not in r.get('error', '')] == []
-
-
-def test_rows_with_different_import_widths_are_refused():
-    combinations = list(itertools.product(['820px', '1040px', '1280px'], repeat=3))
-    trees = []
-    for widths in combinations:
-        tree = copy.deepcopy(SAVED)
-        for row, width in zip(tree['innerBlocks'], widths, strict=True):
-            controls(row)['sizing']['desktop']['value']['maxWidth'] = width
-        trees.append(tree)
-    for widths, result in zip(combinations, php_many(trees), strict=True):
-        assert ('error' in result) == (len(set(widths)) > 1), widths
-
-
-def test_partly_converted_timelines_are_refused(current):
-    trees = []
-    for index in range(len(SAVED['innerBlocks'])):
-        tree = copy.deepcopy(SAVED)
-        tree['innerBlocks'][index] = copy.deepcopy(current['innerBlocks'][index])
-        trees.append(tree)
-    for source, other in [(SAVED, current), (current, SAVED)]:
-        tree = copy.deepcopy(source)
-        tree['attrs'] = copy.deepcopy(other['attrs'])
-        trees.append(tree)
-    assert all('error' in r for r in php_many(trees))
-
-
-@pytest.mark.parametrize('change', ['extra column', 'other row', 'no rows', 'swapped columns'])
-def test_other_structures_are_refused(change):
-    tree = copy.deepcopy(SAVED)
-    item = tree['innerBlocks'][2]
-    if change == 'extra column':
-        item['innerBlocks'].append(copy.deepcopy(item['innerBlocks'][1]))
-        item['innerContent'].append(None)
-    elif change == 'other row':
-        item['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['class'] = 'eigene-zeile'
-    elif change == 'no rows':
-        tree['innerBlocks'], tree['innerContent'] = [], []
-    else:
-        item['innerBlocks'].reverse()
-    assert 'imeline' in convert([tree])['error']
-
-
-@pytest.mark.parametrize('state', ['former', 'current'])
-def test_changed_columns_classes_and_unknown_settings_are_refused(state, current):
-    base = SAVED if state == 'former' else current
-    legacy = sorted(set(re.findall(r'\.(bioco-divi-timeline[\w-]*)', THEME.read_text())))
-    assert legacy
-    names, trees = [], []
-
-    def add(name, change):
-        tree = copy.deepcopy(base)
-        change(tree)
-        names.append(name); trees.append(tree)
-
-    for part, find in PARTS.items():
-        def html(tree, find=find):
-            return find(tree)['attrs']['module']['advanced']['htmlAttributes']
-        for extra in [*legacy, 'eigene-klasse']:
-            add((part, extra), lambda t, extra=extra: html(t)['desktop']['value'].update({'class': html(t)['desktop']['value']['class'] + ' ' + extra}))
-        add((part, 'phone class'), lambda t: html(t).update(phone={'value': {'class': 'x'}}))
-        add((part, 'style'), lambda t: html(t)['desktop']['value'].update(style='margin:9px'))
-        add((part, 'editable attribute'), lambda t, find=find: merge(controls(find(t)), {'attributes': {'desktop': {'value': {'attributes': [{'name': 'style', 'value': 'margin:9px'}]}}}}))
-        for key in ('columnStructure', 'type', 'gutter'):
-            for device in ('desktop', 'tablet', 'phone'):
-                add((part, key, device), lambda t, find=find, key=key, device=device: merge(
-                    find(t)['attrs']['module']['advanced'], {key: {device: {'value': '1_2,1_2'}}}))
-        add((part, 'unknown setting'), lambda t, find=find: find(t)['attrs'].update(neu={'desktop': {'value': 'x'}}))
-
-    def two_header_columns(tree):
-        row = tree['innerBlocks'][0]
-        row['innerBlocks'].append(copy.deepcopy(row['innerBlocks'][0]))
-        row['innerContent'].append(None)
-    add('two header columns', two_header_columns)
-    results = php_many(trees)
-    assert [n for n, r in zip(names, results, strict=True) if 'imeline' not in r.get('error', '')] == []
-
-
-@pytest.mark.parametrize('section_class', ['eigene-klasse', '', None])
-@pytest.mark.parametrize('first', [True, False])
-@pytest.mark.parametrize('nested', [True, False])
-def test_timeline_without_its_section_class_stops_the_whole_page(section_class, first, nested):
-    hidden = copy.deepcopy(SAVED)
-    value = hidden['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']
-    if section_class is None:
-        del value['class']
-    else:
-        value['class'] = section_class
-    if nested:
-        hidden = {'blockName': 'divi/placeholder', 'attrs': {}, 'innerBlocks': [hidden], 'innerHTML': '', 'innerContent': [None]}
-    result = command({'post': '34', 'apply': True}, (hidden, SAVED) if first else (SAVED, hidden))
-    assert 'section classes' in result['error'] and result['saved'] == []
-
-
-@pytest.mark.parametrize('width', ['42rem', '58rem', '74rem'])
-@pytest.mark.parametrize('align', ['left', 'center'])
-def test_header_import_variants_and_editable_anchor_list_stay(width, align):
-    saved = copy.deepcopy(SAVED)
-    column = saved['innerBlocks'][0]['innerBlocks'][0]
-    controls(column)['sizing']['desktop']['value'].update(maxWidth=width, alignment=align)
-    row = saved['innerBlocks'][1]
-    controls(row)['attributes'] = {'desktop': {'value': {'attributes': [
-        {'id': 'a', 'name': 'id', 'value': 'timeline_2013'}, {'id': 'b', 'name': 'class', 'value': 'bioco-timeline-item-row'}]}}}
-    result = convert([saved])
-    assert result['count'] == 1 and result['second'] == 0
-    converted = result['blocks'][0]['innerBlocks']
-    assert converted[0]['innerBlocks'][0]['attrs'] == column['attrs']
-    assert controls(converted[1])['attributes'] == controls(row)['attributes']
-
-
-def test_a_single_remaining_trace_stops_the_whole_page():
-    """Strip every trace of a second timeline but one; each one alone must be noticed."""
-    def strip(tree):
-        for block in walk([tree]):
-            block['attrs']['module'].get('meta', {}).clear()
-            values = block['attrs']['module'].get('advanced', {}).get('htmlAttributes', {}).get('desktop', {}).get('value', {})
-            values.pop('class', None)
-            layout = block['attrs']['module'].get('decoration', {}).get('layout', {}).get('desktop', {}).get('value', {})
-            layout.pop('columnGap', None)
-        return tree
-
-    bare = strip(copy.deepcopy(SAVED))
-    names, pages = [], []
-    for index, (original, _) in enumerate(zip(walk([SAVED]), walk([bare]), strict=True)):
-        module = original['attrs']['module']
-        traces = []
-        css = module.get('advanced', {}).get('htmlAttributes', {}).get('desktop', {}).get('value', {}).get('class', '')
-        if 'timeline' in css:
-            traces.append({'advanced': {'htmlAttributes': {'desktop': {'value': {'class': css}}}}})
-            traces.append({'advanced': {'htmlAttributes': {'desktop': {'value': {'class': 'x ' + css.replace('bioco-', 'bioco-divi-')}}}}})
-        if module.get('meta', {}).get('adminLabel', {}).get('desktop', {}).get('value') == 'Zeitleiste Kopf':
-            traces.append({'meta': module['meta']})
-        if module.get('decoration', {}).get('layout', {}).get('desktop', {}).get('value', {}).get('gridTemplateColumns'):
-            for align in ('start', 'stretch'):
-                layout = copy.deepcopy(module['decoration']['layout'])
-                layout['desktop']['value']['alignItems'] = align
-                traces.append({'decoration': {'layout': layout}})
-        if 'timeline' in css:
-            for device, mode in [('desktop', 'value'), ('desktop', 'hover'), ('tablet', 'value'), ('phone', 'value')]:
-                traces.append({'advanced': {'htmlAttributes': {device: {mode: {'class': css}}}}})
-                traces.append({'decoration': {'attributes': {device: {mode: {'attributes': [{'name': 'class', 'value': css}]}}}}})
-        for trace in traces:
-            tree = copy.deepcopy(bare)
-            merge(list(walk([tree]))[index]['attrs']['module'], copy.deepcopy(trace))
-            for page in ([tree, SAVED], [SAVED, tree]):
-                names.append((index, trace)); pages.append(page)
-    assert len(pages) > 30
-    script = HARNESS.split('try {')[0] + """
-    $out = [];
-    foreach (json_decode(stream_get_contents(STDIN), true) as $page) {
-        try { $out[] = bioco_import_timeline_layout_content(serialize_blocks($page))[1]; }
-        catch (RuntimeException $error) { $out[] = 'refused'; }
-    }
-    echo json_encode($out);"""
-    assert [n for n, r in zip(names, php(script, pages), strict=True) if r != 'refused'] == []
-
-
-def test_divi_save_defaults_and_colors_are_not_layout_edits():
-    saved = copy.deepcopy(SAVED)
-    for block in (saved, saved['innerBlocks'][0]):
-        controls(block)['layout'] = {'desktop': {'value': {'display': 'block'}}}
-    controls(saved)['background']['desktop']['value']['color'] = '#ffffff'
-    controls(saved['innerBlocks'][1])['border'] = {}
-    result = convert([saved])
-    assert result['count'] == 1 and result['second'] == 0
-    assert controls(result['blocks'][0])['background']['desktop']['value']['color'] == '#ffffff'
-    assert controls(result['blocks'][0])['layout'] == {'desktop': {'value': {'display': 'block'}}}
-
-
-@pytest.mark.parametrize('state', ['former', 'current'])
-def test_header_only_before_the_first_entry(state, current):
-    base = SAVED if state == 'former' else current
-    rows = base['innerBlocks']
-    orders = [[0, 0, 1, 2], [0, 1, 0, 2], [0, 1, 2, 0], [1, 0, 2], [1, 2, 0]]
-    trees = [{**base, 'innerBlocks': [rows[i] for i in order], 'innerContent': [None] * len(order)} for order in orders]
-    assert ['error' in r for r in php_many(trees)] == [True] * len(orders)
-    # The header itself is optional and entries may be in any order.
-    trees = [{**base, 'innerBlocks': [rows[i] for i in order], 'innerContent': [None] * len(order)} for order in ([1, 2], [0, 2, 1])]
-    assert [r.get('count') for r in php_many(trees)] == [int(state == 'former')] * 2
-
-
-@pytest.mark.parametrize('state', ['former', 'current'])
-def test_layout_or_timeline_parts_inside_the_columns_are_refused(state, current):
-    base = SAVED if state == 'former' else current
-    ordinary = _compose({'block': 'rich-text', 'values': {'text': '<p>x</p>'}})
-    text = ordinary['innerBlocks'][0]['innerBlocks'][0]['innerBlocks'][0]
-    group = {'blockName': 'divi/group', 'attrs': {}, 'innerHTML': ''}
-    inside = [base, base['innerBlocks'][0], base['innerBlocks'][1], base['innerBlocks'][1]['innerBlocks'][1], ordinary, ordinary['innerBlocks'][0]]
-    inside += [{**r, 'blockName': r['blockName'] + '-inner'} for r in (ordinary['innerBlocks'][0], ordinary['innerBlocks'][0]['innerBlocks'][0])]
-    for css in ('bioco-timeline-item-row', 'bioco-divi-timeline-badge', 'x bioco-timeline-section'):
-        module = copy.deepcopy(text)
-        module['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['class'] = css
-        inside.append(module)
-    columns = [PARTS['header column'], PARTS['badge'], PARTS['content']]
-
-    def add(find, block):
-        tree = copy.deepcopy(base)
-        column = find(tree)
-        column['innerBlocks'].append(copy.deepcopy(block))
-        column['innerContent'].append(None)
-        return tree
-
-    trees = [add(find, block) for find in columns for item in inside
-             for block in (item, {**group, 'innerBlocks': [item], 'innerContent': [None]})]
-    assert ['error' in r for r in php_many(trees)] == [True] * len(trees)
-    # An extra ordinary module is content, not layout.
-    assert [r.get('count') for r in php_many([add(find, text) for find in columns])] == [int(state == 'former')] * 3
-
-
-def test_ordinary_rows_with_a_similar_grid_or_label_are_left_alone():
-    page = _compose({'block': 'rich-text', 'values': {'text': '<p>Termine</p>'}})
-    page['attrs']['module']['meta'] = {'adminLabel': {'desktop': {'value': 'Zeitleiste'}}}
-    row = page['innerBlocks'][0]
-    merge(row['attrs'], {'module': {'decoration': {'layout': {'desktop': {'value': {
-        'display': 'grid', 'gridColumnWidths': 'manual', 'gridTemplateColumns': '120px minmax(0, 1fr)'}}}}}})
-    for blocks in ([page, SAVED], [SAVED, page]):
-        result = convert(blocks)
-        assert result['count'] == 1 and result['second'] == 0
-        assert result['blocks'][blocks.index(page)]['attrs'] == page['attrs']
-        assert result['blocks'][blocks.index(page)]['innerBlocks'][0]['attrs'] == row['attrs']
-
-
-def test_conflicting_classes_elsewhere_on_the_page_do_not_matter():
-    page = _compose({'block': 'rich-text', 'values': {'text': '<p>Termine</p>'}})
-    page['attrs']['module']['advanced']['htmlAttributes']['desktop']['value']['class'] = 'eins'
-    merge(controls(page) if 'decoration' in page['attrs']['module'] else page['attrs']['module'].setdefault('decoration', {}),
-          {'attributes': {'desktop': {'value': {'attributes': [{'name': 'class', 'value': 'zwei'}]}}}})
-    result = convert([page, SAVED])
-    assert result['count'] == 1 and result['blocks'][0]['attrs'] == page['attrs']
-    # The same conflict on a timeline is an edit.
-    saved = copy.deepcopy(SAVED)
-    merge(controls(saved), {'attributes': {'desktop': {'value': {'attributes': [{'name': 'class', 'value': 'zwei'}]}}}})
-    assert 'error' in convert([saved])
-
-
-EDITED = copy.deepcopy(SAVED)
-controls(EDITED['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
 
 MANIFEST = json.loads((ROOT / 'wordpress/web/app/mu-plugins/bioco-core/assets/design-system.json').read_text())
 EXPORT = json.loads((ROOT / 'wordpress/design-system/exports/presets.json').read_text())
@@ -417,7 +58,8 @@ def divi():
 # replaced: the prepared UPDATE runs against an SQLite row that another writer can change.
 # With BIOCO_TEST_MYSQL_SOCKET the same tests use a disposable MySQL or MariaDB server;
 # BIOCO_TEST_MYSQL_ENGINE selects InnoDB (default) or MyISAM.
-CLI = HARNESS.split('try {')[0] + r"""
+FAKES = HARNESS.split('try {')[0].replace('WP_SERIALIZER', WP_SERIALIZER_STUB.replace(
+    "$name = $block['blockName'];", "$name = $block['blockName']; if ($name === null) return implode('', $block['innerContent']);")) + r"""
 class WP_CLI {
     static function error($m) { throw new RuntimeException($m); }
     static function success($m) { global $log; $log[] = $m; }
@@ -432,6 +74,10 @@ class FakePresets { static function get_data() { global $input; return $input['d
 class FakeData { static function get_global_variables() { global $input; return array_map(fn($v) => (object) $v, $input['divi']['variables']); } }
 class_alias('FakePresets', 'ET\\Builder\\Packages\\GlobalData\\GlobalPreset');
 class_alias('FakeData', 'ET\\Builder\\Packages\\GlobalData\\GlobalData');
+require BIOCO_CORE_DIR . '/includes/design-system.php';
+require 'wordpress/web/app/mu-plugins/bioco-import/includes/design-system.php';
+"""
+CLI = FAKES + r"""
 class FakeDatabase {
     public $posts = 'posts';
     public $options = 'options';
@@ -509,8 +155,7 @@ function clean_post_cache($id) {}
 function wp_revisions_enabled($page) { return true; }
 function _wp_put_post_revision($page) { global $revisions; $revisions[] = $page->post_content; return 35; }
 function is_wp_error($value) { return false; }
-require BIOCO_CORE_DIR . '/includes/design-system.php';
-foreach (['design-system', 'native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plugins/bioco-import/includes/$file.php";
+foreach (['native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plugins/bioco-import/includes/$file.php";
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
 $after = get_post(34);
@@ -519,38 +164,13 @@ echo json_encode(['log' => $log, 'error' => $error, 'saved' => $after->post_cont
 """
 
 
-def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None):
-    result = php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
-    assert result['revision'] in (None, True)
-    return {key: result[key] for key in ('log', 'error', 'saved')}
-
-
-def test_command_previews_by_default_and_writes_only_with_apply():
-    preview = command({'post': '34'})
-    assert preview == {'log': ['would-convert 34: 1 of 1 timeline(s).'], 'error': None, 'saved': []}
-    applied = command({'post': '34', 'apply': True})
-    assert applied['error'] is None and len(applied['saved']) == 1
-    again = command({'post': '34', 'apply': True}, applied['saved'][0])
-    assert again == {'log': ['converted 34: 0 of 1 timeline(s).'], 'error': None, 'saved': []}
-
-
-@pytest.mark.parametrize('flags,options', [
-    ({}, {}),
-    ({'post': '0'}, {}),
-    ({'post': '99', 'apply': True}, {}),
-    ({'post': '34', 'apply': True}, {'type': 'post'}),
-    ({'post': '34', 'apply': True}, {'status': 'trash'}),
-    ({'post': '34', 'apply': True}, {'blocks': (SAVED['innerBlocks'][0],)}),
-    ({'post': '34', 'apply': True}, {'blocks': (SAVED, EDITED)}),
-])
-def test_command_refuses_without_writing(flags, options):
-    result = command(flags, **options)
-    assert result['error'] and result['saved'] == [] and result['log'] == []
-
-
 SPACING = ('group', 'divi/spacing', 'BIOCO Section Spacing')
 SECTION = ('module', 'divi/section', 'BIOCO Standard Section')
 ROW = ('module', 'divi/row', 'BIOCO Content Row')
+
+
+INHERITED = [SPACING, SECTION, ROW, ('module', 'divi/heading', 'BIOCO Display Heading'),
+             ('group', 'divi/font', 'BIOCO Heading Typography'), ('group', 'divi/font-body', 'BIOCO Body Typography')]
 
 
 def saved_preset(storage, kind, key, name):
@@ -590,52 +210,319 @@ def missing_preset(which):
     return storage
 
 
+def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None):
+    result = php(CLI, {'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
+    assert result['revision'] in (None, True)
+    return {key: result[key] for key in ('log', 'error', 'saved')}
+
+
+def states(pages, storage=None):
+    """State per page in one PHP process: former, current, unknown or refused."""
+    script = FAKES + """
+    $out = [];
+    foreach ($input['pages'] as $page) {
+        try { $out[] = bioco_import_timeline_plan(serialize_blocks($page), ['Bioco_Divi_Foundation', 'timeline_presets'])['state'] ?? 'unknown'; }
+        catch (RuntimeException $error) { $out[] = 'refused'; }
+    }
+    echo json_encode($out);"""
+    return php(script, {'pages': pages, 'divi': storage or divi()})
+
+
+APPLY = {'post': '34', 'apply': True}
+
+
+@pytest.fixture(scope='module')
+def current():
+    return _compose(next(item for item in _wir_plan() if item['block'] == 'timeline'))
+
+
+def text_section(text='<p>Termine</p>'):
+    return _compose({'block': 'rich-text', 'values': {'text': text}})
+
+
+def test_the_known_state_becomes_exactly_the_current_import_and_stays_there(current):
+    marker = {'blockName': None, 'attrs': {}, 'innerBlocks': [], 'innerHTML': '', 'innerContent': ['<!-- bioco:section timeline,timeline_2013 -->\n']}
+    before = text_section()
+    result = command(APPLY, (before, marker, SAVED, text_section('<p>Nachher</p>')))
+    assert result['error'] is None and result['log'][-1] == 'converted 34.'
+    saved = result['saved'][0]
+    assert saved[0]['attrs'] == before['attrs'] and 'bioco:section timeline,' in saved[1]['innerHTML']
+    timeline = next(b for b in saved if b['blockName'] == 'divi/section' and 'timeline' in json.dumps(b))
+    assert [(b['blockName'], b['attrs']) for b in walk([timeline])] == [(b['blockName'], b['attrs']) for b in walk([current])]
+    again = command(APPLY, saved)
+    assert again['error'] is None and again['saved'] == [] and again['log'][-1] == 'unchanged 34: bereits umgestellt.'
+
+
+def test_dry_run_is_the_default_and_names_the_recorded_fingerprints():
+    for flags in ({'post': '34'}, {'post': '34', 'dry-run': True}):
+        result = command(flags)
+        assert result['error'] is None and result['saved'] == [] and result['log'][-1] == 'would-convert 34.'
+        names, values = zip(*(line.split(': ') for line in result['log'][:-1]), strict=True)
+        assert names == ('section', 'presets', 'result') and all(len(v) == 64 for v in values)
+
+
+def test_unknown_state_prints_its_fingerprints_and_the_compared_state():
+    saved = copy.deepcopy(SAVED)
+    controls(saved['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
+    known, unknown = command({'post': '34', 'dump': True}), command({'post': '34', 'dump': True}, (saved,))
+    assert unknown['error'] == UNKNOWN and unknown['saved'] == []
+    differs = [a.split(':')[0] for a, b in zip(known['log'][:3], unknown['log'][:3], strict=True) if a != b]
+    assert differs == ['section']  # the converter overwrites this very width
+    for result in (known, unknown):
+        dump = json.loads(result['log'][3])
+        for part in ('section', 'presets'):
+            line = next(line for line in result['log'] if line.startswith(part))
+            canonical = json.dumps(dump[part], ensure_ascii=False, separators=(',', ':'))
+            assert line == part + ': ' + hashlib.sha256(canonical.encode()).hexdigest()
+    assert '900px' in unknown['log'][3] and 'BIOCO Section Spacing' in unknown['log'][3]
+
+
+@pytest.mark.parametrize('flags,options', [
+    ({}, {}),
+    ({'post': '0'}, {}),
+    ({**APPLY, 'dry-run': True}, {}),
+    ({**APPLY, 'dump': True}, {}),
+    ({'post': '99', 'apply': True}, {}),
+    (APPLY, {'type': 'post'}),
+    (APPLY, {'status': 'trash'}),
+    (APPLY, {'blocks': (text_section(),)}),
+    (APPLY, {'blocks': (SAVED, SAVED)}),
+    (APPLY, {'blocks': (SAVED['innerBlocks'][0],)}),
+])
+def test_command_refuses_without_writing(flags, options):
+    result = command(flags, **options)
+    assert result['error'] and result['saved'] == [] and result['log'] == []
+
+
+MUTATE = FAKES + """
+    $keep = $input['keep'];
+    // Change and remove every single stored value below the named keys.
+    $variants = function (array $node, array $path = []) use (&$variants, $keep) {
+        foreach ($node as $key => $value) {
+            if (in_array($key, $keep, true)) continue;
+            if (is_array($value)) {
+                foreach ($variants($value, [...$path, $key]) as $name => $variant) yield $name => [$key => $variant] + $node;
+            } else {
+                yield implode('.', [...$path, $key]) . ' changed' => [$key => 'x' . $value] + $node;
+                yield implode('.', [...$path, $key]) . ' removed' => array_diff_key($node, [$key => true]);
+            }
+        }
+    };
+    $state = function (array $section) {
+        try { return bioco_import_timeline_plan(serialize_blocks([$section]), ['Bioco_Divi_Foundation', 'timeline_presets'])['state'] ?? 'unknown'; }
+        catch (RuntimeException $error) { return 'refused'; }
+    };
+    $total = 0; $accepted = [];
+"""
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_every_single_changed_or_removed_value_is_refused(state, current):
+    script = MUTATE + """
+    if ($state($input['section']) !== $input['state']) throw new RuntimeException('base');
+    $sections = function (array $block) use (&$sections, $variants) {
+        foreach ($variants($block['attrs']) as $name => $attrs) yield $block['blockName'] . ' ' . $name => ['attrs' => $attrs] + $block;
+        foreach ($block['innerBlocks'] as $i => $child) {
+            foreach ($sections($child) as $name => $variant) {
+                $copy = $block; $copy['innerBlocks'][$i] = $variant;
+                yield "$i/$name" => $copy;
+            }
+        }
+    };
+    foreach ($sections($input['section']) as $name => $section) {
+        $total++;
+        if (!in_array($state($section), ['unknown', 'refused'], true)) $accepted[] = $name;
+    }
+    echo json_encode([$total, $accepted]);"""
+    total, accepted = php(script, {'section': SAVED if state == 'former' else current, 'state': state, 'divi': divi(), 'keep': []})
+    assert total > 800 and accepted == []
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_every_changed_value_in_inherited_presets_and_variables_is_refused(state, current):
+    script = MUTATE + """
+    $original = $input['divi'];
+    foreach ($input['inherited'] as [$type, $key, $id]) {
+        foreach ($variants($original['presets'][$type][$key]['items'][$id]) as $name => $preset) {
+            $input['divi'] = $original; $input['divi']['presets'][$type][$key]['items'][$id] = $preset;
+            $total++;
+            if ($state($input['section']) !== 'unknown') $accepted[] = "$id $name";
+        }
+    }
+    echo json_encode([$total, $accepted]);"""
+    presets = [(kind, key, saved_preset(divi(), kind, key, name)['id']) for kind, key, name in INHERITED]
+    total, accepted = php(script, {'section': SAVED if state == 'former' else current, 'divi': divi(), 'inherited': presets, 'keep': ['created', 'updated', 'version']})
+    assert total > 80 and accepted == []
+
+
+def edited(change, base=SAVED):
+    tree = copy.deepcopy(base)
+    change(tree)
+    return tree
+
+
+def rows(order):
+    return lambda t: t.update(innerBlocks=[copy.deepcopy(t['innerBlocks'][i]) for i in order], innerContent=[None] * len(order))
+
+
+def add(find, block):
+    def change(tree):
+        parent = find(tree)
+        parent['innerBlocks'].append(copy.deepcopy(block))
+        parent['innerContent'].append(None)
+    return change
+
+
+def header_column(tree):
+    return tree['innerBlocks'][0]['innerBlocks'][0]
+
+
+def badge(tree):
+    return tree['innerBlocks'][1]['innerBlocks'][0]['innerBlocks'][0]
+
+
+ADDED = {
+    'badge minimum width': lambda t: merge(controls(badge(t)), {'sizing': {'desktop': {'value': {'minWidth': '600px'}}}}),
+    'header column width': lambda t: merge(controls(header_column(t)), {'sizing': {'phone': {'value': {'minWidth': '600px'}}}}),
+    'header column CSS': lambda t: header_column(t)['attrs'].update(css={'phone': {'value': {'mainElement': 'min-width:600px'}}}),
+    'hover': lambda t: merge(controls(t['innerBlocks'][2]), {'spacing': {'desktop': {'hover': {'margin': {'top': '9px'}}}}}),
+    'section width': lambda t: merge(controls(t), {'sizing': {'desktop': {'value': {'width': '50%'}}}}),
+    'columns': lambda t: merge(t['innerBlocks'][1]['attrs']['module']['advanced'], {'columnStructure': {'phone': {'value': '1_2,1_2'}}}),
+    'extra class': lambda t: css_class(t['innerBlocks'][1]).update({'class': 'bioco-timeline-item-row bioco-divi-timeline-item-row'}),
+    'phone class': lambda t: t['attrs']['module']['advanced']['htmlAttributes'].update(phone={'value': {'class': 'x'}}),
+    'attribute list': lambda t: merge(controls(t), {'attributes': {'desktop': {'value': {'attributes': [{'name': 'style', 'value': 'margin:9px'}]}}}}),
+    'preset': lambda t: header_column(t)['attrs'].update(modulePreset=['editor-preset']),
+    'colour': lambda t: merge(controls(t), {'background': {'desktop': {'value': {'color': '#ffffff'}}}}),
+    'Divi default': lambda t: merge(controls(t), {'layout': {'desktop': {'value': {'display': 'block'}}}}),
+    'entry order': rows([0, 2, 1, 3, 4, 5, 6]),
+    'header last': rows([1, 2, 3, 4, 5, 6, 0]),
+    'header between entries': rows([0, 1, 0, 2, 3, 4, 5, 6]),
+    'no header': rows([1, 2, 3, 4, 5, 6]),
+    'missing entry': rows([0, 1, 2, 3, 4, 5]),
+    'duplicated entry': rows([0, 1, 1, 2, 3, 4, 5, 6]),
+    'no rows': rows([]),
+    'swapped columns': lambda t: t['innerBlocks'][1]['innerBlocks'].reverse(),
+    'extra text': add(lambda t: t['innerBlocks'][1]['innerBlocks'][1], badge(SAVED)),
+    'nested row': add(header_column, SAVED['innerBlocks'][1]),
+    'nested section': add(header_column, SAVED),
+    'nested ordinary row': add(lambda t: t['innerBlocks'][1]['innerBlocks'][1], text_section()['innerBlocks'][0]),
+    'other block type': lambda t: t['innerBlocks'][1].update(blockName='divi/row-inner'),
+    'loose HTML': lambda t: t['innerContent'].insert(1, '<p>lose</p>'),
+}
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_additions_and_other_structures_are_refused(state, current):
+    base = SAVED if state == 'former' else current
+    assert states([[base]]) == [state]
+    result = dict(zip(ADDED, states([[edited(change, base)] for change in ADDED.values()]), strict=True))
+    assert {name for name, value in result.items() if value not in ('unknown', 'refused')} == set()
+
+
+def test_mixed_states_are_refused(current):
+    pages = []
+    for source, other in ((SAVED, current), (current, SAVED)):
+        pages.append([{**source, 'attrs': other['attrs']}])
+        for index, row in enumerate(other['innerBlocks']):
+            pages.append([{**source, 'innerBlocks': [row if i == index else old for i, old in enumerate(source['innerBlocks'])]}])
+    # The header column and the header row's own values differ in every case.
+    assert set(states(pages)) == {'unknown'}
+
+
+def renamed(tree, gap='32px'):
+    """A second timeline with other classes, another header label and an own gap."""
+    for block in walk([tree]):
+        block['attrs']['module'].pop('meta', None)
+        css_class(block)['class'] = 'eigene-klasse'
+        layout = controls(block).get('layout', {}).get('desktop', {}).get('value', {})
+        if 'columnGap' in layout:
+            layout['columnGap'] = gap
+
+
+def wrapped(block):
+    return {'blockName': 'divi/placeholder', 'attrs': {}, 'innerBlocks': [block], 'innerHTML': '', 'innerContent': [None]}
+
+
+def grid_row(value):
+    page = text_section()
+    merge(page['innerBlocks'][0]['attrs'], {'module': {'decoration': {'layout': value}}})
+    return page
+
+
+def test_any_further_timeline_or_its_grid_stops_the_whole_page(current):
+    same_grid = grid_row(controls(SAVED['innerBlocks'][1])['layout'])
+    others = [
+        SAVED, current, edited(renamed), wrapped(edited(renamed)), same_grid,
+        grid_row({'phone': {'value': {'gridTemplateColumns': '120px  minmax(0,1fr)'}}}),
+        edited(lambda t: css_class(t).pop('class')),
+        SAVED['innerBlocks'][1], text_section('<div class="bioco-divi-timeline">x</div>'),
+        {'blockName': None, 'attrs': {}, 'innerBlocks': [], 'innerHTML': '', 'innerContent': ['<div class="bioco-timeline-item-row"></div>']},
+    ]
+    pages = [page for other in others for page in ([other, SAVED], [SAVED, other])]
+    assert states(pages) == ['refused'] * len(pages)
+    for blocks in ((edited(renamed), SAVED), (SAVED, same_grid)):
+        result = command(APPLY, blocks)
+        assert '2 Timeline-Abschnitte' in result['error'] and result['saved'] == []
+
+
+def test_ordinary_sections_do_not_matter_and_stay():
+    label = text_section()
+    label['attrs']['module']['meta'] = {'adminLabel': {'desktop': {'value': 'Zeitleiste'}}}
+    grid = grid_row({'desktop': {'value': {'display': 'grid', 'gridTemplateColumns': '1fr 1fr'}}})
+    assert states([[label, SAVED, grid], [wrapped(SAVED)]]) == ['former', 'former']
+    saved = command(APPLY, (label, SAVED, grid))['saved'][0]
+    assert [saved[0]['attrs'], saved[2]['innerBlocks'][0]['attrs']] == [label['attrs'], grid['innerBlocks'][0]['attrs']]
+
+
+def test_only_key_order_and_empty_leftovers_are_ignored():
+    def reverse(node):
+        return {k: reverse(v) for k, v in reversed(node.items())} if isinstance(node, dict) else node
+    tree = copy.deepcopy(SAVED)
+    for block in walk([tree]):
+        block['attrs'] = reverse(block['attrs'])
+        controls(block)['transform'] = {'desktop': {'value': {}}}
+    assert states([[tree]]) == ['former']
+
+
 @pytest.mark.parametrize('storage', [
-    edit_preset(SPACING, decoration(spacing={'padding': {'top': '72px'}})),
-    edit_preset(SPACING, decoration(spacing={'padding': {'top': '72px'}}), ('styleAttrs',)),
-    edit_preset(SPACING, decoration('phone', spacing={'padding': {'left': '4px'}})),
-    edit_preset(SECTION, decoration(spacing={'margin': {'top': '9px'}})),
+    *[missing_preset(which) for which in INHERITED],
     edit_preset(SECTION, decoration(sizing={'width': '50%'})),
-    edit_preset(SECTION, decoration(sizing={'maxWidth': '900px'}), ('styleAttrs',)),
-    edit_preset(SPACING, decoration(sizing={'width': '50%'})),
+    edit_preset(SPACING, decoration('phone', spacing={'padding': {'left': '4px'}}), ('styleAttrs',)),
+    edit_preset(SPACING, decoration(sizing={'width': '50%'}), ('renderAttrs',)),
     edit_preset(SECTION, {'css': {'desktop': {'value': {'mainElement': 'margin:9px'}}}}),
     edit_preset(ROW, decoration('tablet', sizing={'width': '100%'})),
-    edit_preset(ROW, decoration(spacing={'margin': {'top': '9px'}})),
-    missing_preset(SECTION), missing_preset(SPACING), missing_preset(ROW),
     edited_variable('BIOCO Spacing 48px', value='72px'),
     edited_variable('BIOCO Spacing 48px', status='archived'),
-    default_preset('module', 'divi/column', decoration(spacing={'padding': {'left': '30px'}})),
-    default_preset('module', 'divi/row', decoration(border={'styles': {'left': {'width': '9px'}}})),
+    edited_variable('BIOCO Content Width', value='1200px'),
+    *[default_preset('module', 'divi/' + name, decoration(sizing={'minWidth': '600px'})) for name in ('section', 'row', 'column', 'heading', 'text')],
+    default_preset('module', 'divi/text', {'css': {'phone': {'value': {'mainElement': 'min-width:600px'}}}}),
+    default_preset('module', 'divi/column', decoration(attributes={'attributes': [{'name': 'style', 'value': 'margin-bottom:40px'}]})),
     default_preset('group', 'divi/spacing', decoration(spacing={'padding': {'left': '30px'}})),
-    *[default_preset('module', name, decoration(attributes={'attributes': [{'name': attribute, 'value': value}]}))
-      for name in ('divi/section', 'divi/row', 'divi/column')
-      for attribute, value in (('style', 'margin-bottom:40px'), ('class', 'bioco-divi-timeline-item-row'))],
-    default_preset('module', 'divi/column', {'module': {'advanced': {'htmlAttributes': {'phone': {'value': {'style': 'margin:9px'}}}}}}),
+    default_preset('group', 'divi/neu', decoration(spacing={'padding': {'left': '30px'}})),
 ])
-def test_edited_inherited_presets_stop_the_conversion(storage):
-    result = command({'post': '34', 'apply': True}, storage=storage)
-    assert 'preset was edited' in result['error'] and result['saved'] == []
+def test_other_inherited_presets_stop_the_conversion_and_the_repetition(storage, current):
+    assert states([[SAVED], [current]], storage) == ['unknown', 'unknown']
+    result = command(APPLY, storage=storage)
+    assert result['error'] == UNKNOWN and result['saved'] == []
 
 
-def test_an_already_current_timeline_with_an_edited_preset_is_not_a_success(current):
-    result = command({'post': '34', 'apply': True}, (current,), storage=edit_preset(SECTION, decoration(sizing={'width': '50%'})))
-    assert 'BIOCO Standard Section' in result['error'] and result['log'] == [] and result['saved'] == []
-
-
-def test_preview_already_names_an_edited_preset():
-    result = command({'post': '34'}, storage=edited_variable('BIOCO Spacing 48px', value='72px'))
-    assert result['error'].endswith('BIOCO Section Spacing') and result['log'] == []
+def test_a_variable_behind_a_variable_counts():
+    storage, other = divi(), divi()
+    for target, value in ((storage, '48px'), (other, '72px')):
+        merge(target['variables']['numbers'], {'gvid-innen': {'label': 'Innen', 'value': value, 'status': 'active'}})
+        next(v for v in target['variables']['numbers'].values() if v['label'] == 'BIOCO Spacing 48px')['value'] = \
+            '$variable({"type":"content","value":{"name":"gvid-innen","settings":{}}})$'
+    logs = [command({'post': '34'}, storage=s)['log'][1] for s in (storage, other)]
+    assert logs[0].startswith('presets: ') and logs[0] != logs[1]
 
 
 @pytest.mark.parametrize('storage', [
-    edit_preset(ROW, decoration(sizing={'maxWidth': '1200px'})),
-    edited_variable('BIOCO Content Width', value='1200px'),
-    edit_preset(SPACING, {'module': {'decoration': {'spacing': {'desktop': {'value': {'padding': {'top': '48px'}}}}}}}),
-    default_preset('module', 'divi/column', decoration(background={'color': '#fff'})),
-    default_preset('module', 'divi/heading', decoration(spacing={'margin': {'top': '9px'}})),
+    default_preset('module', 'divi/column', {}),
+    default_preset('module', 'divi/button', decoration(spacing={'margin': {'top': '9px'}})),
+    edit_preset(('module', 'divi/column', 'BIOCO Surface Card'), decoration(spacing={'margin': {'top': '9px'}})),
 ])
-def test_preset_changes_without_effect_on_the_timeline_do_not_stop_it(storage):
-    assert command({'post': '34', 'apply': True}, storage=storage)['error'] is None
+def test_presets_the_timeline_does_not_inherit_do_not_stop_it(storage):
+    assert command(APPLY, storage=storage)['error'] is None
 
 
 @pytest.mark.parametrize('race', [
@@ -647,19 +534,10 @@ def test_preset_changes_without_effect_on_the_timeline_do_not_stop_it(storage):
     "UPDATE posts SET post_content = REPLACE(post_content, 'Zeitleiste', 'zeitleiste')",
 ])
 def test_any_save_between_reading_and_writing_wins(race):
-    result = command({'post': '34', 'apply': True}, race=race)
-    assert result['error'] == 'wir: Concurrent edit: wir' and result['log'] == []
+    result = command(APPLY, race=race)
+    assert result['error'] == 'wir: Concurrent edit: wir' and 'converted 34.' not in result['log']
     if 'post_content' not in race:
         assert result['saved'] == []
-
-
-def test_a_header_column_with_its_own_width_and_css_is_refused():
-    tree = copy.deepcopy(SAVED)
-    column = tree['innerBlocks'][0]['innerBlocks'][0]
-    merge(controls(column), {'sizing': {'phone': {'value': {'minWidth': '600px'}}}})
-    column['attrs']['css'] = {'phone': {'value': {'mainElement': 'min-width:600px'}}}
-    result = command({'post': '34', 'apply': True}, (tree,))
-    assert 'header column' in result['error'] and result['saved'] == []
 
 
 PRESET_SAVES = [
@@ -673,18 +551,18 @@ PRESET_SAVES = [
 
 @pytest.mark.parametrize('save', PRESET_SAVES)
 def test_a_preset_save_between_check_and_write_wins(save):
-    result = command({'post': '34', 'apply': True}, race=save)
-    assert result == {'log': [], 'error': 'wir: Concurrent edit: wir', 'saved': []}
+    result = command(APPLY, race=save)
+    assert result['error'] == 'wir: Concurrent edit: wir' and result['saved'] == []
 
 
 @pytest.mark.parametrize('save', PRESET_SAVES)
 def test_a_preset_save_after_wordpress_loaded_its_options_is_noticed(save):
-    result = command({'post': '34', 'apply': True}, early=save)
+    result = command(APPLY, early=save)
     assert 'presets were just saved' in result['error'] and result['saved'] == []
 
 
 def test_unknown_preset_storage_is_refused():
     script = CLI.replace("$options = ['et_divi_builder_global_presets_d5' =>", "$options = ['other' =>")
-    payload = {'flags': {'post': '34', 'apply': True}, 'blocks': [SAVED], 'type': 'page', 'status': 'draft', 'race': '', 'early': '', 'divi': divi()}
+    payload = {'flags': APPLY, 'blocks': [SAVED], 'type': 'page', 'status': 'draft', 'race': '', 'early': '', 'divi': divi()}
     result = php(script, payload)
     assert 'storage was not found' in result['error'] and result['saved'] == []
