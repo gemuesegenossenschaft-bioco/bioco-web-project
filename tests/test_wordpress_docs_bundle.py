@@ -140,6 +140,7 @@ def test_uncommitted_change_of_a_page_with_history_stops(source):
     ('path = "garten/regeln.md"', 'path = "garten/keine.md"', 'keine.md'),
     ('archived = "2026-12-30"', 'archived = "2026-02-31"', '2026-02-31'),
     ('order = 3', 'reihenfolge = 3', 'reihenfolge'),
+    ('order = 3', 'order = 3\nmerges = {}', 'unbekannte Angabe merges'),
     ('key = "regeln"', 'key = "start"', 'start'),
     ('key = "regeln"\n', '', 'key'),
     ('source = "beispiel"', 'source = "beispiel"\ndocs_dir = ".."', 'docs_dir'),
@@ -236,55 +237,6 @@ def test_symbolic_links_never_lead_out_of_the_source(source, tmp_path, kind, git
     assert not source.bundle.exists()
 
 
-def test_merge_with_its_own_text_is_a_version_in_defined_order(source):
-    source.history()
-    path = 'garten/giessplan.md'
-    source.git('checkout', '-q', '-b', 'zweig')
-    source.write(path, '# Plan\n\nVom Zweig\n')
-    source.commit('2026-02-01T00:00:00+01:00')
-    source.git('checkout', '-q', 'main')
-    source.write(path, '# Plan\n\nVom Hauptzweig\n')
-    source.commit('2026-02-02T00:00:00+01:00')
-    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
-           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': '2026-02-03T00:00:00+01:00'}.items()}
-    source.git('merge', '-q', '--no-ff', '-s', 'ours', '--no-commit', 'zweig', **env)
-    source.write(path, '# Plan\n\nBeides vereint\n')
-    source.git('commit', '-qam', 'merge', **env)
-    source.write(path, '# Plan\n\nDanach\n')
-    source.commit('2026-02-04T00:00:00+01:00')
-    texts = [re.search('<p>(.*?)</p>', entry['content'])[1] for entry in pages(source.build())['giessplan']['versions']]
-    assert texts[3:] == ['Vom Zweig', 'Vom Hauptzweig', 'Beides vereint', 'Danach']
-
-
-@pytest.mark.parametrize('after', [[], ['Danach']])
-def test_merge_that_takes_the_older_side_ends_the_history_with_the_live_text(source, after):
-    """In date order the text of the side that lost comes last. The merge brings the other one back."""
-    source.history()
-    path = 'garten/giessplan.md'
-    source.git('checkout', '-q', '-b', 'zweig')
-    source.git('checkout', '-q', 'main')
-    source.write(path, '# Plan\n\nVom Hauptzweig\n')
-    source.commit('2026-02-01T00:00:00+01:00')
-    source.git('checkout', '-q', 'zweig')
-    source.write(path, '# Plan\n\nVom Zweig\n')
-    source.commit('2026-02-02T00:00:00+01:00')
-    source.git('checkout', '-q', 'main')
-    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
-           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': '2026-02-03T00:00:00+01:00'}.items()}
-    source.git('merge', '-q', '--no-ff', '-s', 'ours', '-m', 'merge', 'zweig', **env)
-    merge = source.git('rev-parse', 'HEAD')
-    for text in after:
-        source.write(path, f'# Plan\n\n{text}\n')
-        source.commit('2026-02-04T00:00:00+01:00')
-    built = pages(source.build())
-    texts = [re.search('<p>(.*?)</p>', entry['content'])[1] for entry in built['giessplan']['versions']]
-    assert texts[3:] == ['Vom Hauptzweig', 'Vom Zweig', 'Vom Hauptzweig', *after]
-    assert built['giessplan']['versions'][5]['commit'] == merge
-    assert built['giessplan']['content'] == built['giessplan']['versions'][-1]['content']
-    # Pages that the merge did not touch get no version from it.
-    assert [len(built[slug]['versions']) for slug in ('start', 'regeln')] == [2, 1]
-
-
 def merge(source, date, *args):
     env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
            for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': date}.items()}
@@ -299,35 +251,6 @@ def texts_of(page):
     return [re.search('<p>(.*?)</p>', entry['content'])[1] for entry in page['versions']]
 
 
-@pytest.mark.parametrize('side', ['2026-02-02', '2026-02-20'])
-def test_unrelated_page_at_the_later_path_is_no_version(source, side):
-    """Another page once lived where this one was moved to, on a branch before or beside the move."""
-    source.history()
-    path, later = 'garten/giessplan.md', 'garten/plan-neu.md'
-    source.write(path, edited('Eins'))
-    source.commit('2026-02-01T00:00:00+01:00')
-    source.git('checkout', '-q', '-b', 'zweig')
-    source.write(later, '# Kompost\n\nFremder Text\n')
-    source.commit(side + 'T00:00:00+01:00')
-    if side == '2026-02-20':
-        source.git('rm', '-q', 'docs/' + later)
-        source.commit('2026-02-21T00:00:00+01:00')
-    source.git('checkout', '-q', 'main')
-    source.write(path, edited('Zwei'))
-    source.commit('2026-02-03T00:00:00+01:00')
-    if side == '2026-02-02':
-        merge(source, '2026-02-04T00:00:00+01:00', 'zweig')
-        source.git('rm', '-q', 'docs/' + later)
-        source.commit('2026-02-05T00:00:00+01:00')
-    source.git('mv', 'docs/' + path, 'docs/' + later)
-    source.commit('2026-02-06T00:00:00+01:00')
-    if side == '2026-02-20':
-        merge(source, '2026-02-22T00:00:00+01:00', 'zweig')
-    source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
-    page = pages(source.build())['giessplan']
-    assert texts_of(page)[3:] == ['Eins', 'Zwei', 'Zwei'] and 'Fremder Text' not in str(page)
-
-
 def test_page_that_replaces_another_in_one_commit_keeps_its_own_history(source):
     source.history()
     path, later = 'garten/giessplan.md', 'garten/plan-neu.md'
@@ -338,32 +261,6 @@ def test_page_that_replaces_another_in_one_commit_keeps_its_own_history(source):
     source.commit('2026-02-02T00:00:00+01:00')
     source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
     assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins']
-
-
-def test_merge_of_two_different_pages_stops_with_the_commit(source):
-    source.history()
-    source.write('garten/a.md', edited('Eins'))
-    source.write('garten/b.md', '# Kompost\n\n' + 'Fremder Text über Laub und Erde.\n' * 30)
-    both = source.commit('2026-02-01T00:00:00+01:00')
-    source.git('checkout', '-q', '-b', 'zweig')
-    source.git('mv', 'docs/garten/b.md', 'docs/garten/c.md')
-    source.git('rm', '-q', 'docs/garten/a.md')
-    source.commit('2026-02-02T00:00:00+01:00')
-    source.git('checkout', '-q', 'main')
-    source.git('mv', 'docs/garten/a.md', 'docs/garten/c.md')
-    source.commit('2026-02-03T00:00:00+01:00')
-    merge(source, '2026-02-04T00:00:00+01:00', '-s', 'ours', 'zweig')
-    source.mapping.write_text(source.mapping.read_text().replace('"garten/giessplan.md"', '"garten/c.md"'))
-    commit = source.git('rev-parse', 'HEAD')
-    result = source.run()
-    assert result.returncode != 0 and commit in result.stderr and 'Ursprung' in result.stderr and not source.bundle.exists()
-    mapping = source.mapping.read_text()
-    # Even if the mapping names both: one commit cannot hold two earlier versions of a page.
-    source.mapping.write_text(mapping.replace('title = "Giessplan (alt)"', f'title = "Giessplan (alt)"\nmerges = {{ "{commit}" = [1, 2] }}'))
-    result = source.run()
-    assert result.returncode != 0 and both in result.stderr and 'zwei Seiten' in result.stderr
-    source.mapping.write_text(mapping.replace('title = "Giessplan (alt)"', f'title = "Giessplan (alt)"\nmerges = {{ "{commit}" = [1] }}'))
-    assert texts_of(pages(source.build())['giessplan']) == ['Eins', 'Eins']
 
 
 def test_former_page_may_be_gone_before_its_successor_appears(source):
@@ -381,160 +278,85 @@ def test_former_page_may_be_gone_before_its_successor_appears(source):
     assert result.returncode != 0 and 'former' in result.stderr and 'Traceback' not in result.stderr
 
 
-def test_page_edited_on_one_branch_and_moved_on_the_other_keeps_all_versions(source):
+def branch(source, name, path, text, day):
+    source.git('checkout', '-q', '-b', name, 'main')
+    source.write(path, text)
+    source.commit(f'2026-02-{day:02}T00:00:00+01:00')
+    source.git('checkout', '-q', 'main')
+
+
+@pytest.mark.parametrize('paths', [['garten/giessplan.md'], ['../werkzeug.txt'], ['garten/giessplan.md', 'garten/regeln.md']],
+                         ids=['page', 'other file only', 'octopus'])
+def test_history_with_a_merge_is_refused(source, paths):
+    source.history()
+    for number, path in enumerate(paths, 1):
+        branch(source, f'zweig{number}', path, edited(f'Zweig {number}'), number)
+    if '..' not in paths[0]:
+        source.write('index.md', '# Start\n\nNeu\n')
+        source.commit('2026-02-10T00:00:00+01:00')
+    merge(source, '2026-02-20T00:00:00+01:00', *[f'zweig{number}' for number, _ in enumerate(paths, 1)])
+    commit = source.git('rev-parse', 'HEAD')
+    assert len(source.git('rev-list', '--parents', '-n1', 'HEAD').split()) == len(paths) + 2
+    # The merge stays in the history, also when every page changes afterwards.
+    source.write('garten/giessplan.md', edited('Danach'))
+    source.commit('2026-02-21T00:00:00+01:00')
+    result = source.run()
+    assert result.returncode != 0 and commit in result.stderr and 'linear' in result.stderr
+    assert 'Traceback' not in result.stderr and not source.bundle.exists()
+
+
+def test_merge_on_another_branch_does_not_matter(source):
+    source.history()
+    branch(source, 'zweig', 'garten/giessplan.md', edited('Zweig'), 1)
+    source.git('checkout', '-q', '-b', 'fertig')
+    merge(source, '2026-02-20T00:00:00+01:00', 'zweig')
+    source.git('checkout', '-q', 'main')
+    assert len(pages(source.build())['giessplan']['versions']) == 3
+
+
+@pytest.mark.parametrize('kind', ['replace', 'grafts', 'shallow'])
+def test_clone_that_hides_commits_is_refused(source, kind):
+    commits = source.history()
+    branch(source, 'zweig', 'garten/giessplan.md', edited('Zweig'), 1)
+    merge(source, '2026-02-20T00:00:00+01:00', 'zweig')
+    head = source.git('rev-parse', 'HEAD')
+    if kind == 'replace':
+        source.git('replace', '--graft', head, commits[-1])
+    elif kind == 'grafts':
+        (source.root / '.git/info').mkdir(exist_ok=True)
+        (source.root / '.git/info/grafts').write_text(f'{head} {commits[-1]}\n')
+    else:
+        (source.root / '.git/shallow').write_text(head + '\n')
+    assert source.git('rev-list', '--merges', 'HEAD') == '', 'the merge is hidden'
+    result = source.run()
+    assert result.returncode != 0 and 'klonen' in result.stderr and not source.bundle.exists()
+
+
+def test_unrelated_page_that_was_at_the_later_path_is_no_version(source):
     source.history()
     path, later = 'garten/giessplan.md', 'garten/plan-neu.md'
     source.write(path, edited('Eins'))
+    source.write(later, '# Kompost\n\nFremder Text\n')
     source.commit('2026-02-01T00:00:00+01:00')
-    source.git('checkout', '-q', '-b', 'zweig')
-    source.git('mv', 'docs/' + path, 'docs/' + later)
+    source.git('rm', '-q', 'docs/' + later)
     source.commit('2026-02-02T00:00:00+01:00')
-    source.git('checkout', '-q', 'main')
-    source.write(path, edited('Zwei'))
+    source.git('mv', 'docs/' + path, 'docs/' + later)
     source.commit('2026-02-03T00:00:00+01:00')
-    merge(source, '2026-02-04T00:00:00+01:00', 'zweig')
     source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
-    assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins', 'Zwei', 'Zwei']
+    assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins']
 
 
-# Two pages that were added independently at the same path, and what the merge may make of it.
-BRANCHES = ('zweig', 'zweig2')
-GUIDE = 'garten/anleitung.md'
-
-
-def commits_on(source, branch, day, *steps):
-    """One commit per step on a branch. A step maps paths to texts, None removes the file."""
-    source.git('checkout', '-q', branch)
-    for step in steps:
-        for path, text in step.items():
-            source.git('rm', '-q', 'docs/' + path) if text is None else source.write(path, text)
-        source.commit(f'2026-02-{day:02}T00:00:00+01:00')
-        day += 1
-
-
-def merge_as(source, text, *branches, path=GUIDE, gone=None):
-    """Merges without help of Git: afterwards the page has exactly this text."""
-    source.git('checkout', '-q', 'main')
-    merge(source, '2026-02-20T00:00:00+01:00', '-s', 'ours', '--no-commit', *branches)
-    source.write(path, text)
-    if gone:
-        (source.root / 'docs' / gone).unlink()
-    source.git('add', '-A')
-    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
-           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': '2026-02-20T00:00:00+01:00'}.items()}
-    source.git('commit', '-q', '--allow-empty', '-m', 'merge', **env)
-    return source.git('rev-parse', 'HEAD')
-
-
-def map_guide(source, extra='', path=GUIDE):
-    source.mapping.write_text(f'source = "x"\n[[pages]]\nkey = "a"\npath = "{path}"\ntitle = "A"\nslug = "a"\nsection = "Garten"\n{extra}')
-
-
-OURS, THEIRS = edited('Giessen eins'), '# Kompost\n\nLaub eins\n\n' + 'Fremder Text über Laub und Erde.\n\n' * 9
-
-
-def two_guides(source, side=(THEIRS, THEIRS.replace('Laub eins', 'Laub zwei'))):
+def test_history_of_a_page_begins_when_it_was_added_again(source):
     source.history()
-    for branch in BRANCHES:
-        source.git('branch', branch)
-    commits_on(source, 'main', 1, {GUIDE: OURS}, {GUIDE: edited('Giessen zwei')})
-    commits_on(source, 'zweig', 5, *({GUIDE: text} for text in side))
-
-
-@pytest.mark.parametrize('kept, choice, texts', [
-    (edited('Giessen zwei'), '[1]', ['Giessen eins', 'Giessen zwei']),
-    (THEIRS.replace('Laub eins', 'Laub zwei'), '[2]', ['Laub eins', 'Laub zwei']),
-    (edited('Giessen und Laub'), '[1]', ['Giessen eins', 'Giessen zwei', 'Giessen und Laub']),
-    (edited('Giessen und Laub'), '[1, 2]', ['Giessen eins', 'Giessen zwei', 'Laub eins', 'Laub zwei', 'Giessen und Laub']),
-], ids=['main kept', 'other side kept', 'mixed', 'mixed, both named'])
-def test_pages_added_independently_are_never_mixed_without_the_mapping(source, kept, choice, texts):
-    two_guides(source)
-    commit = merge_as(source, kept, 'zweig')
-    map_guide(source)
-    result = source.run()
-    assert result.returncode != 0 and not source.bundle.exists() and 'Traceback' not in result.stderr
-    assert commit in result.stderr and 'merges' in result.stderr
-    map_guide(source, f'merges = {{ "{commit}" = {choice} }}\n')
-    assert texts_of(source.build()['pages'][0]) == texts
-
-
-def test_ambiguous_merge_below_another_one_stops_too(source):
-    two_guides(source)
-    commit = merge_as(source, edited('Giessen zwei'), 'zweig')
-    commits_on(source, 'zweig', 21, {GUIDE: THEIRS.replace('Laub eins', 'Laub drei')})
-    source.git('checkout', '-q', 'main')
-    merge(source, '2026-02-22T00:00:00+01:00', '-s', 'ours', 'zweig')
-    map_guide(source)
-    result = source.run()
-    assert result.returncode != 0 and commit in result.stderr
-
-
-@pytest.mark.parametrize('related', [True, False])
-def test_merge_of_three_branches_needs_one_origin_for_all(source, related):
-    source.history()
-    if related:
-        commits_on(source, 'main', 1, {GUIDE: OURS})
-    for branch in BRANCHES:
-        source.git('branch', branch)
-    if not related:
-        commits_on(source, 'main', 1, {GUIDE: OURS})
-        # The first two share their origin, the third is another page.
-        source.git('branch', '-f', 'zweig')
-    commits_on(source, 'zweig', 5, {GUIDE: edited('Giessen zwei')})
-    commits_on(source, 'zweig2', 6, {GUIDE: edited('Giessen drei') if related else THEIRS})
-    commits_on(source, 'main', 7, {GUIDE: edited('Giessen vier')})
-    commit = merge_as(source, edited('Giessen vier'), *BRANCHES)
-    map_guide(source)
-    if related:
-        assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen zwei', 'Giessen drei', 'Giessen vier']
-        return
-    result = source.run()
-    assert result.returncode != 0 and commit in result.stderr
-    map_guide(source, f'merges = {{ "{commit}" = [1, 2] }}\n')
-    assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen zwei', 'Giessen vier']
-
-
-def test_same_page_added_on_both_branches_has_one_origin(source):
-    """A cherry-pick: other commit, same file."""
-    two_guides(source, (OURS, edited('Giessen drei')))
-    merge_as(source, edited('Giessen vier'), 'zweig')
-    map_guide(source)
-    assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen zwei', 'Giessen eins', 'Giessen drei', 'Giessen vier']
-
-
-def test_empty_file_proves_no_common_origin(source):
-    source.history()
-    source.git('branch', 'zweig')
-    commits_on(source, 'main', 1, {GUIDE: ''}, {GUIDE: OURS})
-    commits_on(source, 'zweig', 5, {GUIDE: ''}, {GUIDE: THEIRS})
-    commit = merge_as(source, OURS, 'zweig')
-    map_guide(source)
-    assert commit in source.run().stderr
-
-
-def test_move_that_the_merge_hides_keeps_the_versions_of_both_sides(source):
-    """One side moves and rewrites the page. Compared with the other side alone, Git sees no move."""
-    source.history()
-    later = 'garten/neu.md'
-    commits_on(source, 'main', 1, {GUIDE: OURS})
-    source.git('checkout', '-q', '-b', 'zweig')
-    source.git('mv', 'docs/' + GUIDE, 'docs/' + later)
-    source.commit('2026-02-05T00:00:00+01:00')
-    commits_on(source, 'zweig', 6, {later: THEIRS})
-    commits_on(source, 'main', 7, {GUIDE: edited('Giessen zwei')})
-    merge_as(source, THEIRS, 'zweig', path=later, gone=GUIDE)
-    map_guide(source, path=later)
-    assert texts_of(source.build()['pages'][0]) == ['Giessen eins', 'Giessen eins', 'Laub eins', 'Giessen zwei', 'Laub eins']
-
-
-@pytest.mark.parametrize('value', ['"x"', '{ abc = [1] }', '{ "COMMIT" = [3] }', '{ "COMMIT" = [] }', '{ "COMMIT" = [true] }', '{ "COMMIT" = [1, 1] }', '{ "OTHER" = [1] }'])
-def test_wrong_choice_of_parents_stops_with_a_reason(source, value):
-    two_guides(source)
-    other = source.git('rev-parse', 'zweig')
-    commit = merge_as(source, OURS, 'zweig')
-    map_guide(source, 'merges = ' + value.replace('COMMIT', commit).replace('OTHER', other) + '\n')
-    result = source.run()
-    assert result.returncode != 0 and 'merges' in result.stderr and 'Traceback' not in result.stderr
+    source.git('rm', '-q', 'docs/garten/giessplan.md')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.write('garten/giessplan.md', edited('Wieder da'))
+    # An older date must not change the order.
+    commits = [source.commit('2026-01-02T00:00:00+01:00')]
+    source.write('garten/giessplan.md', edited('Danach'))
+    commits.append(source.commit('2026-01-01T00:00:00+01:00'))
+    page = pages(source.build())['giessplan']
+    assert texts_of(page) == ['Wieder da', 'Danach'] and [entry['commit'] for entry in page['versions']] == commits
 
 
 @pytest.mark.parametrize('pages_entry', ['[pages]\npath = "index.md"\n', 'pages = "index.md"\n', 'pages = ["index.md"]\n'])

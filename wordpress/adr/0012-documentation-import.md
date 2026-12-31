@@ -34,16 +34,11 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
 - **The identity of a page is its source and a key from the mapping**, not its path, title or
   address. A moved file stays the same page. The history is compared by the text of each
   version. A squashed commit is therefore the same version.
-- **A merge counts as a version if it changes the text of the version before it**, for example a
-  resolved conflict or a merge that brings the older side back. Commits are in date order, but
-  never before their parents. The tool follows a page through every parent, also across moves.
-- **The parents of a merge count only if they provably have the same document.** Two branches can
-  each add a different page at the same path, so neither path nor similar text is proof. Proof
-  is a shared origin: the histories of the page in both parents meet in one commit, or contain
-  the same text at the same path, as after a cherry-pick. An empty file proves nothing. With
-  three or more parents all must be connected. Otherwise the tool stops, and only `merges` in
-  the mapping decides which parents belong to the page. The rule cannot tell two pages
-  apart that began with the very same text at the same path, for example from one template.
+- **The Git history must be linear.** The tool refuses a source with any merge commit behind the
+  checked-out commit, also one that touches no page, and names the first ones. After a merge Git
+  does not say which earlier page a text belongs to, and guessing put foreign texts into a
+  history. Shallow clones and replaced commits (`git replace`, `info/grafts`) are refused,
+  because they can hide a merge.
 - **A page changed in WordPress is a conflict.** The import marks its versions and stores the
   state it wrote. Any version by a person, also one that returns to the old text, and any
   difference, also trash or a new address, stops that page and only that page.
