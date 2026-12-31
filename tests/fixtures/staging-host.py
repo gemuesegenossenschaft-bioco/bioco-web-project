@@ -82,8 +82,8 @@ if mode == 'ssh':
             baseline = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD^'], text=True).strip()
             subprocess.run(['git', '-C', repo, 'update-ref', 'refs/heads/wordpress', baseline], check=True)
         os.execvp('sh', shlex.split(command)[3:])
-    if ' -type f -exec sha256sum {} +' in command:
-        # Execute the Linux hash inventory with actual local fake-host bytes.
+    if ' -type f -exec sha256sum {} +' in command and not shutil.which('sha256sum'):
+        # Only without sha256sum (macOS): the same inventory of the local fake-host bytes.
         tokens = shlex.split(command.split('; ', 1)[1])
         root = Path(tokens[1].removesuffix(';'))
         sources = tokens[tokens.index('find') + 1:tokens.index('-type')]
@@ -156,6 +156,10 @@ if mode == 'rsync':
         shutil.copy2(source, target)
     if os.environ.get('TEST_PARTIAL_SYNC'):
         raise SystemExit(1)
+    if os.environ.get('TEST_INVALID_STDERR'):
+        os.write(2, b'rsync: \xff\n')
+    if os.environ.get('TEST_STUBBORN_WRITER'):
+        subprocess.Popen(['bash', os.environ['TEST_STUBBORN_WRITER']])
     if os.environ.get('TEST_LOSE_LEASE'):
         os.kill(int((host / 'holder').read_text()), signal.SIGKILL)
         time.sleep(0.2)

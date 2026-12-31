@@ -1,0 +1,236 @@
+"""First release and rollback of a plugin that the accepted baseline lacks (#355).
+
+Runs the canonical commands. The fake host executes their shell commands on real files.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+
+import pytest
+
+from test_wordpress_release_package import git
+from test_wordpress_staging_lease import command as stage, fixture as staging_fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = 'wordpress/web/app/mu-plugins/bioco-docs'
+LOADER = 'wordpress/deploy/bioco-mu-loader.php'
+
+
+def commit(repo, message):
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-qm', message)
+    return git(repo, 'rev-parse', 'HEAD')
+
+
+def install(repo, content):
+    """Put the owned files of the checkout on the host."""
+    for name in ('mu-plugins', 'themes'):
+        shutil.rmtree(content / name)
+        shutil.copytree(repo / 'wordpress/web/app' / name, content / name)
+    shutil.copytree(repo / 'wordpress/content-seed', content / 'mu-plugins/bioco-import/content-seed')
+    shutil.copy2(repo / LOADER, content / 'mu-plugins/bioco-mu-loader.php')
+
+
+@pytest.fixture
+def first_release(tmp_path):
+    """Baseline without the plugin, candidate that adds it."""
+    repo, _, _, env = staging_fixture(tmp_path)
+    scripts = repo / 'wordpress/scripts'
+    for library in [*(ROOT / 'wordpress/scripts').glob('wordpress_*.py'), ROOT / 'wordpress/scripts/release-wordpress-production.py']:
+        shutil.copy2(library, scripts / library.name)
+    for path in (scripts / 'flush-wordpress-web-opcache.sh', repo / 'tests/wordpress-staging-render-gate.sh'):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('#!/bin/sh\n')
+        path.chmod(0o755)
+    (scripts / 'release-wordpress-preflight.sh').chmod(0o755)
+    shutil.rmtree(repo / DOCS)
+    # The deploy tool of an older release does not know the new directory.
+    deploy = scripts / 'deploy-wp-code.sh'
+    current = deploy.read_text()
+    deploy.write_text(''.join(line for line in current.splitlines(True) if 'bioco-docs' not in line))
+    baseline = commit(repo, 'baseline without documentation')
+    deploy.write_text(current)
+    host = Path(env['BIOCO_TEST_HOST'])
+    install(repo, Path(env['BIOCO_WP_CONTENT']))
+    (host / 'marker.json').write_text(json.dumps({'commit': baseline}))
+    (repo / DOCS).mkdir()
+    (repo / DOCS / 'bioco-docs.php').write_text('<?php /* documentation */\n')
+    (repo / LOADER).write_text("<?php /* 'bioco-docs/bioco-docs.php' */\n")
+    candidate = commit(repo, 'candidate adds documentation')
+    for ref in ('refs/remotes/origin/wordpress', 'refs/heads/wordpress'):
+        git(repo, 'update-ref', ref, candidate)
+    return repo, baseline, candidate, env, host
+
+
+def test_staging_accepts_a_baseline_without_the_new_plugin(first_release):
+    repo, baseline, candidate, env, host = first_release
+    result = stage(repo, baseline, candidate, env, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (Path(env['BIOCO_WP_CONTENT']) / 'mu-plugins/bioco-docs/bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+    assert 'bioco-docs main file is present' in result.stdout
+
+
+def test_staging_refuses_unexpected_files_of_the_new_plugin(first_release):
+    repo, baseline, candidate, env, _ = first_release
+    leftover = Path(env['BIOCO_WP_CONTENT']) / 'mu-plugins/bioco-docs/leftover.php'
+    leftover.parent.mkdir()
+    leftover.write_text('<?php')
+    result = stage(repo, baseline, candidate, env)
+    assert result.returncode != 0
+    assert 'installed bytes differ from the accepted baseline' in result.stderr
+
+
+def test_a_commit_that_loads_the_plugin_must_contain_it(first_release):
+    repo, _, candidate, env, _ = first_release
+    shutil.rmtree(repo / DOCS)
+    broken = commit(repo, 'loader names a missing plugin')
+    code = ('import sys; sys.path.insert(0, "wordpress/scripts"); from wordpress_release import owned_files; '
+            'print(len(owned_files(sys.argv[1])))')
+    run = lambda sha: subprocess.run([sys.executable, '-c', code, sha], cwd=repo, text=True, capture_output=True)
+    assert run(candidate).returncode == 0
+    result = run(broken)
+    assert result.returncode != 0 and 'Missing owned source: ' + DOCS in result.stderr
+
+
+@pytest.fixture
+def production(first_release, tmp_path):
+    repo, baseline, candidate, env, host = first_release
+    stage_host, prod_host = tmp_path / 'stage-host', host
+    shutil.copytree(host, stage_host)
+    install(repo, stage_host / 'site/wp-content')
+    (stage_host / 'marker.json').write_text(json.dumps({'commit': candidate, 'verify': 'passed', 'smoke': 'passed'}))
+    bins = tmp_path / 'bin'
+    (bins / 'prod-ssh').write_text(f'''#!/bin/sh
+for last; do :; done
+case "$*" in
+  *stage.test*) export BIOCO_TEST_HOST={stage_host} ;;
+  *) export BIOCO_TEST_HOST={prod_host} TEST_SITE_URL=https://bioco.ch
+     # Each test may act right before a command, while the rollback holds its lease.
+     case "$last" in
+       *" -type l "*) if [ -f {prod_host}/holder ] && [ -x {tmp_path}/before-check ]; then {tmp_path}/before-check; fi ;;
+       *"rm -rf -- "*) if [ -x {tmp_path}/before-removal ]; then {tmp_path}/before-removal; fi ;;
+     esac
+     case "$last" in *"wp option update"*) export BIOCO_TEST_LEASE_OWNER="$(cat {prod_host}/holder)" ;; esac ;;
+esac
+exec {bins}/ssh "$@"
+''')
+    (bins / 'gh').write_text(f'''#!{sys.executable}
+import json, os, sys
+print(json.dumps({{'user': {{'login': 'coderabbitai[bot]'}}}} if sys.argv[1] == 'api' else {{
+    'state': 'MERGED', 'baseRefName': 'wordpress', 'mergeCommit': {{'oid': '{candidate}'}},
+    'statusCheckRollup': [{{'__typename': 'CheckRun', 'name': name, 'conclusion': 'SUCCESS'}} for name in (
+        'WordPress tests', 'WordPress PHP and shell lint', 'WordPress generation and conformance',
+        *(['WordPress documentation'] * (not os.path.exists({str(tmp_path / 'no-docs-check')!r}))))]}}))
+''')
+    for name in ('prod-ssh', 'gh'):
+        (bins / name).chmod(0o755)
+    review = tmp_path / 'review.json'
+    review.write_text(json.dumps({
+        'commit': candidate, 'accepted_baseline': baseline, 'coderabbit_agreed': True, 'blocking_findings': [], 'review_pr': 1,
+        'review_url': 'https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/pull/1#issuecomment-1'}))
+    review.chmod(0o600)
+    env.update(BIOCO_PRODUCTION_SSH_BIN=str(bins / 'prod-ssh'), BIOCO_PRODUCTION_GH_BIN=str(bins / 'gh'),
+               BIOCO_PROD_BACKUP_DIR=str(prod_host / 'backups'), BIOCO_RELEASE_REPO_ROOT=str(repo))
+    for prefix, name, content in (('PROD', 'prod.test', prod_host), ('STAGE', 'stage.test', stage_host)):
+        env.update({f'BIOCO_{prefix}_HOST': name, f'BIOCO_{prefix}_USER': 'deploy',
+                    f'BIOCO_{prefix}_CONTENT': str(content / 'site/wp-content')})
+
+    def promote(*args):
+        return subprocess.run([sys.executable, str(repo / 'wordpress/scripts/release-wordpress-production.py'), '--commit=' + candidate,
+                               '--expected-baseline=' + baseline, '--review-evidence=' + str(review), *args],
+                              cwd=repo, env=env, text=True, capture_output=True, timeout=60)
+    return promote, prod_host, baseline, candidate
+
+
+def installed(host):
+    content = host / 'site/wp-content'
+    return {str(path.relative_to(content)): path.read_bytes() for path in content.rglob('*') if path.is_file()}
+
+
+def test_production_first_release_and_rollback_leave_exactly_the_baseline(production):
+    promote, host, baseline, candidate = production
+    before = installed(host)
+    result = promote('--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'mu-plugins/bioco-docs/bioco-docs.php' in installed(host)
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+
+    result = promote('--rollback', '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert installed(host) == before
+    assert not (host / 'site/wp-content/mu-plugins/bioco-docs').exists()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+
+@pytest.mark.parametrize('command, message', [
+    ('ln -s {outside} {docs}/link', 'Symlink in installed owned code'),
+    ('echo changed > {docs}/bioco-docs.php', 'refuses to remove unreviewed files')], ids=['symlink', 'changed-file'])
+def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(production, tmp_path, command, message):
+    """It appears after the older code is back, just before the directory would go."""
+    promote, host, _, candidate = production
+    assert promote('--apply').returncode == 0
+    docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
+    hook = tmp_path / 'before-check'
+    hook.write_text(f'#!/bin/sh\ngrep -q bioco-docs {loader} || {command.format(outside=tmp_path, docs=docs)}\n')
+    hook.chmod(0o755)
+    result = promote('--rollback', '--apply')
+    assert result.returncode != 0 and message in result.stderr, result.stderr
+    assert (docs / 'bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+
+
+@pytest.mark.parametrize('command, kind', [
+    ('mkfifo {docs}/pipe', stat.S_IFIFO),
+    ('rm -r {docs}; echo foreign > {docs}', stat.S_IFREG),
+    ('mv {docs} {outside}/moved; ln -s {outside}/moved {docs}', stat.S_IFLNK)], ids=['fifo', 'file-as-directory', 'symlink-as-directory'])
+def test_production_rollback_refuses_other_entry_types(production, tmp_path, command, kind):
+    promote, host, _, candidate = production
+    assert promote('--apply').returncode == 0
+    docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
+    hook = tmp_path / 'before-check'
+    hook.write_text(f'#!/bin/sh\ngrep -q bioco-docs {loader} && exit\n{command.format(outside=tmp_path, docs=docs)}\n')
+    hook.chmod(0o755)
+    result = promote('--rollback', '--apply')
+    entry = docs / 'pipe' if kind == stat.S_IFIFO else docs
+    assert os.path.lexists(entry) and stat.S_IFMT(entry.lstat().st_mode) == kind, result.stdout + result.stderr
+    assert result.returncode != 0 and ('refuses to remove' in result.stderr or 'Symlink' in result.stderr), result.stderr
+    if kind == stat.S_IFREG:
+        assert docs.read_text() == 'foreign\n'
+    else:
+        assert (docs / 'bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+
+
+def test_lost_lease_cancels_the_removal_of_a_later_plugin(production, tmp_path):
+    promote, host, _, candidate = production
+    assert promote('--apply').returncode == 0
+    hook = tmp_path / 'before-removal'
+    hook.write_text(f'#!/bin/sh\nkill -9 "$(cat {host}/holder)"\nsleep 5\n')
+    hook.chmod(0o755)
+    result = promote('--rollback', '--apply')
+    assert result.returncode != 0 and 'Production server lease was lost.' in result.stderr, result.stderr
+    assert (host / 'site/wp-content/mu-plugins/bioco-docs/bioco-docs.php').is_file()
+    assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
+
+
+def test_production_requires_the_documentation_check(production, tmp_path):
+    promote, host, baseline, _ = production
+    (tmp_path / 'no-docs-check').touch()
+    result = promote('--apply')
+    assert result.returncode != 0 and 'Required reviewed PR checks did not all pass' in result.stderr
+    assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+
+def test_owned_directory_lists_agree():
+    """The scripts keep their own lists. One missing entry would skip a step silently."""
+    scripts = ROOT / 'wordpress/scripts'
+    assert os.path.isdir(ROOT / DOCS)
+    for name in ('wordpress_release.py', 'deploy-wp-code.sh', 'stage-wordpress-code.sh', 'release-wordpress-preflight.sh',
+                 'web-opcache-probe.php'):
+        text = (scripts / name).read_text()
+        assert text.count('mu-plugins/bioco-docs') >= text.count('mu-plugins/bioco-forms') > 0, name

@@ -7,6 +7,9 @@
 
 if (!defined('ABSPATH')) exit;
 
+// The import builds on bioco-core. The loader reports a missing core; wp-admin must stay reachable.
+if (!is_readable(dirname(__DIR__) . '/bioco-core/includes/dynamic-sections.php')) return;
+
 define('BIOCO_IMPORT_DIR', __DIR__);
 define('BIOCO_IMPORT_BLOCKS_DIR', dirname(__DIR__) . '/bioco-core/blocks');
 define('BIOCO_IMPORT_CORE_INCLUDES_DIR', dirname(__DIR__) . '/bioco-core/includes');

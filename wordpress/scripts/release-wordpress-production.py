@@ -1,137 +1,51 @@
 #!/usr/bin/env python3
 """Fixed-profile, code-only WordPress production promotion. Never imports content."""
 import argparse
-import contextlib
 from datetime import datetime, timezone
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import re
-import selectors
 import shlex
 import subprocess
 import sys
-import tarfile
 import tempfile
 
-from wordpress_release import OWNED
 from wordpress_containment import ContainmentPolicy, protected_files
+from wordpress_installation import Installation
+from wordpress_release import (ADDED_LATER, OWNED, ROOT, SHA, digest, directory_files, file_manifest, git,
+                               installed_paths, owned_files, synced_files)
+from wordpress_staging_lease import run_guarded, staging_lease
 
-ROOT = Path(__file__).resolve().parents[2]
 SITE = 'https://bioco.ch'
 STAGE = 'https://staging.bioco.ch'
 REPO = 'gemuesegenossenschaft-bioco/bioco-web-project'
-SHA = re.compile(r'^[0-9a-f]{40}$')
-SAFE_HOST = re.compile(r'^[A-Za-z0-9._-]+$')
-SAFE_PATH = re.compile(r'^/[A-Za-z0-9._/-]+/wp-content$')
 
 
 def fail(message):
     raise RuntimeError(message)
 
 
-def run(argv, *, env=None, input=None):
-    return subprocess.run(argv, cwd=ROOT, env=env, input=input, text=True,
-                          capture_output=True, check=True).stdout.strip()
+def github(*args):
+    return json.loads(subprocess.run([os.environ.get('BIOCO_PRODUCTION_GH_BIN', 'gh'), *args], cwd=ROOT,
+                                     text=True, capture_output=True, check=True).stdout)
 
 
-def git(*args):
-    return run(['git', *args])
-
-
-def q(value):
-    return shlex.quote(value)
-
-
-def remote_config(prefix):
-    values = {key: os.environ.get(prefix + key, '') for key in ('HOST', 'USER', 'CONTENT', 'SSH_PORT')}
-    if not SAFE_HOST.fullmatch(values['HOST']) or not SAFE_HOST.fullmatch(values['USER']) \
-            or not SAFE_PATH.fullmatch(values['CONTENT']) \
-            or not re.fullmatch(r'[0-9]{1,5}', values['SSH_PORT'] or '22'):
-        fail('Invalid ' + prefix + ' target.')
-    values['SSH_PORT'] = values['SSH_PORT'] or '22'
-    if not 1 <= int(values['SSH_PORT']) <= 65535:
-        fail('Invalid SSH port.')
-    return values
-
-
-def ssh_args(target):
-    return [os.environ.get('BIOCO_PRODUCTION_SSH_BIN', 'ssh'), '-p', target['SSH_PORT'],
-            '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-            target['USER'] + '@' + target['HOST']]
-
-
-def ssh(target, command):
-    return run(ssh_args(target) + ['set -eu; ' + command])
-
-
-def identity(target, expected):
-    root = target['CONTENT'].removesuffix('/wp-content')
-    output = ssh(target, f'cd {q(root)}; wp option get siteurl; wp option get home').splitlines()
-    if len(output) != 2 or any(value.rstrip('/') != expected for value in output):
-        fail('WordPress identity mismatch for ' + expected)
-
-
-def marker(target, missing_ok=False):
-    root = target['CONTENT'].removesuffix('/wp-content')
-    suffix = " 2>/dev/null || printf 'null\\n'" if missing_ok else ''
-    raw = ssh(target, f'cd {q(root)}; wp option get bioco_release_marker --format=json' + suffix)
-    data = json.loads(raw)
-    if data is None and missing_ok: return None
-    if not isinstance(data, dict): fail('Invalid release marker.')
-    return data
-
-
-def source_manifest(root):
-    result = {}
-    for source, target in OWNED.items():
-        path = root / source
-        if path.is_file():
-            result[target] = hashlib.sha256(path.read_bytes()).hexdigest()
-        elif path.is_dir():
-            for file in path.rglob('*'):
-                if file.is_symlink(): fail('Symlink in owned source: ' + source)
-                if file.is_file() and not (file.name.endswith('.log') or file.name == '.DS_Store'
-                        or file.name == '.env' or file.name.startswith('.env.')):
-                    result[target + '/' + file.relative_to(path).as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
-        else: fail('Missing owned source: ' + source)
-    if not result: fail('Empty code manifest.')
-    return dict(sorted(result.items()))
-
-
-def archive_manifest(commit):
-    with tempfile.TemporaryDirectory() as directory:
-        extract_commit(commit, Path(directory), *OWNED)
-        return source_manifest(Path(directory))
-
-
-def extract_commit(commit, destination, *paths):
-    archive = subprocess.run(['git', 'archive', '--format=tar', commit, *paths], cwd=ROOT,
-                             capture_output=True, check=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        for item in tar.getmembers():
-            if item.issym() or item.islnk() or '..' in Path(item.name).parts:
-                fail('Unsafe archive member.')
-        tar.extractall(destination, filter='data')
-
-
-def remote_manifest(target):
-    sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
-    cmd = 'cd ' + q(target['CONTENT']) + '; find ' + ' '.join(q(path) for path in sources) \
-        + ' -type f -exec sha256sum {} +'
-    output = ssh(target, cmd)
-    found = {}
-    for line in output.splitlines():
-        match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
-        if not match or match[2] in found: fail('Invalid remote code manifest.')
-        found[match[2]] = match[1]
-    return dict(sorted(found.items()))
-
-
-def digest(manifest):
-    return hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+def extract_baseline(commit, directory):
+    """Write the blobs behind the manifest; git archive would apply export attributes."""
+    for name, item in owned_files(commit, accepted=True).items():
+        path = directory / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(item['data'])
+        path.chmod(item['mode'])
+    name = 'wordpress/scripts/deploy-wp-code.sh'
+    if not git('ls-tree', commit, '--', name).startswith('100755 blob '):
+        fail('Baseline has no owned-code deploy tool.')
+    script = directory / name
+    script.parent.mkdir(parents=True)
+    script.write_bytes(git('show', commit + ':' + name, binary=True))
+    script.chmod(0o700)
+    return script
 
 
 def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=None):
@@ -150,8 +64,8 @@ def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=No
         fail('Review evidence does not match this candidate and accepted baseline.')
     if bootstrap and data.get('bootstrap_baseline') is not True:
         fail('Initial unmarked baseline requires explicit review evidence.')
-    pr = json.loads(run([os.environ.get('BIOCO_PRODUCTION_GH_BIN', 'gh'), 'pr', 'view', str(data['review_pr']),
-                         '-R', REPO, '--json', 'state,baseRefName,mergeCommit,statusCheckRollup']))
+    pr = github('pr', 'view', str(data['review_pr']), '-R', REPO,
+                '--json', 'state,baseRefName,mergeCommit,statusCheckRollup')
     if pr.get('state') != 'MERGED' or pr.get('baseRefName') != 'wordpress' \
             or (pr.get('mergeCommit') or {}).get('oid') != commit:
         fail('Reviewed PR does not identify this merged WordPress commit.')
@@ -159,14 +73,15 @@ def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=No
               if row.get('__typename') == 'CheckRun'}
     required = {'WordPress tests', 'WordPress PHP and shell lint',
                 'WordPress generation and conformance'}
+    if git('ls-tree', commit, '--', *ADDED_LATER):
+        required.add('WordPress documentation')
     if any(checks.get(name) != 'SUCCESS' for name in required):
         fail('Required reviewed PR checks did not all pass.')
     kind, identifier = match[2], match[3]
     endpoint = ('issues/comments/' + identifier if kind == 'issuecomment' else
                 'pulls/' + str(data['review_pr']) + '/reviews/' + identifier if kind == 'pullrequestreview' else
                 'pulls/comments/' + identifier)
-    review = json.loads(run([os.environ.get('BIOCO_PRODUCTION_GH_BIN', 'gh'), 'api',
-                             'repos/' + REPO + '/' + endpoint]))
+    review = github('api', 'repos/' + REPO + '/' + endpoint)
     if (review.get('user') or {}).get('login', '').lower() not in ('coderabbitai[bot]', 'coderabbitai'):
         fail('Linked CodeRabbit evidence is not authored by CodeRabbit.')
     return digest(data)
@@ -177,7 +92,7 @@ def local_guard(commit, baseline):
         fail('Candidate checkout must be the clean requested commit.')
     if git('rev-parse', 'refs/remotes/origin/wordpress') != commit:
         fail('Candidate is not the known origin/wordpress tip; fetch and review again.')
-    run(['git', 'merge-base', '--is-ancestor', baseline, commit])
+    git('merge-base', '--is-ancestor', baseline, commit)
     tracked = set(git('ls-files', '-z').split('\0'))
     for source in OWNED:
         path = ROOT / source
@@ -186,45 +101,44 @@ def local_guard(commit, baseline):
                 fail('Untracked or ignored file in owned release source.')
 
 
-@contextlib.contextmanager
-def production_lock(target):
-    command = 'flock -n /tmp/bioco-wordpress-production.lock sh -c ' + q("printf 'READY\\n'; cat >/dev/null")
-    process = subprocess.Popen(ssh_args(target) + [command], stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
-        if not selector.select(timeout=15) or process.stdout.readline().strip() != 'READY':
-            fail('Could not acquire production server lease.')
-        yield lambda: process.poll() is None
-    finally:
-        process.stdin.close()
-        try: process.wait(timeout=10)
-        except subprocess.TimeoutExpired: process.kill(); process.wait()
+def source_manifest(files):
+    return installed_paths(file_manifest(synced_files(files)))
 
 
-def require_lock(alive):
-    if not alive(): fail('Production server lease was lost.')
-
-
-def fingerprint(target):
-    root = target['CONTENT'].removesuffix('/wp-content')
-    code = (ROOT / 'wordpress/scripts/editorial-fingerprint.php').read_text().removeprefix('<?php')
-    value = ssh(target, f'cd {q(root)}; wp eval {q(code)}')
-    if not re.fullmatch(r'[0-9a-f]{64}', value): fail('Invalid editorial fingerprint.')
-    return value
-
-
-def step(name, argv, env):
+def step(prod, name, argv, **env):
     print('step=' + name, flush=True)
-    subprocess.run(argv, cwd=ROOT, env=env, check=True)
+    print(run_guarded(argv, env=prod.env | env, cwd=ROOT, lease=prod.lease,
+                      diagnostic=True), end='', flush=True)
 
 
-def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, env, apply, bootstrap=False, policy=None):
-    identity(prod, SITE)
-    if policy: policy.verify_remote(ssh, prod)
-    previous = marker(prod, bootstrap)
-    current = remote_manifest(prod)
+def deploy(prod, name, script, **env):
+    step(prod, name, [str(script), '--host=' + prod.host, '--user=' + prod.user,
+                      '--wp-content=' + prod.content, '--ssh-port=' + prod.port, '--apply'], **env)
+
+
+def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
+    """The deploy tool of an older baseline does not know plugins added after it."""
+    for added in ADDED_LATER.values():
+        if any(path.startswith(added + '/') for path in baseline_manifest):
+            continue
+        # Read again under the lease. This also refuses symlinks.
+        if any((path + '/').startswith(added + '/') and value != candidate_manifest.get(path)
+               for path, value in prod.manifest().items()):
+            fail('Rollback refuses to remove unreviewed files in ' + added + '.')
+        # The manifest lists regular files only. Anything else that is no directory stays.
+        path = shlex.quote(prod.content + '/' + added)
+        if prod.remote(f'if [ -L {path} ] || {{ [ -e {path} ] && [ ! -d {path} ]; }}; then echo other; exit; fi; '
+                       f'[ -d {path} ] || exit 0; other=$(find {path} ! -type f ! -type d -print); '
+                       f'if [ -n "$other" ]; then echo other; else rm -rf -- {path}; fi',
+                       label='remove later plugin'):
+            fail('Rollback refuses to remove ' + added + ': it holds more than files and directories.')
+
+
+def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, apply, bootstrap=False, policy=None):
+    prod.identity()
+    if policy: policy.verify_remote(prod)
+    previous = prod.marker(bootstrap=bootstrap)
+    current = prod.manifest()
     if (previous or {}).get('commit') not in ((None, candidate_sha, baseline_sha) if bootstrap
                                                else (candidate_sha, baseline_sha)):
         fail('Rollback marker is unrelated to the reviewed candidate and baseline.')
@@ -241,42 +155,33 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
     if not apply:
         print('rollback-dry-run-complete remote-mutations=0')
         return
-    root = prod['CONTENT'].removesuffix('/wp-content')
-    with production_lock(prod) as alive:
-        require_lock(alive)
-        identity(prod, SITE)
-        if marker(prod, bootstrap) != previous or remote_manifest(prod) != current:
+    with staging_lease(prod.ssh, 'production') as lease:
+        prod.lease = lease
+        prod.identity()
+        if prod.marker(bootstrap=bootstrap) != previous or prod.manifest() != current:
             fail('Production changed while acquiring rollback lease.')
-        if policy: policy.verify_remote(ssh, prod)
-        before = fingerprint(prod)
+        if policy: policy.verify_remote(prod)
+        before = prod.fingerprint()
         with tempfile.TemporaryDirectory() as directory:
-            extract_commit(baseline_sha, Path(directory))
+            restore = extract_baseline(baseline_sha, Path(directory))
             if policy: policy.sanitize(Path(directory))
-            if source_manifest(Path(directory)) != baseline_manifest:
+            if source_manifest(directory_files(directory)) != baseline_manifest:
                 fail('Private rollback extraction differs from its reviewed manifest.')
-            restore = Path(directory) / 'wordpress/scripts/deploy-wp-code.sh'
-            if not restore.is_file(): fail('Baseline has no owned-code deploy tool.')
-            rollback_env = env | {'BIOCO_RELEASE_ROLLBACK': '1'}
-            step('rollback-code-sync', [str(restore), '--host=' + prod['HOST'],
-                '--user=' + prod['USER'], '--wp-content=' + prod['CONTENT'],
-                '--ssh-port=' + prod['SSH_PORT'], '--apply'], rollback_env)
-        require_lock(alive)
-        if remote_manifest(prod) != baseline_manifest: fail('Rollback code manifest differs from baseline.')
-        ssh(prod, f'cd {q(root)}; wp cache flush')
-        step('rollback-web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')], env)
-        ssh(prod, f'cd {q(root)}; wp bioco verify --runtime')
-        step('rollback-smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')], env)
-        require_lock(alive)
-        if fingerprint(prod) != before: fail('Editorial data changed during rollback.')
-        if remote_manifest(prod) != baseline_manifest: fail('Rollback code changed during verification.')
-        if policy: policy.verify_remote(ssh, prod)
+            deploy(prod, 'rollback-code-sync', restore, BIOCO_RELEASE_ROLLBACK='1')
+        remove_later_plugins(prod, baseline_manifest, candidate_manifest)
+        if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
+        prod.wp('cache flush', label='cache flush', diagnostic=True)
+        step(prod, 'rollback-web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
+        prod.wp('bioco verify --runtime', label='runtime verification', diagnostic=True)
+        step(prod, 'rollback-smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')])
+        if prod.fingerprint() != before: fail('Editorial data changed during rollback.')
+        if prod.manifest() != baseline_manifest: fail('Rollback code changed during verification.')
+        if policy: policy.verify_remote(prod)
         receipt = {'commit': baseline_sha, 'rolled_back_from': candidate_sha,
             'manifest': digest(baseline_manifest), 'editorial_fingerprint': before,
             'verify': 'passed', 'smoke': 'passed'}
         if policy: receipt['baseline_projection'] = policy.receipt()
-        ssh(prod, f'cd {q(root)}; wp option update bioco_release_marker {q(json.dumps(receipt,separators=(",",":")))} --format=json >/dev/null')
-        require_lock(alive)
-        if marker(prod).get('commit') != baseline_sha: fail('Rollback marker write was not retained.')
+        prod.publish_marker(receipt)
         print('rollback-complete commit=' + baseline_sha + ' manifest=' + digest(baseline_manifest))
 
 
@@ -295,11 +200,20 @@ def main():
     if not SHA.fullmatch(args.commit) or not SHA.fullmatch(args.expected_baseline):
         fail('Both commit values must be full lowercase SHAs.')
     local_guard(args.commit, args.expected_baseline)
-    prod, stage = remote_config('BIOCO_PROD_'), remote_config('BIOCO_STAGE_')
-    if prod['HOST'] == stage['HOST'] and prod['CONTENT'] == stage['CONTENT']:
+    for name in ('BIOCO_PROD_SSH_PORT', 'BIOCO_STAGE_SSH_PORT'):
+        if os.environ.get(name) == '':
+            del os.environ[name]  # Only this command reads an empty port as the default.
+    prod, stage = (Installation(site, credentials=credentials, private=True,
+                                ssh_program='BIOCO_PRODUCTION_SSH_BIN')
+                   for site, credentials in ((SITE, 'BIOCO_PROD_'), (STAGE, 'BIOCO_STAGE_')))
+    if (prod.host, prod.content) == (stage.host, stage.content):
         fail('Production and staging target the same installation.')
-    candidate = source_manifest(ROOT)
-    baseline = archive_manifest(args.expected_baseline)
+    candidate = source_manifest(owned_files(args.commit))
+    # The sync copies the checkout, so its bytes must be the ones compared below.
+    # Git status misses files flagged skip-worktree or assume-unchanged.
+    if source_manifest(directory_files(ROOT)) != candidate:
+        fail('Checkout differs from the requested commit.')
+    baseline = source_manifest(owned_files(args.expected_baseline, accepted=True))
     if protected_files(candidate): fail('Candidate would republish protected member documents.')
     policy = (ContainmentPolicy(args.containment_evidence, args.commit, args.expected_baseline,
                                baseline, candidate, prod) if args.containment_evidence else None)
@@ -308,29 +222,30 @@ def main():
     if policy: baseline = policy.project(baseline)
     evidence_hash = review_evidence(args.review_evidence, args.commit, args.expected_baseline,
                                     args.bootstrap_baseline, policy.evidence_sha256 if policy else None)
-    step('preflight', [str(ROOT / 'wordpress/scripts/release-wordpress-preflight.sh')], os.environ.copy())
-    identity(stage, STAGE)
-    staged = marker(stage)
+    # Long and before any lease: stream its output instead of collecting it.
+    print('step=preflight', flush=True)
+    subprocess.run([str(ROOT / 'wordpress/scripts/release-wordpress-preflight.sh')], cwd=ROOT, check=True)
+    stage.identity()
+    staged = stage.marker()
     if staged.get('commit') != args.commit or staged.get('verify') != 'passed' or staged.get('smoke') != 'passed':
         fail('Staging release receipt is not successful for the exact candidate.')
-    if remote_manifest(stage) != candidate:
+    if stage.manifest() != candidate:
         fail('Staging code differs from the reviewed candidate.')
-    env = os.environ.copy()
-    env.update(BIOCO_WP_HOST=prod['HOST'], BIOCO_WP_USER=prod['USER'],
-               BIOCO_WP_CONTENT=prod['CONTENT'], BIOCO_WP_SSH_PORT=prod['SSH_PORT'],
-               BIOCO_RELEASE_URL=SITE, BIOCO_RELEASE_RENDER_URL=SITE,
-               BIOCO_RELEASE_RENDER_RESOLVE='', BIOCO_RELEASE_SSH_BIN=ssh_args(prod)[0])
+    prod.env.update(BIOCO_WP_HOST=prod.host, BIOCO_WP_USER=prod.user,
+                    BIOCO_WP_CONTENT=prod.content, BIOCO_WP_SSH_PORT=prod.port,
+                    BIOCO_RELEASE_URL=SITE, BIOCO_RELEASE_RENDER_URL=SITE,
+                    BIOCO_RELEASE_RENDER_RESOLVE='', BIOCO_RELEASE_SSH_BIN=prod.ssh[0])
     if args.rollback:
-        rollback(prod, args.commit, args.expected_baseline, baseline, candidate, env, args.apply,
+        rollback(prod, args.commit, args.expected_baseline, baseline, candidate, args.apply,
                  args.bootstrap_baseline, policy)
         return
-    identity(prod, SITE)
-    if policy: policy.verify_remote(ssh, prod)
-    previous = marker(prod, args.bootstrap_baseline)
+    prod.identity()
+    if policy: policy.verify_remote(prod)
+    previous = prod.marker(bootstrap=args.bootstrap_baseline)
     if ((previous is None and not args.bootstrap_baseline)
             or (previous is not None and previous.get('commit') != args.expected_baseline)):
         fail('Production marker differs from accepted baseline.')
-    if remote_manifest(prod) != baseline:
+    if prod.manifest() != baseline:
         fail('Production code differs from accepted baseline.')
     print(json.dumps({'mode': 'apply' if args.apply else 'dry-run', 'target': SITE,
         'candidate': args.commit, 'expected_baseline': args.expected_baseline,
@@ -344,48 +259,41 @@ def main():
         return
     backup_dir = os.environ.get('BIOCO_PROD_BACKUP_DIR', '')
     if not re.fullmatch(r'/[A-Za-z0-9._/-]+', backup_dir) or '..' in Path(backup_dir).parts \
-            or backup_dir == prod['CONTENT'].removesuffix('/wp-content') \
-            or backup_dir.startswith(prod['CONTENT'].removesuffix('/wp-content') + '/'):
+            or backup_dir == prod.root or backup_dir.startswith(prod.root + '/'):
         fail('BIOCO_PROD_BACKUP_DIR must be a private path outside WordPress.')
     timestamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     backup = backup_dir.rstrip('/') + '/' + timestamp + '-' + args.commit + '.sql'
-    with production_lock(prod) as alive:
-        require_lock(alive)
-        identity(prod, SITE)
-        if marker(prod, args.bootstrap_baseline) != previous or remote_manifest(prod) != baseline:
+    with staging_lease(prod.ssh, 'production') as lease:
+        prod.lease = lease
+        prod.identity()
+        if prod.marker(bootstrap=args.bootstrap_baseline) != previous or prod.manifest() != baseline:
             fail('Production changed while acquiring lease.')
-        if policy: policy.verify_remote(ssh, prod)
-        before = fingerprint(prod)
-        root = prod['CONTENT'].removesuffix('/wp-content')
-        ssh(prod, f'umask 077; mkdir -p {q(backup_dir)}; cd {q(root)}; wp db export {q(backup)} --quiet; test -s {q(backup)}')
-        require_lock(alive)
-        step('code-sync', [str(ROOT / 'wordpress/scripts/deploy-wp-code.sh'),
-            '--host=' + prod['HOST'], '--user=' + prod['USER'], '--wp-content=' + prod['CONTENT'],
-            '--ssh-port=' + prod['SSH_PORT'], '--apply'], env)
-        require_lock(alive)
-        if remote_manifest(prod) != candidate: fail('Deployed code manifest differs from candidate.')
-        ssh(prod, f'cd {q(root)}; wp cache flush')
-        step('web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')], env)
-        ssh(prod, f'cd {q(root)}; wp bioco verify --runtime')
-        step('smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')], env)
-        require_lock(alive)
-        if fingerprint(prod) != before: fail('Editorial data changed during code promotion.')
-        if remote_manifest(prod) != candidate: fail('Deployed code changed during verification.')
-        if policy: policy.verify_remote(ssh, prod)
+        if policy: policy.verify_remote(prod)
+        before = prod.fingerprint()
+        prod.remote(f'umask 077; mkdir -p {shlex.quote(backup_dir)}; cd {shlex.quote(prod.root)}; '
+                    f'wp db export {shlex.quote(backup)} --quiet; test -s {shlex.quote(backup)}',
+                    label='database backup', diagnostic=True)
+        deploy(prod, 'code-sync', ROOT / 'wordpress/scripts/deploy-wp-code.sh')
+        if prod.manifest() != candidate: fail('Deployed code manifest differs from candidate.')
+        prod.wp('cache flush', label='cache flush', diagnostic=True)
+        step(prod, 'web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
+        prod.wp('bioco verify --runtime', label='runtime verification', diagnostic=True)
+        step(prod, 'smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')])
+        if prod.fingerprint() != before: fail('Editorial data changed during code promotion.')
+        if prod.manifest() != candidate: fail('Deployed code changed during verification.')
+        if policy: policy.verify_remote(prod)
         receipt = {'commit': args.commit, 'previous': args.expected_baseline,
             'staging_commit': staged['commit'], 'manifest': digest(candidate),
             'editorial_fingerprint': before, 'backup': backup,
             'review_evidence_sha256': evidence_hash, 'verify': 'passed', 'smoke': 'passed'}
         if policy: receipt['baseline_projection'] = policy.receipt()
-        ssh(prod, f'cd {q(root)}; wp option update bioco_release_marker {q(json.dumps(receipt,separators=(",",":")))} --format=json >/dev/null')
-        require_lock(alive)
-        if marker(prod).get('commit') != args.commit: fail('Production marker write was not retained.')
+        prod.publish_marker(receipt)
         print('release-complete commit=' + args.commit + ' manifest=' + digest(candidate)
               + ' backup=' + backup)
 
 
 if __name__ == '__main__':
     try: main()
-    except (RuntimeError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
         print('release-status=failed error=' + str(error), file=sys.stderr)
         raise SystemExit(1)

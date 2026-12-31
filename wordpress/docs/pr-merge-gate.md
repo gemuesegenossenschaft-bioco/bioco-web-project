@@ -16,6 +16,10 @@ forks. There is no path filter. Every change requires all three job results:
 | `WordPress PHP and shell lint` | PHP 8.2 syntax for all mu-plugins and `bioco-divi`; `bash -n` for shell scripts under `wordpress/` and `tests/` |
 | `WordPress generation and conformance` | Design-system bundle drift, Divi manifest contract, hardcoded-content baseline, seed plan, seed mirror equality |
 
+`Verify WordPress documentation` adds the check `WordPress documentation` for the internal
+documentation (ADR 0011). Production promotion requires it for every commit that contains
+`bioco-docs`.
+
 The jobs use SHA-pinned actions and `contents: read`. Checkout does not retain
 credentials. The PR workflow has no secrets, deployment environment, SSH key,
 server command, or implementation-agent action. Dependencies use the staging
