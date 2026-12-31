@@ -2,16 +2,21 @@
 /** Durable private form submissions: one option per submission, stored before any mail. */
 if (!defined('ABSPATH')) exit;
 
+/** wpdb logs a failed query with all its values. Every write of a submission goes through here instead. */
+function bioco_forms_submission_write(callable $write) {
+    global $wpdb;
+    $suppressed = $wpdb->suppress_errors(true);
+    try { return $write($wpdb); }
+    finally { $wpdb->suppress_errors($suppressed); }
+}
+
 /**
  * True only for the request that created the row. add_option() cannot tell: for a row that appeared
  * after its own lookup it overwrites the row and reports success, so both requests would send mail.
  */
 function bioco_forms_submission_insert(string $key, array $record): bool {
-    global $wpdb;
-    // The unique option name refuses a duplicate. wpdb would log that query with the personal data in it.
-    $suppressed = $wpdb->suppress_errors(true);
-    $inserted = $wpdb->insert($wpdb->options, ['option_name' => $key, 'option_value' => maybe_serialize($record), 'autoload' => 'off']);
-    $wpdb->suppress_errors($suppressed);
+    // The unique option name refuses a duplicate.
+    $inserted = bioco_forms_submission_write(static fn($wpdb) => $wpdb->insert($wpdb->options, ['option_name' => $key, 'option_value' => maybe_serialize($record), 'autoload' => 'off']));
     // The next get_option() must see the row, whoever created it.
     $absent = wp_cache_get('notoptions', 'options');
     if (is_array($absent) && isset($absent[$key])) {
@@ -57,7 +62,7 @@ function bioco_forms_submission_notification(string $key, bool $sent): void {
     $record = get_option($key, []);
     if (($record['adapter'] ?? '') !== 'local') return;
     $record['notification'] = $sent ? 'sent' : 'failed';
-    update_option($key, $record, false);
+    bioco_forms_submission_write(static fn() => update_option($key, $record, false));
     // A failed update leaves pending visible for manual followup. Never resend.
 }
 

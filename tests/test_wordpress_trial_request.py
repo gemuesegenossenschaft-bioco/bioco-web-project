@@ -48,11 +48,18 @@ function add_option($key,$value,$deprecated='',$autoload=true) {
     unset($GLOBALS['cache']['options']['notoptions'][$key]);
     $GLOBALS['options'][$key]=$value; return true;
 }
-function update_option($key,$value,$autoload=null) {$GLOBALS['options'][$key]=$value; return true;}
+// Like wpdb: a failed query lands in the PHP error log with all its data, unless errors are suppressed.
+function update_option($key,$value,$autoload=null) {
+    if ($GLOBALS['scenario']['update_failure'] ?? false) {
+        if (!$GLOBALS['wpdb']->suppressed) fwrite(STDERR,'WordPress database error for query '.serialize($value));
+        return false;
+    }
+    $GLOBALS['options'][$key]=$value; return true;
+}
 function get_posts($args) {
-    return array_values(array_map(fn($d,$i)=>(object)['ID'=>$i,'post_title'=>$d['name']],
-        array_filter($GLOBALS['scenario']['depots'],fn($d)=>in_array($d['status'] ?? 'publish',(array)$args['post_status'],true)),
-        array_keys(array_filter($GLOBALS['scenario']['depots'],fn($d)=>in_array($d['status'] ?? 'publish',(array)$args['post_status'],true)))));
+    $found=array_filter($GLOBALS['scenario']['depots'],fn($d)=>in_array($d['status'] ?? 'publish',(array)$args['post_status'],true)
+        && (!isset($args['has_password']) || $args['has_password']===(($d['password'] ?? '')!=='')));
+    return array_map(fn($d,$i)=>(object)['ID'=>$i,'post_title'=>$d['name'],'post_password'=>$d['password'] ?? ''],$found,array_keys($found));
 }
 function metadata_exists($type,$id,$key) {return $key==='depot_public' && isset($GLOBALS['scenario']['depots'][$id]['public']);}
 function get_post_meta($id,$key,$single) {return $key==='depot_public' ? $GLOBALS['scenario']['depots'][$id]['public'] : '';}
@@ -122,11 +129,12 @@ foreach ($hooks['admin_menu'] as $callback) if ((new ReflectionFunction($callbac
     || (new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/membership.php')) $callback();
 $pages=[];
 foreach ($menus as $menu) {ob_start(); $menu[4](); $pages[$menu[3]]=['title'=>$menu[1],'cap'=>$menu[2],'html'=>ob_get_clean()];}
-echo json_encode(['method'=>$route['methods'],'responses'=>$responses,'mails'=>$mails,'network'=>$network,'record_at_mail'=>$record_at_mail,'records'=>records(),'pages'=>$pages,'queries'=>$wpdb->queries]);
+echo json_encode(['method'=>$route['methods'],'responses'=>$responses,'mails'=>$mails,'network'=>$network,'record_at_mail'=>$record_at_mail,'records'=>records(),'pages'=>$pages,'queries'=>$wpdb->queries,'suppressed'=>$wpdb->suppressed]);
 '''
 
 DEPOTS = [{'name': 'Baden'}, {'name': 'Müller &amp; Co'}, {'name': 'Intern', 'public': ''},
-          {'name': 'Entwurf', 'status': 'draft'}]
+          {'name': 'Entwurf', 'status': 'draft'}, {'name': 'Geschützt', 'public': '1', 'password': 'geheim'},
+          {'name': 'Geschützt Null', 'public': '1', 'password': '0'}]
 
 
 def valid(**changes):
@@ -170,6 +178,15 @@ def test_mail_failure_keeps_the_request_and_marks_it_for_followup(mail):
     assert 'Mail: fehlgeschlagen' in result['pages']['bioco-trial-requests']['html']
 
 
+def test_failed_status_update_keeps_personal_data_out_of_the_error_log():
+    # submit() refuses any output on stderr, where the PHP error log goes.
+    result = submit(update_failure=True)
+    assert result['responses'][0]['status'] == 200 and result['suppressed'] is False
+    record, = result['records'].values()
+    assert record['notification'] == 'pending' and record['data']['name'] == 'Test Person'
+    assert 'Mail: offen' in result['pages']['bioco-trial-requests']['html']
+
+
 def test_retry_returns_the_same_receipt_without_second_record_or_mail():
     result = submit(valid(), valid())
     assert result['responses'][0] == result['responses'][1]
@@ -205,11 +222,11 @@ def test_changed_data_cannot_reuse_a_submission_and_storage_failure_is_reported(
 @pytest.mark.parametrize('field,value', [
     *[(field, value) for field in ('name', 'email', 'phone', 'depot', 'start_date') for value in (None, '', '  ', [], ['Baden'], 5, True)],
     ('name', '<b></b>'), ('email', 'keine-adresse'), ('email', 'gabi müller@example.test'), ('email', 'gabi(x)@example.test'), ('email', 'gabi@exam ple.test'),
-    ('depot', 'Erfundenes Depot'), ('depot', 'Intern'), ('depot', 'Entwurf'), ('depot', 'baden'), ('depot', 'Baden\n'),
+    ('depot', 'Erfundenes Depot'), ('depot', 'Intern'), ('depot', 'Entwurf'), ('depot', 'Geschützt'), ('depot', 'Geschützt Null'), ('depot', 'baden'), ('depot', 'Baden\n'),
     ('start_date', '2027-02-30'), ('start_date', '2027-03'), ('start_date', '01.03.2027'), ('start_date', '2026-12-29'),
     ('start_date', '2027-03-01\n'), ('start_date', '0000-00-00'),
     ('start_date', '\0'), ('start_date', '\x002027-03-01'), ('start_date', '2027-\x0003-01'), ('start_date', '2027-03-01\0'),
-    ('notes', ['x']), ('notes', 5),
+    *[('notes', value) for value in (None, ['x'], [], {'a': 1}, 5, 0, True, False)],
     ('privacy_accept', False), ('privacy_accept', None), ('privacy_accept', 'false'), ('privacy_accept', 1),
     ('submissionId', None), ('submissionId', ''), ('submissionId', 'zu-kurz'), ('submissionId', ['a' * 32]), ('submissionId', 'a' * 32 + '\n'),
 ])
@@ -230,7 +247,7 @@ def test_missing_required_field_is_rejected(field):
     assert result['records'] == []
 
 
-@pytest.mark.parametrize('notes', [['x'], {'a': 1}, 5, False])
+@pytest.mark.parametrize('notes', [None, ['x'], [], {'a': 1}, 5, 0, True, False])
 def test_unreadable_notes_never_count_as_a_retry_without_notes(notes):
     result = submit(valid(notes=''), valid(notes=notes))
     assert [r['status'] for r in result['responses']] == [200, 400]
@@ -241,7 +258,9 @@ def test_unreadable_notes_never_count_as_a_retry_without_notes(notes):
 def test_notes_are_optional_and_today_is_a_valid_start():
     data = valid(start_date='2026-12-30')
     del data['notes']
-    assert submit(data)['responses'][0]['status'] == 200
+    # A missing field and an empty text say the same.
+    result = submit(data, dict(data, notes=''))
+    assert [r['status'] for r in result['responses']] == [200, 200] and len(result['records']) == 1
 
 
 @pytest.mark.parametrize('token', ['invalid', '', None, ['valid-token']])

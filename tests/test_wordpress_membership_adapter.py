@@ -53,7 +53,14 @@ function maybe_serialize($v) {return serialize($v);}
     }
     }
     $wpdb=new DB;
-    function update_option($key,$value,...$args) {$GLOBALS['options'][$key]=$value; return true;}
+    // Like wpdb: a failed query lands in the PHP error log with all its data, unless errors are suppressed.
+    function update_option($key,$value,...$args) {
+        if ($GLOBALS['scenario']['update_failure'] ?? false) {
+            if (!$GLOBALS['wpdb']->suppressed) fwrite(STDERR,'WordPress database error for query '.serialize($value));
+            return false;
+        }
+        $GLOBALS['options'][$key]=$value; return true;
+    }
     function delete_option($key) {unset($GLOBALS['options'][$key]);}
     function home_url($path='') {return 'https://'.$GLOBALS['scenario']['host'].$path;}
     function wp_get_environment_type() {return $GLOBALS['scenario']['environment'];}
@@ -92,7 +99,7 @@ function maybe_serialize($v) {return serialize($v);}
     echo json_encode(['responses'=>$responses,'adapter_calls'=>$adapter_calls,'mail'=>$mail,'mail_args'=>$mail_args,'network'=>$network,'mail_record'=>$mail_record,'overlap'=>$overlap,'records'=>array_values(array_filter($options,fn($v)=>is_array($v)&&($v['adapter']??'')==='local')),'payload'=>bioco_forms_build_intranet_payload($scenario['items'][0]['data'])]);
     '''
     result = subprocess.run(['php', '-r', php, json.dumps(scenario)], cwd=ROOT, text=True, capture_output=True, check=True)
-    assert 'Warning' not in result.stderr
+    assert 'Warning' not in result.stderr and 'database error' not in result.stderr
     return json.loads(result.stdout)
 
 
@@ -183,6 +190,12 @@ def test_local_cannot_accept_outside_production_apex(environment, host):
     assert result['responses'][0]['status'] == 502
     assert result['mail'] == 0
     assert result['records'] == []
+
+
+def test_failed_status_update_keeps_personal_data_out_of_the_error_log():
+    result = requests([{'data': valid_data()}], 'local', 'production', 'bioco.ch', 'sent', update_failure=True)
+    assert result['responses'][0]['status'] == 200 and result['mail'] == 1
+    assert result['records'][0]['notification'] == 'pending'
 
 
 def test_local_storage_failure_never_accepts_or_sends_mail():

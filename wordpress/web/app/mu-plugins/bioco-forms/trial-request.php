@@ -17,8 +17,8 @@ function bioco_forms_trial_request_validate(array $body): array {
         'phone' => sanitize_text_field($text('phone')),
         'depot' => $text('depot'),
         'start_date' => $text('start_date'),
-        // Null marks an unreadable value: never stored, and different from a stored empty text.
-        'notes' => is_string($body['notes'] ?? '') ? sanitize_textarea_field($text('notes')) : null,
+        // Optional, but text if present. Null marks any other value: never stored, and different from an empty text.
+        'notes' => !array_key_exists('notes', $body) || is_string($body['notes']) ? sanitize_textarea_field($text('notes')) : null,
         'privacy_accept' => ($body['privacy_accept'] ?? null) === true,
     ];
     if (!preg_match('/^[a-f0-9-]{32,64}$/D', $data['submissionId'])) $errors['submissionId'] = bioco_forms_message('shared', 'generic');
