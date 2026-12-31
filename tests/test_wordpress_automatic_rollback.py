@@ -551,6 +551,40 @@ def test_only_own_transfer_leftovers_of_a_later_plugin_are_removed(production, t
         assert 'Zuerst klären' in result.stderr and (docs / name).is_file()
 
 
+@pytest.mark.parametrize('command, entry, repeated', [
+    ('mkfifo {docs}/pipe', 'pipe', 'rollback-complete'),
+    ('echo changed > {docs}/bioco-docs.php', 'bioco-docs.php', 'rollback-already-baseline'),  # The fixture has only this file.
+    ('mv {docs} {tmp}/moved; ln -s {tmp}/moved {docs}', '', 'rollback-already-baseline')],
+    ids=['special-file', 'changed-file', 'symlink-as-directory'])
+def test_way_back_of_adr_0011_after_a_refused_automatic_rollback(production, tmp_path, command, entry, repeated):  # noqa: F811
+    promote_docs, host, baseline, _ = production
+    before = installed(host)
+    docs, loader = (host / 'site/wp-content/mu-plugins' / name for name in ('bioco-docs', 'bioco-mu-loader.php'))
+    hook = tmp_path / 'before-check'
+    # The release fails on a changed text. The entry appears once the older code is back.
+    hook.write_text(f'''#!/bin/sh
+if grep -q bioco-docs {loader}; then echo saved > {host}/editorial; exit; fi
+[ ! -d {docs} ] || [ -L {docs} ] || [ ! -f {host}/editorial ] || grep -q content {host}/editorial || {{ {command.format(docs=docs, tmp=tmp_path)}; }}
+''')
+    hook.chmod(0o755)
+    (host / 'events').write_text('')
+    failed = promote_docs('--apply')
+    assert failed.returncode == 1 and 'Automatischer Rollback: gescheitert' in failed.stderr, failed.stderr
+    assert 'beiseitelegen (ADR 0011). Erst danach mit eigener Freigabe' in failed.stderr
+    assert os.path.lexists(docs / entry if entry else docs) and 'bioco-docs' not in loader.read_text()
+    # The older code is live, so its caches are fresh and it is verified.
+    assert (host / 'events').read_text().split().count('cache') == 2
+    assert 'step=rollback-web-cache' in failed.stdout and 'step=rollback-smoke' in failed.stdout
+    assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+    hook.unlink()
+    (docs / entry if entry else docs).rename(tmp_path / 'preserved')
+    again = promote_docs('--rollback', '--apply')
+    assert again.returncode == 0 and repeated in again.stdout, again.stdout + again.stderr
+    assert installed(host) == before and (not os.path.lexists(docs) or not list(docs.iterdir()))
+    assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+
 def test_workflow_passes_a_cancellation_to_the_release():
     """GitHub signals only the first process of a step; a waiting shell would keep it."""
     workflow = (Path(__file__).parents[1] / '.github/workflows/deploy-wordpress-production.yml').read_text()

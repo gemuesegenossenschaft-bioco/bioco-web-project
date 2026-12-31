@@ -249,17 +249,21 @@ class AutomaticRollback:
         if unknown:
             raise UnreviewedCode('Rollback refuses code outside the candidate/baseline manifests: '
                                  + ', '.join(unknown[:5]) + '.')
+        steps = [('release marker', lambda: self.restore_marker(previous)),
+                 *checks(prod, 'rollback-'), ('final code', self.verify_code)]
         try:
             restore_code(prod, self.script, self.baseline, self.candidate)
         except Exception as problem:
             prod.lease.require()
             problems.append(('code: ', problem))
-            if prod.manifest() != self.baseline:
+            if isinstance(problem, UnreviewedCode):
+                # The sync is complete, only an entry of a later plugin stays. The older code needs
+                # fresh caches now: once that entry is moved, a manual rollback can find nothing to do.
+                steps = checks(prod, 'rollback-')
+            elif prod.manifest() != self.baseline:
                 return
-            # Only a check of the deploy tool failed. The restored code still needs its caches reset.
         # Run all of them: a failed marker or object cache must not skip the web cache reset.
-        for name, check in [('release marker', lambda: self.restore_marker(previous)),
-                            *checks(prod, 'rollback-'), ('final code', self.verify_code)]:
+        for name, check in steps:
             try:
                 check()
             except Exception as problem:
@@ -331,7 +335,8 @@ class AutomaticRollback:
                       + ('und --bootstrap-baseline ' if marker == 'keiner' else '')
                       + 'statt --package-run-id, zuerst ohne --apply.')
             if clarify:
-                action += 'Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen. Erst danach ' + manual
+                action += ('Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen, und sie ausserhalb '
+                           'davon beiseitelegen (ADR 0011). Erst danach ') + manual
             elif unread or marker == 'unbekannt':
                 action += 'Zuerst Code und Marker auf dem Server lesen. Weichen sie ab, ' + manual
             elif marker not in (self.baseline_sha, self.commit, 'keiner'):

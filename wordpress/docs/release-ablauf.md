@@ -74,7 +74,7 @@ Der Lauf endet immer rot, auch nach einem gelungenen Rollback. Die letzten Zeile
 - **Rollback abgeschlossen:** Der vorherige Code läuft wieder. Cache, Laufzeitprüfung und Smoke-Test sind bestanden. Der Marker nennt wieder den vorherigen Commit, dazu in `rolled_back_from` den gescheiterten und in `timestamp` den Zeitpunkt. Von diesem Stand aus ist ein neuer Release möglich.
 - **Rollback gescheitert:** bioco.ch sofort prüfen. Installierten Code und Marker nennt die Meldung. Stimmt der Code nicht, braucht es einen Rollback von Hand mit eigener Freigabe.
 - **Sperre verloren:** Der Lauf schreibt nichts mehr und meldet nur den Stand. Zuerst klären, ob ein anderer Release läuft. Eine unterbrochene Übertragung kann auf dem Server noch eine Datei fertig schreiben. Der nächste Lauf vergleicht darum zuerst alle installierten Dateien.
-- **Fremde Dateien im eigenen Code:** Der Lauf löscht sie nicht. Der Rollback scheitert und nennt sie. Zuerst klären, woher sie stammen, erst danach von Hand zurücksetzen. Nur Reste einer abgebrochenen Übertragung eigener Dateien räumt er selbst weg.
+- **Fremde Dateien im eigenen Code:** Der Lauf löscht sie nicht. Der Rollback scheitert und nennt sie. Zuerst klären, woher sie stammen, und sie ausserhalb des eigenen Codes beiseitelegen ([ADR 0011](../adr/0011-internal-documentation.md#release)). Erst danach mit eigener Freigabe von Hand zurücksetzen. Nur Reste einer abgebrochenen Übertragung eigener Dateien räumt er selbst weg.
 
 Der Rollback ändert nur eigenen Code und den Release-Marker. Texte, Anmeldungen und Bestellungen bleiben unberührt, eine Datenbank-Sicherung spielt er nie ein. Ist er nicht möglich, bricht der Befehl schon vor dem ersten Schreibzugriff ab.
 
