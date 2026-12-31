@@ -17,12 +17,14 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 import uuid
+import zlib
 
 import pytest
 
@@ -68,7 +70,8 @@ def unavailable(reason):
 class Response:
     def __init__(self, raw):
         self.status, self.headers = raw.status, raw.headers
-        self.text = raw.read().decode('utf-8', 'replace')
+        self.body = raw.read()
+        self.text = self.body.decode('utf-8', 'replace')
 
     @property
     def location(self):
@@ -253,6 +256,31 @@ def create(client, title, content='<!-- wp:paragraph --><p>Text</p><!-- /wp:para
         'meta': {'_bioco_doc_' + key: value for key, value in meta.items()}})
     assert response.status == 201, response.text
     return response.json()
+
+
+def png(width=1600, height=900, seed=0):
+    """A valid picture without an image library. The seed makes its bytes unique."""
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    row = b'\0' + bytes((x * 7 + seed) % 256 for x in range(width * 3))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(row * height)) + chunk(b'IEND', b''))
+
+
+def pdf(word='Inhalt'):
+    return f'%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\n%{word}\n%%EOF\n'.encode()
+
+
+def upload(client, page_id, name, data, kind='application/octet-stream', route='/bioco-docs/v1/files'):
+    """The form that the block editor sends for a file."""
+    client.rest('GET', '/wp/v2/types')  # fetches the nonce
+    parts = [f'--grenze\r\nContent-Disposition: form-data; name="post"\r\n\r\n{page_id}\r\n'.encode(),
+             f'--grenze\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {kind}\r\n\r\n'.encode(),
+             data, b'\r\n--grenze--\r\n']
+    headers = {'Content-Type': 'multipart/form-data; boundary=grenze'}
+    if client._nonce not in ('', '0'):
+        headers['X-WP-Nonce'] = client._nonce
+    return client.request('POST', '/wp-json' + route, headers=headers, body=b''.join(parts))
 
 
 def requested(path):

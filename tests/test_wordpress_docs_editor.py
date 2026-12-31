@@ -1,7 +1,7 @@
 """An account with the lowest role works in the real block editor, in Chromium (#355)."""
 import pytest
 
-from wordpress_docs_site import PASSWORD, create, docs_site, unavailable
+from wordpress_docs_site import PASSWORD, create, docs_site, pdf, png, unavailable
 
 site = pytest.fixture(scope='module')(docs_site)
 
@@ -23,10 +23,12 @@ def page(site):
         browser.close()
 
 
-def login(page, site, target):
+def login(page, site, target, role='subscriber'):
     """Follow the real redirect from the documentation to the login and back."""
     page.goto(site.base + target)
-    page.fill('#user_login', 'subscriber')
+    # WordPress moves the focus there after a moment, which would interrupt the typing.
+    page.wait_for_function("document.activeElement?.id === 'user_login'")
+    page.fill('#user_login', role)
     page.fill('#user_pass', PASSWORD)
     page.click('#wp-submit')
     page.wait_for_url(site.base + target)
@@ -100,3 +102,62 @@ def test_reading_view_fits_a_phone(site, page):
     page.get_by_role('button', name='Suchen').click()
     assert page.locator('.results a').inner_text() == 'Schmal'
     assert created['id']
+
+
+@pytest.mark.parametrize('role', ['subscriber', 'editor', 'administrator'])
+def test_picture_and_pdf_survive_upload_save_and_reopen(site, page, role):
+    library = []
+    page.on('request', lambda request: '/wp/v2/media' in request.url and library.append(request.url))
+    login(page, site, '/dokumentation/', role)
+    page.get_by_role('link', name='Neue Seite').click()
+    page.wait_for_function("window.wp?.data?.select('core/editor')?.getCurrentPostType() === 'bioco_doc'")
+    settings(page)
+    page.evaluate("""title => { wp.data.dispatch('core/editor').editPost({ title });
+        for (const name of ['core/image', 'core/file', 'core/gallery']) wp.data.dispatch('core/block-editor').insertBlocks(wp.blocks.createBlock(name)); }""", f'Mit Bild {role}')
+    frame = page.frame_locator('iframe[name=editor-canvas]') if page.locator('iframe[name=editor-canvas]').count() else page
+    for kind in ('image', 'file', 'gallery'):
+        block = frame.locator(f'[data-type="core/{kind}"]')
+        block.get_by_role('button', name='Upload').wait_for()
+        assert block.get_by_role('button', name='Media Library').count() == 0, kind
+
+    def choose(kind, *files):
+        frame.locator(f'[data-type="core/{kind}"] input[type=file]').first.set_input_files(
+            [{'name': name, 'mimeType': mime, 'buffer': data} for name, mime, data in files])
+
+    # The server decides, and its reason reaches the person.
+    choose('image', ('falsch.png', 'image/png', b'kein Bild'))
+    page.get_by_text('Erlaubt sind Bilder (JPG, PNG, GIF, WebP) und PDF.').first.wait_for()
+    choose('image', ('foto.png', 'image/png', png()))
+    choose('file', ('Merkblatt.pdf', 'application/pdf', pdf()))
+    choose('gallery', ('eins.png', 'image/png', png(seed=1)), ('zwei.png', 'image/png', png(seed=2)))
+    blocks = """() => { const all = []; const walk = list => list.forEach(block => { all.push(block); walk(block.innerBlocks); });
+        walk(wp.data.select('core/block-editor').getBlocks());
+        return all.map(block => ({ name: block.name, valid: block.isValid, id: block.attributes.id || 0, url: block.attributes.url || block.attributes.href || '' })); }"""
+    page.wait_for_function(f"""() => {{ const files = ({blocks})().filter(block => block.name !== 'core/gallery');
+        return files.length === 4 && files.every(block => block.id && block.url.includes('/dokumentation/datei/')); }}""")
+    save(page, 'Publish')
+    page.get_by_role('region', name='Editor publish').get_by_role('button', name='Publish', exact=True).click()
+    page.wait_for_function("wp.data.select('core/editor').getCurrentPostAttribute('status') === 'private'")
+    before = page.evaluate(blocks)
+
+    page.reload()
+    page.wait_for_function("wp.data?.select('core/block-editor')?.getBlocks().length === 3")
+    after = page.evaluate(blocks)
+    assert after == before and all(block['valid'] for block in after)
+    frame = page.frame_locator('iframe[name=editor-canvas]') if page.locator('iframe[name=editor-canvas]').count() else page
+    picture = frame.locator('[data-type="core/image"] img').first
+    picture.wait_for()
+    page.wait_for_function("""() => [document, ...[...document.querySelectorAll('iframe')].map(frame => frame.contentDocument)].filter(Boolean)
+        .some(doc => [...doc.querySelectorAll('.wp-block-image img')].filter(img => img.naturalWidth > 0).length === 3)""")
+    page.evaluate("wp.data.dispatch('core/editor').editPost({ title: wp.data.select('core/editor').getEditedPostAttribute('title') + ' neu' })")
+    save(page, 'Save')
+    page.wait_for_function("!wp.data.select('core/editor').isSavingPost() && !wp.data.select('core/editor').isEditedPostDirty()")
+
+    page.goto(site.base + f'/dokumentation/mit-bild-{role}/')
+    page.wait_for_function("[...document.querySelectorAll('article img')].filter(img => img.complete && img.naturalWidth > 0).length === 3")
+    assert page.locator('article object[type="application/pdf"]').is_visible()
+    link = page.locator('article .wp-block-file a').first.get_attribute('href')
+    assert site.client('subscriber').get(link).body == pdf()
+    page.context.clear_cookies()
+    assert [page.request.get(block['url'], max_redirects=0).status for block in after if block['url']] == [302] * 4
+    assert library == [] and page.errors == []

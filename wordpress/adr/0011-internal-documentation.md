@@ -1,7 +1,7 @@
 # ADR 0011: Internal documentation inside WordPress
 
-Status: accepted for #355 (parent #354). Files (#356), import (#357) and the separate
-host (#358) follow.
+Status: accepted for #355 and #356 (parent #354). Import (#357) and the separate host (#358)
+follow.
 
 ## Decisions
 
@@ -40,6 +40,35 @@ host (#358) follow.
 - **Two seams for #358.** `bioco_docs_url()` builds every address (filter
   `bioco_docs_base_url`), `bioco_docs_can_read()` decides about access.
 
+## Files (#356)
+
+- **Files lie outside the web root.** The default is `bioco-docs-files/<name of the web root>`
+  beside the web root, above `public_html` if there is one. `BIOCO_DOCS_FILES_DIR` in
+  `wp-config.php` selects another place. Upload and delivery refuse a place inside a published
+  directory, also behind a symlink. `wp bioco verify --runtime` then fails too. If the
+  directory cannot be created, the upload stops with a message and stores nothing.
+- **Why not `uploads` with a deny rule.** That protection depends on `.htaccess`, which we
+  cannot test on the LiteSpeed host. Image converters also write public copies of what lies in
+  `uploads` (ADR 0005). Random directory names, permissions 0700/0600 and a deny rule in the
+  storage are additional layers, in case somebody publishes the directory later.
+- **A file is a private post of type `bioco_doc_file`, not an attachment.** Media library, REST,
+  sitemaps and converters therefore do not know it. Its smaller sizes lie beside the original.
+  The filter that converters use for new sizes is off for the rest of that request.
+- **One address, one check.** `/dokumentation/datei/<number>/` and `/<size>/` behind it pass
+  `bioco_docs_can_read()` like every page. The address has no file extension, so rules for
+  pictures in a web server or cache do not match. Answers are `private, no-store`.
+- **Nobody gets `upload_files`.** In the editor of the documentation a small script leads the
+  media requests to `bioco-docs/v1/files`. The button for the media library is gone there for
+  every account, because its files are public.
+- **Allowed are JPG, PNG, GIF, WebP and PDF.** The content decides and must match the extension.
+  Pictures over 40 megapixels are refused, because reading them exceeds the memory of PHP.
+- **Files stay.** Removing a picture from a page or deleting a page keeps the file, because
+  older versions and other pages may show it. Administrators delete under «Dokumentation >
+  Dateien», which names the pages that use a file. Older versions then lose it too.
+- **Seams.** `bioco_docs_store_file()` adds a file (#357) and returns the same number when called
+  twice. `bioco_docs_file_url()` builds every address. The reading view replaces stored
+  addresses by the current one, so pages survive a new host (#358).
+
 ## Release
 
 `bioco-docs` is an owned directory in package, sync, verification and OPcache reset. Commits
@@ -48,11 +77,23 @@ does not name the plugin. A rollback to such a commit removes the directory, bec
 older deploy tool does not know it. It first refuses symlinks, special files and unreviewed files there. Pages, trash and versions stay in the database, and
 pages stay private.
 
+**If this cleanup refuses,** the older code is already installed, but the cache reset and the
+verification have not run, and the marker still names the candidate. To recover:
+
+1. Inspect the unexpected entry that the message names.
+2. Preserve it by moving it out of the owned directories.
+3. Run the same rollback again, until verification has passed and the marker is published.
+
+Releases and rollbacks do not touch the file storage. Without the plugin its addresses give
+nothing, and the files are there again after the next release.
+
 `wp bioco verify --runtime` fails if a page is stored as public. Production promotion requires
 the check «WordPress documentation» for every commit that contains the plugin.
 
 ## Consequences
 
+- The file storage is in neither the database nor `wp-content`. A backup must include it, and a
+  copy of the database alone shows pages without pictures.
 - The editorial fingerprint covers all posts. Someone who edits the documentation during a
   release stops that release, as with any other content.
 - Every account sees the menu item «Dokumentation» in wp-admin.

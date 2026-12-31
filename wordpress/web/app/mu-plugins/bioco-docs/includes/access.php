@@ -130,5 +130,7 @@ function bioco_docs_exposure(): array {
     $public = (int) $wpdb->get_var($wpdb->prepare(
         "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = %s AND post_status IN ('publish', 'future')", BIOCO_DOCS_TYPE));
     if ($public) $found[] = $public . ' Dokumentationsseite(n) sind öffentlich statt privat gespeichert.';
+    $storage = bioco_docs_storage();
+    if (is_wp_error($storage) && $storage->get_error_code() === 'bioco_docs_storage_public') $found[] = $storage->get_error_message();
     return $found;
 }
