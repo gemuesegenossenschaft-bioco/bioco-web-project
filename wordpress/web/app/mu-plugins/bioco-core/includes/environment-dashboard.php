@@ -1,0 +1,64 @@
+<?php
+/**
+ * Dashboard tile: which site is this, and what was last released to it (#346)?
+ * Reads the marker that the release commands write after a successful run. It
+ * changes nothing and knows nothing about a running or failed release.
+ */
+if (!defined('ABSPATH')) exit;
+// Incomplete deploy: no tile. PHP declares the badge function even if that file returns early.
+if (!function_exists('bioco_environment') || !function_exists('bioco_environment_badge')) return;
+
+add_action('wp_dashboard_setup', 'bioco_environment_dashboard_setup');
+
+function bioco_environment_dashboard_setup(): void {
+    if (current_user_can('edit_pages')) {
+        wp_add_dashboard_widget('bioco_environment_dashboard', 'Stand der Seite', 'bioco_environment_dashboard');
+    }
+}
+
+/**
+ * The only marker fields that may be shown. Anything missing or unexpected is null.
+ * Only a rollback writes rolled_back_from; the next release replaces the whole marker.
+ */
+function bioco_environment_release(): array {
+    $marker = get_option('bioco_release_marker');
+    if (!is_array($marker)) $marker = [];
+    // Only staging markers name their site. One copied from another site proves nothing here.
+    if (array_key_exists('site', $marker) && (!is_string($marker['site'])
+        || bioco_environment_host($marker['site']) !== bioco_environment_host(home_url('/')))) $marker = [];
+    $commit = fn($value) => is_string($value) && preg_match('/^[0-9a-f]{40}$/D', $value) ? $value : null;
+    $stamp = is_string($marker['timestamp'] ?? null) ? $marker['timestamp'] : '';
+    $time = DateTimeImmutable::createFromFormat('Ymd\THis\Z', $stamp, new DateTimeZone('UTC'));
+    return [
+        // PHP turns 30 February into 2 March: only an unchanged value is a date.
+        'time' => $time && $time->format('Ymd\THis\Z') === $stamp ? $time->getTimestamp() : null,
+        'commit' => $commit($marker['commit'] ?? null),
+        'verified' => ($marker['verify'] ?? null) === 'passed',
+        'smoke' => ($marker['smoke'] ?? null) === 'passed',
+        'rolled_back' => array_key_exists('rolled_back_from', $marker) ? ($commit($marker['rolled_back_from']) ? true : null) : false,
+    ];
+}
+
+function bioco_environment_dashboard(): void {
+    $badge = bioco_environment_badge();
+    $release = bioco_environment_release();
+    $unknown = 'unbekannt';
+    printf('<p class="bioco-environment bioco-environment--%s"><strong>%s</strong> <span>%s</span></p>',
+        esc_attr($badge['environment']), esc_html($badge['label']), esc_html($badge['hint']));
+    if ($release['rolled_back']) {
+        echo '<div class="notice notice-warning inline"><p>Die Seite wurde auf einen früheren Stand zurückgesetzt.</p></div>';
+    }
+    $rows = [
+        $release['rolled_back'] ? 'Zurückgesetzt am' : 'Letztes Release' =>
+            $release['time'] === null ? $unknown : esc_html(wp_date('d.m.Y, H:i', $release['time']) . ' Uhr'),
+        'Code-Stand (Commit)' => $release['commit'] === null ? $unknown : sprintf('<a href="%s"><code>%s</code></a>',
+            esc_url('https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/commit/' . $release['commit']),
+            esc_html(substr($release['commit'], 0, 7))),
+        'Prüfung' => $release['verified'] ? 'bestanden' : $unknown,
+        'Smoke-Test' => $release['smoke'] ? 'bestanden' : $unknown,
+    ];
+    if ($release['rolled_back'] === null) $rows['Zurückgesetzt'] = $unknown;
+    echo '<table class="widefat striped"><tbody>';
+    foreach ($rows as $label => $value) printf('<tr><th scope="row">%s</th><td>%s</td></tr>', esc_html($label), $value);
+    echo '</tbody></table><p class="description">Abgebrochene Releases erscheinen hier nicht.</p>';
+}
