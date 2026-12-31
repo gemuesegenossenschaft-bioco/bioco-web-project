@@ -25,6 +25,7 @@ wordpress/
 │       │   ├── bioco-core/      # theme-agnostic blocks + ACF + shared helpers + block CSS (#101)
 │       │   ├── bioco-content/   # CPTs (event, bioco_group)
 │       │   ├── bioco-forms/     # form REST handlers, Turnstile, DOI, mail
+│       │   ├── bioco-docs/      # internal documentation at /dokumentation/, login required (ADR 0011)
 │       │   └── bioco-import/    # JSON seeds -> section plan -> native Divi blocks
 │       └── themes/
 │           ├── bioco/           # fallback/reference block theme (theme.json token source only)

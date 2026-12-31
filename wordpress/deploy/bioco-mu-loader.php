@@ -32,6 +32,7 @@ $bioco_mu_plugins = [
     'bioco-core/bioco-core.php',
     'bioco-content/bioco-content.php',
     'bioco-forms/bioco-forms.php',
+    'bioco-docs/bioco-docs.php',
     'bioco-import/bioco-import.php',
 ];
 

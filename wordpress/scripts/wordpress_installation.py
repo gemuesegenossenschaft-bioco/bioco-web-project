@@ -6,7 +6,7 @@ import re
 import shlex
 import shutil
 
-from wordpress_release import OWNED, ROOT, SHA
+from wordpress_release import ROOT, SHA, installed_sources
 from wordpress_staging_lease import run_guarded
 
 
@@ -86,8 +86,7 @@ class Installation:
             raise ValueError('Published ' + self.lease.name + ' marker was not retained.')
 
     def manifest(self):
-        sources = [path for path in OWNED.values() if path != 'mu-plugins/bioco-import/content-seed']
-        prefix = 'cd ' + shlex.quote(self.content) + '; find ' + ' '.join(shlex.quote(path) for path in sources)
+        prefix = 'cd ' + shlex.quote(self.content) + '; find ' + installed_sources()
         if self.remote(prefix + ' -type l -print', label='installed code'):
             raise ValueError('Symlink in installed owned code.')
         found = {}

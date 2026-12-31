@@ -13,7 +13,7 @@ import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
 from wordpress_installation import Installation, require_programs
-from wordpress_release import (ROOT, SHA, digest, directory_files, file_manifest, git,
+from wordpress_release import (ADDED_LATER, ROOT, SHA, digest, directory_files, file_manifest, git,
                                installed_paths, owned_files, package_module, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
 
@@ -77,6 +77,8 @@ def review_evidence(path, commit, baseline, bootstrap=False, containment_hash=No
               if row.get('__typename') == 'CheckRun'}
     required = {'WordPress tests', 'WordPress PHP and shell lint',
                 'WordPress generation and conformance'}
+    if git('ls-tree', commit, '--', *ADDED_LATER):
+        required.add('WordPress documentation')
     if any(checks.get(name) != 'SUCCESS' for name in required):
         fail('Required reviewed PR checks did not all pass.')
     kind, identifier = match[2], match[3]
@@ -109,6 +111,24 @@ def step(prod, name, argv, **env):
 def deploy(prod, name, script, **env):
     step(prod, name, [str(script), '--host=' + prod.host, '--user=' + prod.user,
                       '--wp-content=' + prod.content, '--ssh-port=' + prod.port, '--apply'], **env)
+
+
+def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
+    """The deploy tool of an older baseline does not know plugins added after it."""
+    for added in ADDED_LATER.values():
+        if any(path.startswith(added + '/') for path in baseline_manifest):
+            continue
+        # Read again under the lease. This also refuses symlinks.
+        if any((path + '/').startswith(added + '/') and value != candidate_manifest.get(path)
+               for path, value in prod.manifest().items()):
+            fail('Rollback refuses to remove unreviewed files in ' + added + '.')
+        # The manifest lists regular files only. Anything else that is no directory stays.
+        path = shlex.quote(prod.content + '/' + added)
+        if prod.remote(f'if [ -L {path} ] || {{ [ -e {path} ] && [ ! -d {path} ]; }}; then echo other; exit; fi; '
+                       f'[ -d {path} ] || exit 0; other=$(find {path} ! -type f ! -type d -print); '
+                       f'if [ -n "$other" ]; then echo other; else rm -rf -- {path}; fi',
+                       label='remove later plugin'):
+            fail('Rollback refuses to remove ' + added + ': it holds more than files and directories.')
 
 
 def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, apply, bootstrap=False, policy=None):
@@ -145,6 +165,7 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
             if source_manifest(directory_files(directory)) != baseline_manifest:
                 fail('Private rollback extraction differs from its reviewed manifest.')
             deploy(prod, 'rollback-code-sync', restore, BIOCO_RELEASE_ROLLBACK='1')
+        remove_later_plugins(prod, baseline_manifest, candidate_manifest)
         if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
         prod.wp('cache flush', label='cache flush', diagnostic=True)
         step(prod, 'rollback-web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
