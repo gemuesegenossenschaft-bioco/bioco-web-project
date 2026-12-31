@@ -35,10 +35,12 @@
       else input.removeAttribute('aria-describedby');
     });
   }
-  /** A changed retry of a stored request can never succeed; its own saved text names the next step. */
+  /** The server already holds this request, or the original of a changed retry. Its own saved text names the next step. */
+  function storedText(form, json) {
+    return (json && (json.conflict || json.duplicate) && configFor(form).conflictError) || '';
+  }
   function errorText(form, json) {
-    var config = configFor(form);
-    return (json && json.conflict && config.conflictError) || (json && json.error) || config.fallbackError || '';
+    return storedText(form, json) || (json && json.error) || configFor(form).fallbackError || '';
   }
   function syncValues(form) {
     var scope = scopeFor(form);
@@ -59,54 +61,23 @@
     var scope = scopeFor(form);
     scope.setAttribute('data-bioco-form-state', state);
     syncValues(form);
-    own(scope, '.bioco-form-state-success').forEach(function (element) {element.hidden = state !== 'success';});
-    own(scope, '.bioco-form-state-error').forEach(function (element) {element.hidden = state !== 'error';});
+    // That text always appears in the status area, so the rows designed in Divi stay out of the way.
+    var stored = storedText(form, json) !== '';
+    own(scope, '.bioco-form-state-success').forEach(function (element) {element.hidden = state !== 'success' || stored;});
+    own(scope, '.bioco-form-state-error').forEach(function (element) {element.hidden = state !== 'error' || stored;});
     own(scope, '.bioco-form-state-pending').forEach(function (element) {element.hidden = state !== 'pending';});
     own(scope, '.bioco-form-fields').forEach(function (element) {element.hidden = state === 'success';});
     if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = errorText(form, json);});
     if (state === 'pending') fieldErrors(form, null);
-    if (form.getAttribute('data-form') === 'trial-request') {
-      if (state === 'pending') pendingWrite(form, form.querySelector('[name="submissionId"]').value);
-      // A conflict says that the request is stored, so a reload may start a new one.
-      if (state === 'success' || (json && json.conflict)) pendingWrite(form, '');
-    }
     if (state === 'success') {
       own(scope, '[data-native-form-control]').forEach(function (input) {input.disabled = true;});
     }
   }
-  /** Unanswered requests keep their identity across a reload. The browser stores nothing else about them. */
-  function pendingKey(form) {
-    // Copies of one form carry no saved difference, so their order among themselves tells them apart.
-    var copies = document.querySelectorAll('form[data-native-controller][data-form="trial-request"]');
-    return ['bioco-form-pending', window.location.pathname, form.getAttribute('data-bioco-page'), Array.from(copies).indexOf(form)].join(':');
-  }
-  /**
-   * The storage knows the latest request in this tab, the history entry also survives a reload without any storage.
-   * Both hold `<time>:<id>`, and the newer one decides: either may be out of date.
-   */
-  function pendingRead(form) {
-    var key = pendingKey(form);
-    var markers = [(window.history.state || {})[key]];
-    try { markers.push(window.sessionStorage.getItem(key)); } catch (error) { /* Blocked storage. */ }
-    var latest = markers.filter(function (marker) {return /^\d{13}:([a-f0-9]{32})?$/.test(marker);}).sort().pop();
-    return latest ? latest.slice(14) : '';
-  }
-  /** An empty id marks the request as answered. A browser that remembers nothing still sends the request. */
-  function pendingWrite(form, id) {
-    var key = pendingKey(form);
-    var entry = {};
-    entry[key] = Date.now() + ':' + id;
-    try { window.history.replaceState(Object.assign({}, window.history.state, entry), ''); } catch (error) { /* Refused. */ }
-    try { window.sessionStorage.setItem(key, entry[key]); } catch (error) { /* Blocked or full. */ }
-  }
-  /** A retry repeats the identity, the backend then keeps a single record. */
+  /** One identity per page view: a retry repeats it. Requests from different views are compared by the server. */
   function identify(form) {
     var identity = form.querySelector('[name="submissionId"]');
     if (!identity || identity.value) return;
-    var pending = pendingRead(form);
-    // The original date may have passed since; the server knows whether the request is stored.
-    if (pending) own(scopeFor(form), '[data-bioco-field="trial-request.start_date"]').forEach(function (input) {input.removeAttribute('min');});
-    identity.value = pending || Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
+    identity.value = Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
   }
   function connect(scope) {
     var forms = own(scope, 'form[data-native-controller]');
@@ -161,10 +132,7 @@
       onState: stateFor,
       errorText: function (json) {return errorText(form, json);},
       messageText: function (target, text, error) {
-        if (!error || !own(scope, '.bioco-form-state-error').length) return text;
-        // The error row replaces the message. Without visible details, it would hide that the request is stored.
-        var detailed = own(scope, '[data-bioco-form-error-detail]').some(function (detail) {return detail.getClientRects().length > 0;});
-        return text === configFor(target).conflictError && !detailed ? text : '';
+        return error && own(scope, '.bioco-form-state-error').some(function (row) {return !row.hidden;}) ? '' : text;
       },
       onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {
@@ -184,18 +152,13 @@
           }
         }
         target.hidden = true;
-        if (own(scope, '.bioco-form-state-success').length === 0 && message) {
-          message.textContent = configFor(target).successMessage;
+        var stored = storedText(target, json);
+        if ((stored || own(scope, '.bioco-form-state-success').length === 0) && message) {
+          message.textContent = stored || configFor(target).successMessage;
+          message.className = 'form-message bento-card form-success';
           message.hidden = !message.textContent;
         }
       }
-    });
-    // Back and Forward may show this page as it was left, while a later visit still waits for its answer.
-    // A form that was already sent keeps its identity, so its retry stays a retry.
-    if (type === 'trial-request') window.addEventListener('pageshow', function (event) {
-      if (!event.persisted || scope.getAttribute('data-bioco-form-state') !== 'idle' || !pendingRead(form)) return;
-      form.querySelector('[name="submissionId"]').value = '';
-      identify(form);
     });
     if (form.biocoFormsReady) controls.forEach(function (input) {input.disabled = false;});
   }

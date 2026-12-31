@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from test_wordpress_trial_request import submit
+
 from test_wordpress_divi_block_serialization import WP_SERIALIZER_STUB
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +36,6 @@ function wp_slash($v) {return $v;}
 function wp_date($format) {return '2026-12-30';}
 function rest_url($path) {return 'https://trial-form.test/wp-json/'.$path;}
 function home_url($path) {return 'https://trial-form.test'.$path;}
-function get_queried_object_id() {return 7;}
 function wp_enqueue_script(...$args) {} function wp_enqueue_style(...$args) {}
 function bioco_forms_turnstile_config() {return ['configured'=>true,'site_key'=>'fixture-key'];}
 function get_option($key,$default=false) {return $default;}
@@ -174,7 +175,7 @@ def browser():
         instance.close()
 
 
-def open_page(browser, html, width=1280, pages={}):
+def open_page(browser, html, width=1280):
     context = browser.new_context(viewport={'width': width, 'height': 900})
     context.add_init_script('''window.traffic=[];window.answers=[];window.turnstile={
         render:(el,options)=>{window.captcha=options;options.callback('fixture-token');return 1;},
@@ -182,15 +183,13 @@ def open_page(browser, html, width=1280, pages={}):
     page = context.new_page()
     scripts = {'/runtime.js': CORE / 'assets/bioco-forms-lifecycle.js', '/native.js': CORE / 'form-composition/view.js'}
     document = ('<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>'
-                + (CORE / 'form-composition/style.css').read_text() + '</style></head><body><!--content-->'
+                + (CORE / 'form-composition/style.css').read_text() + '</style></head><body>' + html
                 + '<script src="/runtime.js"></script><script src="/native.js"></script></body></html>')
 
     def route(request):
         path = request.request.url.removeprefix(ORIGIN)
-        if path.split('?')[0] == '/':
-            # Tests may replace the page content between two visits.
-            content = pages.get(path, html)
-            request.fulfill(status=200, content_type='text/html', body=document.replace('<!--content-->', content))
+        if path == '/':
+            request.fulfill(status=200, content_type='text/html', body=document)
         elif path in scripts:
             request.fulfill(status=200, content_type='text/javascript', body=scripts[path].read_text())
         elif path == '/wp-json/bioco/v1/trial-request':
@@ -204,8 +203,8 @@ def open_page(browser, html, width=1280, pages={}):
     return page, context
 
 
-def fill(page, form=None):
-    page = form or page.locator('.bioco-form-scope').first
+def fill(page):
+    page = page.locator('.bioco-form-scope').first
     page.get_by_label('Name *').fill('Test Person')
     page.get_by_label('E-Mail *').fill('test@example.test')
     page.get_by_label('Telefon *').fill('056 123 45 67')
@@ -265,7 +264,7 @@ def test_changed_retry_of_a_stored_request_names_the_next_step(browser, rendered
         page.evaluate('(answer)=>window.answers.push(answer)', conflict)
         page.get_by_role('button', name='Unverbindlich anfragen').click()
         page.wait_for_function('document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
-        shown = page.locator('.bioco-form-state-error' if native_error_row else '.form-message')
+        shown = page.locator('.form-message')
         assert shown.is_visible() and 'bereits erhalten' in shown.inner_text() and 'info@bioco.ch' in shown.inner_text()
         assert page.get_by_text('Allgemeiner Fehler').count() == 0
         # Another attempt keeps the identity, so it cannot create a second request.
@@ -282,267 +281,28 @@ def send(page, count, state):
     return page.evaluate('window.traffic.at(-1).submissionId')
 
 
-def test_reload_after_a_lost_answer_keeps_the_identity_until_success(browser, rendered):
-    page, context = open_page(browser, rendered['public'] * 2)
-    try:
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        page.reload()
-        fill(page)
-        # Only the form that was sent keeps its identity.
-        ids = page.locator('[name="submissionId"]').evaluate_all('(all)=>all.map(e=>e.value)')
-        assert ids[0] == first and ids[1] != first
-        assert send(page, 1, 'success') == first
-        page.reload()
-        assert page.locator('[name="submissionId"]').first.input_value() not in ('', first)
-        # Nothing personal is kept in the browser.
-        stored = page.evaluate('JSON.stringify(sessionStorage)')
-        assert first not in stored and 'Test' not in stored and '056' not in stored
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('before,after', [('', 'other'), ('other', '')])
-def test_reload_keeps_the_identity_when_another_form_is_added_or_removed(browser, rendered, before, after):
-    other = {'': '', 'other': '<div class="bioco-form-scope"><form data-native-controller data-form="contact"></form></div>'}
-    pages = {'/': other[before] + rendered['public']}
-    page, context = open_page(browser, '', pages=pages)
-    form = page.locator('.bioco-form-scope:has([data-form="trial-request"])')
-    try:
-        fill(page, form)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        form.get_by_role('button', name='Unverbindlich anfragen').click()
-        page.wait_for_function('window.traffic.length===1')
-        first = page.evaluate('window.traffic[0].submissionId')
-        pages['/'] = other[after] + rendered['public']
-        page.reload()
-        fill(page, form)
-        form.get_by_role('button', name='Unverbindlich anfragen').click()
-        page.wait_for_function('window.traffic.length===1')
-        assert page.evaluate('window.traffic[0].submissionId') == first
-    finally:
-        context.close()
-
-
-def test_pages_with_the_same_path_do_not_share_an_identity(browser, rendered):
-    assert rendered['public'].count('data-bioco-page="7"') == 1
-    pages = {'/?page_id=7': rendered['public'], '/?page_id=8': rendered['public'].replace('data-bioco-page="7"', 'data-bioco-page="8"')}
-    page, context = open_page(browser, '', pages=pages)
-    try:
-        page.goto(ORIGIN + '/?page_id=7')
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        page.goto(ORIGIN + '/?page_id=8')
-        fill(page)
-        assert send(page, 1, 'success') != first
-        page.goto(ORIGIN + '/?page_id=7')
-        fill(page)
-        assert send(page, 1, 'success') == first
-    finally:
-        context.close()
-
-
-def test_reload_after_a_conflict_starts_a_new_request(browser, rendered):
+def test_one_identity_per_page_view_and_nothing_kept_in_the_browser(browser, rendered):
     page, context = open_page(browser, rendered['public'])
     try:
         fill(page)
-        page.evaluate("window.answers.push({status:400,body:{success:false,conflict:true,fieldErrors:{submissionId:'x'}}})")
+        page.evaluate('window.answers.push({status:502,body:{success:false}},{status:502,body:{success:false}})')
         first = send(page, 1, 'error')
-        page.reload()
-        assert page.locator('[name="submissionId"]').input_value() not in ('', first)
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('storage', [
-    'Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});',
-    'Storage.prototype.setItem=()=>{throw new Error("full");};',
-    'Storage.prototype.setItem=()=>{};',
-    'Storage.prototype.getItem=()=>"kaputt";',
-], ids=['blocked', 'full', 'ignored', 'damaged'])
-def test_reload_is_safe_without_usable_browser_storage(browser, rendered, storage):
-    page, context = open_page(browser, rendered['public'])
-    try:
-        context.add_init_script(storage)
-        page.reload()
-        page.evaluate('history.replaceState({other:1},"")')
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        assert re.fullmatch('[a-f0-9]{32}', first)
-        # A second lost answer must not drop the identity again.
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        page.get_by_role('button', name='Unverbindlich anfragen').click()
-        page.wait_for_function('window.traffic.length===2 && document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
-        page.reload()
-        fill(page)
-        assert send(page, 1, 'success') == first
-        # Other scripts keep their state, the id itself is gone.
-        state = page.evaluate('history.state')
-        assert state['other'] == 1 and first not in json.dumps(state)
-        page.reload()
-        assert page.locator('[name="submissionId"]').input_value() not in ('', first)
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('fault', [
-    'Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});',
-    'Storage.prototype.getItem=()=>"d".repeat(32);',
-], ids=['blocked later', 'other id'])
-def test_the_history_entry_decides_when_the_storage_changes_before_the_reload(browser, rendered, fault):
-    page, context = open_page(browser, rendered['public'])
-    try:
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        context.add_init_script(fault)
-        page.reload()
-        fill(page)
-        assert send(page, 1, 'success') == first
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('revisit', ['/?again', '/'])
-@pytest.mark.parametrize('older', ['success', 'conflict', 'pending', 'none'])
-def test_the_latest_request_in_the_tab_wins_over_an_older_history_entry(browser, rendered, older, revisit):
-    answers = {'success': '{status:200,body:{success:true,receipt:"x"}}', 'conflict': '{status:400,body:{success:false,conflict:true}}',
-               'pending': '{status:502,body:{success:false}}'}
-    page, context = open_page(browser, '', pages={'/': rendered['public'], '/?again': rendered['public']})
-    try:
-        fill(page)
-        first = None
-        if older != 'none':
-            page.evaluate('window.answers.push(' + answers[older] + ')')
-            first = send(page, 1, 'success' if older == 'success' else 'error')
-        # Another page in between makes the same URL a new history entry as well.
-        page.goto(ORIGIN + '/?between')
-        page.goto(ORIGIN + revisit)
-        fill(page)
-        page.evaluate('window.answers.push(' + answers['pending'] + ')')
-        second = send(page, 1, 'error')
-        # An unanswered request is still the same request on the next visit.
-        assert (second == first) is (older == 'pending')
-        # Back to the very first entry.
-        page.evaluate('history.go(-2)')
-        page.wait_for_function('location.search==="" && document.querySelector("[name=submissionId]")')
-        page.reload()
-        fill(page)
-        assert send(page, 1, 'success') == second
-    finally:
-        context.close()
-
-
-def test_a_new_request_replaces_an_older_unanswered_one_in_the_history(browser, rendered):
-    page, context = open_page(browser, '', pages={'/': rendered['public'], '/?again': rendered['public']})
-    try:
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        page.goto(ORIGIN + '/?again')
-        fill(page)
-        # The retry gets its answer, then the same tab sends another request that stays unanswered.
-        assert send(page, 1, 'success') == first
-        page.reload()
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        second = send(page, 1, 'error')
-        assert second != first
-        page.go_back()
-        page.reload()
-        fill(page)
-        assert send(page, 1, 'success') == second
-    finally:
-        context.close()
-
-
-# Without storage, another visit leaves no trace on this page.
-@pytest.mark.parametrize('later,blocked', [('pending', False), ('answered', False), ('none', False), ('none', True)])
-@pytest.mark.parametrize('own', ['unused', 'pending', 'conflict'])
-def test_a_page_restored_by_back_or_forward_takes_over_the_latest_request(browser, rendered, own, later, blocked):
-    page, context = open_page(browser, rendered['public'])
-    try:
-        if blocked:
-            context.add_init_script('Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});')
-            page.reload()
-        fill(page)
-        identity = page.locator('[name="submissionId"]')
-        first = identity.input_value()
-        if own != 'unused':
-            page.evaluate('window.answers.push(' + ('{status:502,body:{success:false}}' if own == 'pending' else '{status:400,body:{success:false,conflict:true}}') + ')')
-            send(page, 1, 'error')
-        # Playwright disables the real cache for intercepted pages, so the test plays the other visit and the event.
-        other = 'e' * 32
-        if later != 'none':
-            page.evaluate('''(id)=>{const form=document.querySelector('form[data-form="trial-request"]');
-                sessionStorage.setItem('bioco-form-pending:'+location.pathname+':'+form.dataset.biocoPage+':0',(Date.now()+1000)+':'+id);}''', other if later == 'pending' else '')
-        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:false}))")
-        assert identity.input_value() == first
-        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
-        now = identity.input_value()
-        assert re.fullmatch('[a-f0-9]{32}', now)
-        # A form that was already sent repeats its own request; only an unused one takes over.
-        assert now == (other if own == 'unused' and later == 'pending' else first)
-        assert send(page, 1 if own == 'unused' else 2, 'success') == now
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('answer', ['{status:200,body:{success:true,receipt:"x"}}', '{status:400,body:{success:false,conflict:true}}'])
-@pytest.mark.parametrize('fault', ['()=>{}', '()=>{throw new Error("blocked");}'])
-def test_an_answered_request_ends_even_if_the_storage_cannot_forget_it(browser, rendered, answer, fault):
-    page, context = open_page(browser, rendered['public'])
-    try:
-        context.add_init_script('Storage.prototype.removeItem=' + fault)
-        page.reload()
-        fill(page)
-        page.evaluate('window.answers.push(' + answer + ')')
-        first = send(page, 1, 'success' if '200' in answer else 'error')
-        page.reload()
-        assert page.locator('[name="submissionId"]').input_value() not in ('', first)
-    finally:
-        context.close()
-
-
-def test_the_request_is_sent_even_if_the_browser_can_remember_nothing(browser, rendered):
-    page, context = open_page(browser, rendered['public'])
-    try:
-        context.add_init_script('Object.defineProperty(window,"sessionStorage",{get(){throw new Error("blocked");}});'
-                                'History.prototype.replaceState=()=>{throw new DOMException("limit","SecurityError");};')
-        page.reload()
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        page.get_by_role('button', name='Unverbindlich anfragen').click()
-        page.wait_for_function('window.traffic.length===2 && document.querySelector(".bioco-form-scope").dataset.biocoFormState==="success"')
+        button = page.get_by_role('button', name='Unverbindlich anfragen')
+        button.click()
+        page.wait_for_function('window.traffic.length===2 && !document.querySelector("[type=submit]").disabled')
         assert page.evaluate('window.traffic[1].submissionId') == first
-    finally:
-        context.close()
-
-
-def test_retry_on_a_later_day_reaches_the_server_with_the_original_date(browser, rendered):
-    later = rendered['public'].replace('min="2026-12-30"', 'min="2027-03-02"')
-    assert later != rendered['public']
-    pages = {'/': rendered['public']}
-    page, context = open_page(browser, '', pages=pages)
-    try:
-        fill(page)
-        page.evaluate('window.answers.push({status:502,body:{success:false}})')
-        first = send(page, 1, 'error')
-        pages['/'] = later
+        lost = page.evaluate('window.traffic[0]')
+        assert page.evaluate('[sessionStorage.length,localStorage.length,history.state]') == [0, 0, None]
+        # Another page view is another request for the browser; the server recognizes the same details.
         page.reload()
         fill(page)
-        assert send(page, 1, 'success') == first
-        # A fresh request still refuses a past date in the browser.
-        page.reload()
-        fill(page)
-        page.get_by_role('button', name='Unverbindlich anfragen').click()
-        assert page.evaluate('document.querySelector("[type=date]").validity.rangeUnderflow') is True
-        page.wait_for_timeout(200)
-        assert page.evaluate('window.traffic.length') == 0
+        second = send(page, 1, 'success')
+        repeated = page.evaluate('window.traffic[0]')
+        assert second != first
+        result = submit(*[dict(payload, captchaToken='valid-token') for payload in (lost, repeated)])
+        assert [r['status'] for r in result['responses']] == [200, 200]
+        assert result['responses'][1]['data'] == dict(result['responses'][0]['data'], duplicate=True)
+        assert len(result['records']) == len(result['mails']) == 1
     finally:
         context.close()
 
@@ -554,24 +314,30 @@ def test_conflict_text_is_a_saved_divi_field(rendered):
     assert module['attributes']['conflict_error']['settings']['innerContent']['item']['component']['name'] == 'divi/textarea'
 
 
-@pytest.mark.parametrize('row', ['with details', 'without details', 'empty', 'none', 'hidden details', 'hidden wrapper', 'details in success', 'details in pending'])
-def test_conflict_text_is_visible_with_every_error_row(browser, rendered, row):
+@pytest.mark.parametrize('answer,state', [('{status:400,body:{success:false,error:"Allgemein",conflict:true}}', 'error'),
+                                          ('{status:200,body:{success:true,receipt:"x",duplicate:true}}', 'success')])
+@pytest.mark.parametrize('layout', ['starter', 'no rows', 'hidden', 'visibility', 'opacity', 'other text'])
+def test_already_received_always_appears_in_the_status_area(browser, rendered, answer, state, layout):
     page, context = open_page(browser, rendered['public'])
     try:
-        page.evaluate('''(row)=>{const el=document.querySelector('.bioco-form-state-error');
-            if (row==='none') el.remove();
-            if (row==='without details') el.innerHTML='<p>Bitte versuche es erneut</p>';
-            if (row==='empty') el.innerHTML='';
-            const detail=document.querySelector('[data-bioco-form-error-detail]');
-            if (row==='hidden details') detail.style.display='none';
-            if (row==='hidden wrapper') detail.parentNode.style.display='none';
-            if (row.startsWith('details in')) {
-                const other=document.createElement('div'); other.className='bioco-form-state-'+row.split(' ')[2]; other.hidden=true;
-                el.after(other); other.append(detail);}}''', row)
+        page.evaluate('''(layout)=>document.querySelectorAll('.bioco-form-state-error,.bioco-form-state-success').forEach((row)=>{
+            if (layout==='no rows') row.remove();
+            if (layout==='hidden') row.style.setProperty('display','none','important');
+            if (layout==='visibility') row.style.visibility='hidden';
+            if (layout==='opacity') row.style.opacity='0';
+            if (layout==='other text') row.innerHTML='<p>Eigener Text</p>';})''', layout)
         fill(page)
-        page.evaluate('window.answers.push({status:400,body:{success:false,error:"Allgemein",conflict:true}})')
+        # An earlier error must not leave its look behind.
+        page.evaluate('window.answers.push({status:502,body:{success:false,error:"Störung"}},' + answer + ')')
         send(page, 1, 'error')
+        page.get_by_role('button', name='Unverbindlich anfragen').click()
+        page.wait_for_function('(state)=>window.traffic.length===2 && document.querySelector(".bioco-form-scope").dataset.biocoFormState===state && !document.querySelector(".form-message").hidden', arg=state)
+        status = page.get_by_role('status')
+        assert status.is_visible() and 'bereits erhalten' in status.inner_text()
+        assert ('form-error' in status.get_attribute('class')) is (state == 'error')
         assert page.get_by_text('bereits erhalten').filter(visible=True).count() == 1
+        assert page.get_by_text('Eigener Text').filter(visible=True).count() == 0
+        assert page.get_by_role('button', name='Unverbindlich anfragen').is_visible() is (state == 'error')
     finally:
         context.close()
 

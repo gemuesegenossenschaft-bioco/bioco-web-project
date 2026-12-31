@@ -28,8 +28,8 @@ function bioco_forms_submission_insert(string $key, array $record): bool {
 }
 
 /** The first request with this key stores the data; an identical retry returns the stored receipt. */
-function bioco_forms_submission_accept(string $key, array $data, string $receipt): array {
-    $accepted = [
+function bioco_forms_submission_accept(string $key, array $data, string $receipt, array $extra = []): array {
+    $accepted = $extra + [
         'status' => 'accepted', 'adapter' => 'local',
         'receipt' => $receipt,
         'fingerprint' => bioco_forms_submission_fingerprint($data), 'data' => $data,
@@ -39,6 +39,33 @@ function bioco_forms_submission_accept(string $key, array $data, string $receipt
     // No record/mail side effects occur unless this request wins the insert.
     if (bioco_forms_submission_insert($key, $accepted)) return $accepted + ['replayed' => false];
     return bioco_forms_submission_existing($key, $data) ?? ['status' => 'unavailable'];
+}
+
+/**
+ * Like accept(), but another key with the same content within one day answers with the first receipt.
+ * $content is a keyed hash, because it reaches the lock name and a query. The database lets one request
+ * per content look and store at a time, and frees the lock by itself when a request ends or fails.
+ */
+function bioco_forms_submission_accept_once(string $prefix, string $id, array $data, string $receipt, string $content): array {
+    global $wpdb;
+    $lock = 'bioco_' . substr($content, 0, 48);
+    if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock, 5)) !== '1') return ['status' => 'unavailable'];
+    // WordPress would connect again and go on without the lock. Without attempts the request ends there.
+    $retries = $wpdb->reconnect_retries;
+    $wpdb->reconnect_retries = 0;
+    try {
+        $stored = $wpdb->get_var($wpdb->prepare(
+            "SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value LIKE %s ORDER BY option_id DESC LIMIT 1",
+            $wpdb->esc_like($prefix) . '%', '%' . $wpdb->esc_like(serialize('content') . serialize($content)) . '%'
+        ));
+        if ($wpdb->last_error !== '') return ['status' => 'unavailable'];
+        $record = $stored === null ? [] : maybe_unserialize($stored);
+        if ($record && strtotime($record['created_at']) > time() - 86400) return $record + ['replayed' => true, 'duplicate' => true];
+        return bioco_forms_submission_accept($prefix . $id, $data, $receipt, ['content' => $content]);
+    } finally {
+        $wpdb->reconnect_retries = $retries;
+        $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+    }
 }
 
 function bioco_forms_submission_fingerprint(array $data): string {

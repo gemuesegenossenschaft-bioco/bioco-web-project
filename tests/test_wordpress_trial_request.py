@@ -73,6 +73,7 @@ function sanitize_textarea_field($value) {return trim(strip_tags($value));}
 // Like WordPress: silently drops characters that an address may not contain.
 function sanitize_email($value) {return preg_replace('/[^a-zA-Z0-9.@_+-]/','',$value);}
 function is_email($value) {return filter_var($value,FILTER_VALIDATE_EMAIL);}
+function wp_salt($scheme) {return $GLOBALS['scenario']['salt'] ?? 'test-salt';}
 function wp_unslash($value) {return $value;}
 function wp_remote_post($url,$args) {$GLOBALS['network'][]=[$url,$args['body']['response']]; return ['code'=>200,'body'=>json_encode(['success'=>$args['body']['response']==='valid-token'])];}
 function wp_remote_retrieve_response_code($r) {return $r['code'];}
@@ -96,7 +97,24 @@ function esc_url($s) {return htmlspecialchars($s,ENT_QUOTES);}
 function admin_url($s) {return '/wp-admin/'.$s;}
 function maybe_unserialize($s) {return unserialize($s);}
 class DB {
-    public $options='prefix_options'; public $queries=0;
+    public $options='prefix_options'; public $queries=0; public $last_error=''; public $reconnect_retries=5; public $locks=[]; public $lock_names=[];
+    function esc_like($text) {return addcslashes($text,'_%\\');}
+    function query($q) {if (!str_contains($q['sql'],'RELEASE_LOCK')) throw new Exception('unexpected query'); unset($this->locks[$q['args'][0]]); return 1;}
+    // One holder per name. A rival request finishes completely while this one waits for the lock.
+    function get_var($q) {
+        if (str_contains($q['sql'],'GET_LOCK')) {
+            if (strlen($q['args'][0])>64) throw new Exception('MySQL refuses longer names');
+            if ($rival=$GLOBALS['scenario']['rival'] ?? null) {unset($GLOBALS['scenario']['rival']); $GLOBALS['rival']=$GLOBALS['route']['callback'](new WP_REST_Request($rival))->data;}
+            if (array_key_exists('lock',$GLOBALS['scenario'])) return $GLOBALS['scenario']['lock'];
+            if (isset($this->locks[$q['args'][0]])) throw new Exception('lock is taken');
+            $this->locks[$q['args'][0]]=true; $this->lock_names[]=$q['args'][0]; return '1';
+        }
+        if (!$this->locks || $this->reconnect_retries!==0) throw new Exception('The comparison needs the lock');
+        if ($GLOBALS['scenario']['lookup_failure'] ?? false) {$this->last_error='lost connection'; return null;}
+        [$prefix,$content]=array_map(fn($like)=>trim(stripslashes($like),'%'),$q['args']);
+        foreach (array_reverse($GLOBALS['options'],true) as $key=>$value) if (str_starts_with($key,$prefix) && str_contains(serialize($value),$content)) return serialize($value);
+        return null;
+    }
     function suppress_errors($on) {$was=$this->suppressed; $this->suppressed=$on; return $was;}
     public $suppressed=false;
     // The unique option name decides, whatever a cached lookup said before.
@@ -109,10 +127,10 @@ class DB {
         $GLOBALS['options'][$row['option_name']]=unserialize($row['option_value']);
         return 1;
     }
-    function prepare($sql,...$args) {return $args;}
-    function get_results($args) {
+    function prepare($sql,...$args) {return ['sql'=>$sql,'args'=>$args];}
+    function get_results($q) {
         $this->queries++;
-        [$pattern,$offset]=$args; $rows=[];
+        [$pattern,$offset]=$q['args']; $rows=[];
         foreach ($GLOBALS['options'] as $key=>$value) if (preg_match('/'.$pattern.'/',$key)) $rows[]=(object)['option_value'=>serialize($value)];
         return array_slice(array_reverse($rows),$offset,50);
     }
@@ -124,13 +142,14 @@ require 'wordpress/web/app/mu-plugins/bioco-forms/bioco-forms.php';
 foreach ($hooks['rest_api_init'] as $callback) $callback();
 $route=$routes['bioco/v1/trial-request'];
 $responses=[];
-foreach ($scenario['items'] as $index=>$item) {if ($index && isset($scenario['later'])) {$today=$scenario['later']['today'] ?? null; $scenario['depots']=$scenario['later']['depots'] ?? $scenario['depots'];} $r=$route['callback'](new WP_REST_Request($item)); $responses[]=['status'=>$r->status,'data'=>$r->data];}
+foreach ($scenario['items'] as $index=>$item) {if ($index && isset($scenario['later'])) {$today=$scenario['later']['today'] ?? null; $scenario['depots']=$scenario['later']['depots'] ?? $scenario['depots'];
+    foreach (array_keys(records()) as $key) $options[$key]['created_at']=gmdate('c',strtotime($options[$key]['created_at'])-(int)($scenario['later']['seconds'] ?? 0));} $r=$route['callback'](new WP_REST_Request($item)); $responses[]=['status'=>$r->status,'data'=>$r->data];}
 foreach ($scenario['foreign'] ?? [] as $key=>$value) $options[$key]=$value;
 foreach ($hooks['admin_menu'] as $callback) if ((new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/trial-request.php')
     || (new ReflectionFunction($callback))->getFileName()===realpath('wordpress/web/app/mu-plugins/bioco-forms/membership.php')) $callback();
 $pages=[];
 foreach ($menus as $menu) {ob_start(); $menu[4](); $pages[$menu[3]]=['title'=>$menu[1],'cap'=>$menu[2],'html'=>ob_get_clean()];}
-echo json_encode(['method'=>$route['methods'],'responses'=>$responses,'mails'=>$mails,'network'=>$network,'record_at_mail'=>$record_at_mail,'records'=>records(),'pages'=>$pages,'queries'=>$wpdb->queries,'suppressed'=>$wpdb->suppressed]);
+echo json_encode(['method'=>$route['methods'],'responses'=>$responses,'mails'=>$mails,'network'=>$network,'record_at_mail'=>$record_at_mail,'records'=>records(),'pages'=>$pages,'queries'=>$wpdb->queries,'suppressed'=>$wpdb->suppressed,'rival'=>$rival ?? null,'locks'=>$wpdb->locks,'lock_names'=>$wpdb->lock_names,'retries'=>$wpdb->reconnect_retries]);
 '''
 
 DEPOTS = [{'name': 'Baden'}, {'name': 'Müller &amp; Co'}, {'name': 'Intern', 'public': ''},
@@ -307,6 +326,66 @@ def test_simultaneous_different_request_is_a_conflict_and_keeps_the_first():
     record, = result['records'].values()
     assert record['data']['notes'] == 'Zuerst gespeichert' and record['created_at'] == 'competitor'
     assert result['mails'] == []
+
+
+SAME = {'email': 'TEST@Example.test', 'name': '  Test   Person ', 'phone': '056/123-45.67', 'notes': 'Ab März oder später '}
+
+
+@pytest.mark.parametrize('changes', [{}, SAME])
+def test_same_request_from_another_page_view_answers_with_the_first_reference(changes):
+    result = submit(valid(), valid(submissionId='b' * 32, **changes), valid(submissionId='c' * 32, **changes))
+    first, *others = [r['data'] for r in result['responses']]
+    assert [r['status'] for r in result['responses']] == [200] * 3
+    assert 'duplicate' not in first and others == [dict(first, duplicate=True)] * 2
+    assert len(result['records']) == len(result['mails']) == 1
+    record, = result['records'].values()
+    assert record['data']['submissionId'] == 'a' * 32 and record['data']['email'] == 'test@example.test'
+    assert result['locks'] == [] and result['retries'] == 5
+
+
+@pytest.mark.parametrize('changes', [
+    {'email': 'andere@example.test'}, {'name': 'Andere Person'}, {'phone': '056 123 45 68'}, {'depot': 'Müller & Co'},
+    {'start_date': '2027-03-02'}, {'notes': 'Ab April'}, {'notes': ''},
+])
+def test_any_other_detail_makes_a_new_request(changes):
+    result = submit(valid(), valid(submissionId='b' * 32, **changes))
+    assert [r['status'] for r in result['responses']] == [200, 200]
+    assert 'duplicate' not in result['responses'][1]['data']
+    assert len(result['records']) == len(result['mails']) == 2
+
+
+@pytest.mark.parametrize('seconds,records', [(86400 - 60, 1), (86400 + 1, 2)])
+def test_same_request_counts_as_new_after_one_day(seconds, records):
+    result = submit(valid(), valid(submissionId='b' * 32), later={'seconds': seconds})
+    assert [r['status'] for r in result['responses']] == [200, 200]
+    assert len(result['records']) == len(result['mails']) == records
+    # The identity of one page view stays valid without a time limit.
+    assert len(submit(valid(), valid(), later={'seconds': seconds})['records']) == 1
+
+
+def test_simultaneous_same_requests_from_two_page_views_store_and_mail_once():
+    # The other page view stores and mails while this request waits for the lock.
+    result = submit(valid(), rival=valid(submissionId='b' * 32, **SAME))
+    assert result['responses'][0]['data'] == dict(result['rival'], duplicate=True)
+    assert len(result['records']) == len(result['mails']) == 1
+    other = submit(valid(), rival=valid(submissionId='b' * 32, notes='Andere Angaben'))
+    assert len(other['records']) == len(other['mails']) == 2
+
+
+@pytest.mark.parametrize('fault', [{'lock': '0'}, {'lock': None}, {'lookup_failure': True}])
+def test_without_a_reliable_comparison_nothing_is_stored(fault):
+    result = submit(**fault)
+    assert result['responses'][0]['status'] == 502 and result['responses'][0]['data']['success'] is False
+    assert result['records'] == [] and result['mails'] == [] and result['locks'] == []
+
+
+def test_the_comparison_value_reveals_nothing_and_depends_on_the_installation():
+    result, other = submit(), submit(salt='andere-installation')
+    (record,), (foreign,) = result['records'].values(), other['records'].values()
+    assert len(record['content']) == 64 and record['content'] != foreign['content']
+    # Only this keyed value reaches the lock name and the query, which MySQL may log.
+    assert result['lock_names'] == ['bioco_' + record['content'][:48]]
+    assert record['content'] not in json.dumps([result['responses'], result['mails'], result['pages']])
 
 
 def test_admin_lists_requests_apart_from_memberships():

@@ -34,6 +34,15 @@ function bioco_forms_trial_request_validate(array $body): array {
 }
 
 /** Shared by the notification and the private review page. */
+/** Same person, same wishes: ignores case in the address, spacing, and separators in the phone number. */
+function bioco_forms_trial_request_content(array $data): string {
+    $line = static fn(string $value): string => trim((string) preg_replace('/[\s\p{Z}]+/u', ' ', $value));
+    return hash_hmac('sha256', 'trial-request:' . wp_json_encode([
+        strtolower($data['email']), $line($data['name']), preg_replace('/[\s\p{Z}().\/-]+/u', '', $data['phone']),
+        $data['depot'], $data['start_date'], $line($data['notes']),
+    ]), wp_salt('auth'));
+}
+
 function bioco_forms_trial_request_lines(array $record): string {
     $data = $record['data'];
     $lines = [
@@ -68,9 +77,9 @@ function bioco_forms_handle_trial_request(WP_REST_Request $request) {
         return new WP_REST_Response(['success' => false, 'error' => $GLOBALS['bioco_forms_missing_fields_error'], 'fieldErrors' => $errors], 400);
     }
 
-    $record ??= bioco_forms_submission_accept(BIOCO_TRIAL_REQUEST_KEY . $id, $data, 'probeabo-' . $id);
+    $record ??= bioco_forms_submission_accept_once(BIOCO_TRIAL_REQUEST_KEY, $id, $data, 'probeabo-' . $id, bioco_forms_trial_request_content($data));
     if ($record['status'] !== 'accepted') {
-        // `conflict` lets the form say that the original request is stored; its text is saved in Divi.
+        // `conflict`, like `duplicate` below, lets the form say that the original request is stored; its text is saved in Divi.
         return new WP_REST_Response([
             'success' => false, 'error' => $GLOBALS['bioco_forms_generic_error'], 'fieldErrors' => $record['fieldErrors'] ?? [],
         ] + (empty($record['conflict']) ? [] : ['conflict' => true]), $record['status'] === 'validation' ? 400 : 502);
@@ -86,7 +95,7 @@ function bioco_forms_handle_trial_request(WP_REST_Request $request) {
         }
         bioco_forms_submission_notification(BIOCO_TRIAL_REQUEST_KEY . $id, (bool) $sent);
     }
-    return new WP_REST_Response(['success' => true, 'receipt' => $record['receipt']], 200);
+    return new WP_REST_Response(['success' => true, 'receipt' => $record['receipt']] + (empty($record['duplicate']) ? [] : ['duplicate' => true]), 200);
 }
 
 add_action('admin_menu', function () {

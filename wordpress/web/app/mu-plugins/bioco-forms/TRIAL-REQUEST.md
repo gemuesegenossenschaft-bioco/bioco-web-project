@@ -33,12 +33,25 @@ Die Anfrage wird vor dem Mailversand gespeichert, wie bei den
 Mitgliedschaftsanmeldungen als private Option (`bioco_trial_request_…`). Die
 Benachrichtigung geht an `BIOCO_FORMS_RECIPIENT`, sonst an `info@bioco.ch`.
 Schlägt sie fehl, bleibt die Anfrage erhalten und gilt für die absendende Person
-als eingegangen. Eine Wiederholung mit denselben Daten erzeugt weder einen zweiten
-Eintrag noch ein zweites Mail. Das gilt im selben Browser-Tab auch nach einem
-Neuladen, solange die Seite keine Bestätigung und keinen Konflikt gemeldet hat.
-Ändert jemand nach einer verlorenen Antwort die Angaben und sendet erneut, bleibt
-die erste Anfrage gespeichert. Das Formular zeigt dann die Meldung «Anfrage
-bereits gespeichert» aus der Formular-Verbindung in Divi.
+als eingegangen.
+
+Doppelte Anfragen erkennt der Server auf zwei Wegen:
+
+- **Gleicher Seitenaufruf:** Das Formular sendet bei jedem Versuch dieselbe Kennung.
+  Unveränderte Angaben ergeben dieselbe Referenz. Geänderte Angaben werden nicht
+  gespeichert, die erste Anfrage bleibt.
+- **Neuer Seitenaufruf:** Stimmen E-Mail, Name, Telefon, Depot, Wunschstart und
+  Bemerkungen mit einer Anfrage der letzten 24 Stunden überein, bleibt es bei dieser
+  Anfrage und ihrer Referenz. Gross- und Kleinschreibung der E-Mail, Leerraum und
+  Trennzeichen in der Telefonnummer zählen nicht. Nach 24 Stunden oder mit anderen
+  Angaben entsteht eine neue Anfrage.
+
+Ein zweites Mail gibt es in keinem dieser Fälle. Bei geänderten Angaben und bei
+einer erkannten Doppelanfrage zeigt das Formular im Statusbereich die Meldung
+«Anfrage bereits gespeichert» aus der Formular-Verbindung in Divi. Der Vergleich
+nutzt einen geheimen Schlüssel der WordPress-Installation; der gespeicherte Wert lässt
+keinen Rückschluss auf die Angaben zu. Eine Sperre in der Datenbank sorgt dafür, dass
+auch gleichzeitige Anfragen nur einen Eintrag ergeben.
 
 Anders als die Mitgliedschaft hat das Formular keinen Testmodus: Auf Staging
 sendet es über den dort eingerichteten Mailversand.

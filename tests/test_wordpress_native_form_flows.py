@@ -16,7 +16,6 @@ PHP = r'''
 define('ABSPATH',__DIR__);
 function add_action(...$args) {}
 function wp_unique_id($prefix) {static $n=0;return $prefix.++$n;}
-function get_queried_object_id() {return 7;}
 function wp_json_encode($v,$flags=0) {return json_encode($v,$flags);}
 // Like WordPress: existing entities are not encoded a second time.
 function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8',false);}
