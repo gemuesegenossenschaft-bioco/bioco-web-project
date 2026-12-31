@@ -36,8 +36,14 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   version. A squashed commit is therefore the same version.
 - **A merge counts as a version if it changes the text of the version before it**, for example a
   resolved conflict or a merge that brings the older side back. Commits are in date order, but
-  never before their parents. The tool follows a page through every parent, also across moves,
-  and stops if a commit offers two pages as its earlier version.
+  never before their parents. The tool follows a page through every parent, also across moves.
+- **The parents of a merge count only if they provably have the same document.** Two branches can
+  each add a different page at the same path, so neither path nor similar text is proof. Proof
+  is a shared origin: the histories of the page in both parents meet in one commit, or contain
+  the same text at the same path, as after a cherry-pick. An empty file proves nothing. With
+  three or more parents all must be connected. Otherwise the tool stops, and only `merges` in
+  the mapping decides which parents belong to the page. The rule cannot tell two pages
+  apart that began with the very same text at the same path, for example from one template.
 - **A page changed in WordPress is a conflict.** The import marks its versions and stores the
   state it wrote. Any version by a person, also one that returns to the old text, and any
   difference, also trash or a new address, stops that page and only that page.
@@ -53,9 +59,13 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   also without this plugin. An update first notes the old and new state and can be
   completed later.
 - **A version counts only when it is complete.** Text, title, dates, author and every field are
-  read back from the database. Until then the row is an automatic draft that WordPress neither
-  lists nor restores, and removes if nobody completes it. Versions are
-  written without the save filters of other plugins, which must not change old texts. If the
+  read back from the database. Until then the row has the type `bioco_doc_unfinished`, which is
+  never registered. WordPress therefore has no view, REST route, search, export or restore for
+  it, also after a rollback without this plugin. One write turns the finished row into a
+  revision, and that write is read back, too. If it was stored differently, the row becomes
+  unfinished again. The next import completes such rows and deletes those it does not need.
+  Deleting the page deletes them, and as automatic drafts WordPress removes them after a week.
+  Versions are written without the save filters of other plugins, which must not change old texts. If the
   page itself is stored differently, its old row returns and the import reports the error.
 - **Only administrators export the documentation** under «Werkzeuge > Daten exportieren».
 

@@ -337,6 +337,7 @@ function bioco_docs_import_update(array $page, array $plan): void {
     }
     bioco_docs_import_write_fields($id, $page);
     bioco_docs_import_write_versions($id, $page, $plan['versions'], $dates);
+    bioco_docs_remove_unfinished($id);
     bioco_docs_import_verify($id, $page);
     bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => bioco_docs_import_digest($page['state'])]);
 }

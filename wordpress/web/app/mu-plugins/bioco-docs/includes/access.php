@@ -22,7 +22,7 @@ function bioco_docs_grant($capabilities, $required = [], $args = [], $user = nul
 /** Documentation page that a post or one of its versions belongs to, or 0. */
 function bioco_docs_page_id($post): int {
     $post = get_post($post);
-    if ($post && $post->post_type === 'revision') $post = get_post($post->post_parent);
+    if ($post && in_array($post->post_type, ['revision', BIOCO_DOCS_UNFINISHED], true)) $post = get_post($post->post_parent);
     return $post && $post->post_type === BIOCO_DOCS_TYPE ? $post->ID : 0;
 }
 
@@ -99,10 +99,10 @@ add_filter('pre_delete_post', 'bioco_docs_guard_delete', PHP_INT_MAX, 2);
 function bioco_docs_guard_delete($stop, $post = null) {
     static $deleting = [];
     if (!$post instanceof WP_Post || !($page_id = bioco_docs_page_id($post))) return $stop;
-    if ($post->post_type === 'revision') {
+    if ($post->post_type !== BIOCO_DOCS_TYPE) {
         if (isset($deleting[$page_id]) || wp_is_post_autosave($post)) return $stop;
-        // Only an interrupted import leaves one that is not complete.
-        return $post->post_status === 'auto-draft' && bioco_docs_lock_page($post) ? $stop : false;
+        // Left behind by an interrupted import, unless one is running just now.
+        return $post->post_type === BIOCO_DOCS_UNFINISHED && bioco_docs_lock_page($post) ? $stop : false;
     }
     // The page may have become something else since WordPress selected it.
     if (!bioco_docs_lock_page($post)) return false;
@@ -117,7 +117,7 @@ function bioco_docs_guard_delete($stop, $post = null) {
 
 add_filter('pre_trash_post', 'bioco_docs_guard_trash', PHP_INT_MAX, 2);
 function bioco_docs_guard_trash($stop, $post = null) {
-    return $post instanceof WP_Post && $post->post_type === 'revision' && bioco_docs_page_id($post) ? false : $stop;
+    return $post instanceof WP_Post && $post->post_type !== BIOCO_DOCS_TYPE && bioco_docs_page_id($post) ? false : $stop;
 }
 
 /** Back from the trash means visible again, not a draft. */

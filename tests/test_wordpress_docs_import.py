@@ -1,4 +1,5 @@
 """Import of Markdown pages with their Git history into a real WordPress (#357). See tests/README.md."""
+from contextlib import nullcontext
 from html import unescape
 import json
 import re
@@ -943,13 +944,110 @@ def test_incomplete_version_is_never_offered(site, source, kind):
     assert found
 
 
-def test_cleanup_removes_incomplete_versions_only(site, source):
+def unfinished(site, source, slug='giessplan'):
+    """Interrupts an update right after the row of the first new version, and returns page and row."""
+    apply(site.client('administrator'), source.build())
+    page = page_id(site, source, slug)
+    known = {row['ID'] for row in rows_of(site, [page])[0]}
+    next_edition(source)
+    site.php(IMPORT % json.dumps(str(source.bundle)) + """
+        add_filter('query', function ($sql) {
+            static $last = false;
+            if ($last && preg_match('/^\\s*(INSERT|UPDATE)/i', $sql)) { echo 'UNTERBROCHEN'; exit; }
+            $last = $last || preg_match('/^\\s*INSERT INTO `?wp_posts/i', $sql);
+            return $sql;
+        });
+        bioco_docs_import_apply($bundle);""")
+    left = [row for row in rows_of(site, [page])[0] if row['ID'] not in known]
+    assert len(left) == 1 and 'Aus Git' in left[0]['post_content']
+    return page, int(left[0]['ID'])
+
+
+@pytest.mark.parametrize('plugin', [True, False])
+def test_unfinished_version_cannot_be_reached_or_restored(site, source, plugin):
+    page, row = unfinished(site, source)
+    admin = site.client('administrator')
+    with nullcontext() if plugin else site.without_plugin():
+        for route in (f'{ROUTE}/{row}', f'{ROUTE}/{page}/revisions/{row}', f'{ROUTE}/{page}/autosaves/{row}', f'/wp/v2/posts/{row}',
+                      f'/wp/v2/posts/{page}/revisions/{row}', f'/wp/v2/pages/{row}'):
+            response = admin.rest('GET', route + '?context=edit')
+            assert response.status >= 400 and 'Aus Git' not in response.text, route
+        for address in (f'/?p={row}', f'/?p={row}&preview=true', f'/?page_id={row}', f'/?p={row}&post_type=any',
+                        f'/wp-admin/post.php?post={row}&action=edit', f'/wp-admin/revision.php?revision={row}'):
+            assert 'Aus Git' not in admin.get(address).text, address
+        # The page itself already has the new text and may be found, but not this row.
+        for route in ('/wp/v2/search?search=Aus+Git&per_page=100', f'{ROUTE}/{page}/revisions?per_page=100'):
+            response = admin.rest('GET', route)
+            assert response.status >= 400 or row not in [found['id'] for found in response.json()], route
+        assert f'<wp:post_id>{row}<' not in admin.get('/wp-admin/export.php?download=true&content=all').text
+        assert f'post-{row}"' not in admin.get('/wp-admin/edit.php?post_type=bioco_doc&post_status=trash').text
+        result = json.loads(site.php(f"""wp_set_current_user(1); $wpdb->update($wpdb->posts, ['post_content' => 'Bleibt'], ['ID' => {page}]); clean_post_cache({page});
+            $row = {row}; echo json_encode([(bool) wp_restore_post_revision({row}), (bool) wp_get_post_revision($row), isset(wp_get_post_revisions({page}, ['post_status' => 'any'])[{row}]),
+                in_array({row}, get_posts(['post_type' => 'any', 'post_status' => 'any', 'numberposts' => -1, 'fields' => 'ids']), true),
+                get_post_field('post_content', {page})]);"""))
+    assert result == [False, False, False, False, 'Bleibt']
+
+
+def test_unfinished_version_is_completed_or_replaced_by_the_next_import(site, source):
+    page, row = unfinished(site, source)
+    admin = site.client('administrator')
+    assert actions(apply(admin, source.build()))['giessplan'] == 'aktualisiert'
+    done = site.sql(f'SELECT post_type, post_status FROM wp_posts WHERE ID = {row}')
+    assert done == [{'post_type': 'revision', 'post_status': 'inherit'}] and unfinished_rows(site, page) == []
+    # The next bundle no longer has the version whose row was left behind.
+    source.write('garten/giessplan.md', '# Neu\n\nAus Git, die nächste.\n')
+    source.commit('2026-02-12T08:00:00+01:00')
+    source.build()
+    left = site.php(f"""$left = $wpdb->get_row("SELECT * FROM wp_posts WHERE ID = {row}", ARRAY_A); unset($left['ID']);
+        $wpdb->insert('wp_posts', ['post_type' => bioco_docs_version_row({page}, ['title' => '', 'content' => '', 'gmt' => '2026-01-01 00:00:00'])['post_type'], 'post_status' => 'auto-draft', 'post_content' => 'Rest'] + $left); $id = $wpdb->insert_id;
+        add_metadata('post', $id, '_bioco_doc_order', '1'); echo $id;""")
+    apply(admin, source.build())
+    assert unfinished_rows(site, page) == [] and site.sql(f'SELECT ID FROM wp_posts WHERE ID = {left}') == []
+    assert site.sql(f'SELECT meta_id FROM wp_postmeta WHERE post_id = {left}') == []
+
+
+def unfinished_rows(site, page):
+    return site.sql(f"SELECT ID FROM wp_posts WHERE post_parent = {page} AND (post_type <> 'revision' OR post_status <> 'inherit')")
+
+
+def test_deleting_a_page_leaves_no_unfinished_version(site, source):
+    page, row = unfinished(site, source)
+    client = site.client('administrator')
+    assert client.rest('DELETE', f'{ROUTE}/{page}?force=true').status == 200
+    assert site.sql(f'SELECT ID, post_type FROM wp_posts WHERE ID IN ({page}, {row}) OR post_parent = {page}') == []
+    assert site.sql(f'SELECT meta_key FROM wp_postmeta WHERE post_id IN ({page}, {row})') == []
+
+
+@pytest.mark.parametrize('plugin', [True, False])
+def test_cleanup_removes_unfinished_versions_only(site, source, plugin):
+    page, row = unfinished(site, source)
+    before = versions(site, page)
+    with nullcontext() if plugin else site.without_plugin():
+        site.php(f"""$wpdb->update($wpdb->posts, ['post_date' => '2025-01-01 00:00:00'], ['ID' => {row}]); clean_post_cache({row});
+            require_once ABSPATH . 'wp-admin/includes/post.php'; wp_delete_auto_drafts();""")
+    assert site.sql(f'SELECT ID FROM wp_posts WHERE ID = {row}') == [] and versions(site, page) == before
+
+
+def test_cleanup_waits_for_a_running_import(site, source):
+    page, row = unfinished(site, source)
+    result = site.php(f"""$other = mysqli_connect('127.0.0.1', DB_USER, DB_PASSWORD, DB_NAME, (int) explode(':', DB_HOST)[1]); $other->query("SELECT GET_LOCK('" . bioco_docs_lock_name() . "', 5)");
+        echo json_encode([(bool) wp_delete_post({row}, true)]);""")
+    assert result == '[false]' and len(site.sql(f'SELECT ID FROM wp_posts WHERE ID = {row}')) == 1
+
+
+@pytest.mark.parametrize('sets', ["`post_status` = 'inherit'", "`post_type` = 'revision'"])
+def test_version_that_is_not_finished_as_told_stays_unfinished(site, source, sets):
+    """The database drops one half of the last step, or stores another text with it."""
     apply(site.client('administrator'), source.build())
     page = page_id(site, source, 'giessplan')
     before = versions(site, page)
-    left = site.php(f"""$id = _wp_put_post_revision({page}); $wpdb->update($wpdb->posts, ['post_status' => 'auto-draft', 'post_date' => '2025-01-01 00:00:00'], ['ID' => $id]);
-        require_once ABSPATH . 'wp-admin/includes/post.php'; clean_post_cache($id); wp_delete_auto_drafts(); echo $wpdb->get_var("SELECT COUNT(*) FROM wp_posts WHERE ID = $id");""")
-    assert left == '0' and versions(site, page) == before
+    next_edition(source)
+    result = site.php(IMPORT % json.dumps(str(source.bundle)) + """
+        add_filter('query', fn($sql) => preg_match('/^UPDATE `wp_posts` SET .*`post_status` = .inherit./s', $sql) ? str_replace("%s", "`post_excerpt` = ''", $sql) : $sql);
+        echo json_encode(array_column(bioco_docs_import_apply($bundle), 'action'));""" % sets)
+    assert 'fehler' in result and versions(site, page) == before
+    assert site.sql(f"SELECT ID FROM wp_posts WHERE post_parent = {page} AND post_type = 'revision' AND post_status <> 'inherit'") == []
+    assert actions(apply(site.client('administrator'), source.build()))['giessplan'] == 'aktualisiert' and unfinished_rows(site, page) == []
 
 
 def test_command_line_previews_by_default_and_needs_an_administrator(site, source):

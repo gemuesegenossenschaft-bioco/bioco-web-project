@@ -10,6 +10,12 @@ const BIOCO_DOCS_VERSION_DATE = '_bioco_doc_version_date';
 const BIOCO_DOCS_VERSION_GIT = '_bioco_doc_version_git';
 /** Written by the import. Every other version of an imported page is an edit by a person. */
 const BIOCO_DOCS_VERSION_IMPORTED = '_bioco_doc_version_imported';
+/**
+ * Type of a version that is not complete yet. It is not registered on purpose: WordPress has no
+ * view, REST route, search or export for such a row, also without this plugin. As an automatic
+ * draft WordPress removes it after a week.
+ */
+const BIOCO_DOCS_UNFINISHED = 'bioco_doc_unfinished';
 
 /** @return array<int, string> Hash of the source text by position in the Git history. */
 function bioco_docs_git_versions(int $page_id): array {
@@ -29,8 +35,7 @@ function bioco_docs_git_versions(int $page_id): array {
  * Saves one version of a page with a given text and date, or completes the one that an
  * interrupted import left behind. Every date is used once per page, see import.php. The row is
  * written directly: filters for saving belong to the present and must not change old texts.
- * Until everything is read back it is an automatic draft, which WordPress neither lists nor
- * restores as a version, and removes if nobody completes it.
+ * It becomes a version of WordPress only after everything is read back.
  *
  * @param array $version title, content, gmt, meta (all metadata of the version)
  */
@@ -46,20 +51,34 @@ function bioco_docs_put_version(int $page_id, array $version): void {
         $version_id = bioco_docs_find_version($row);
         if (!$version_id) {
             // Stored differently or not at all. Remove it, so that a repetition starts again.
-            if ($inserted) $wpdb->delete($wpdb->posts, ['ID' => $inserted, 'post_parent' => $page_id, 'post_type' => 'revision']);
+            if ($inserted) $wpdb->delete($wpdb->posts, ['ID' => $inserted, 'post_parent' => $page_id, 'post_type' => BIOCO_DOCS_UNFINISHED]);
             throw new RuntimeException('Eine Fassung konnte nicht gespeichert werden.');
         }
     }
     foreach ($version['meta'] as $key => $value) bioco_docs_import_write_meta($version_id, $key, $value);
     bioco_docs_import_write_meta($version_id, BIOCO_DOCS_VERSION_IMPORTED, '1');
-    $wpdb->update($wpdb->posts, ['post_status' => 'inherit'], ['ID' => $version_id]);
+    $finished = ['post_type' => 'revision', 'post_status' => 'inherit'];
+    $wpdb->update($wpdb->posts, $finished, ['ID' => $version_id]);
     clean_post_cache($version_id);
-    if (get_post($version_id)->post_status !== 'inherit') throw new RuntimeException('Eine Fassung konnte nicht abgeschlossen werden.');
+    if (bioco_docs_find_version($finished + $row) !== $version_id) {
+        $wpdb->update($wpdb->posts, array_intersect_key($row, $finished), ['ID' => $version_id]);
+        clean_post_cache($version_id);
+        throw new RuntimeException('Eine Fassung konnte nicht abgeschlossen werden.');
+    }
+}
+
+/** Rows of an interrupted import that no version needs any more. */
+add_action('before_delete_post', 'bioco_docs_remove_unfinished');
+function bioco_docs_remove_unfinished($page_id): void {
+    global $wpdb;
+    if (get_post_type($page_id) !== BIOCO_DOCS_TYPE) return;
+    foreach ($wpdb->get_col($wpdb->prepare(
+        "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = %s", $page_id, BIOCO_DOCS_UNFINISHED)) as $id) wp_delete_post((int) $id, true);
 }
 
 function bioco_docs_version_row(int $page_id, array $version): array {
     $local = get_date_from_gmt($version['gmt']);
-    return ['post_parent' => $page_id, 'post_type' => 'revision', 'post_status' => 'auto-draft', 'post_name' => $page_id . '-revision-v1',
+    return ['post_parent' => $page_id, 'post_type' => BIOCO_DOCS_UNFINISHED, 'post_status' => 'auto-draft', 'post_name' => $page_id . '-revision-v1',
         'post_title' => $version['title'], 'post_content' => $version['content'], 'post_excerpt' => '', 'post_author' => 0,
         'post_date' => $local, 'post_date_gmt' => $version['gmt'], 'post_modified' => $local, 'post_modified_gmt' => $version['gmt']];
 }
