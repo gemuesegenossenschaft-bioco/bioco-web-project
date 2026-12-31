@@ -111,7 +111,8 @@ jobs:
             --review-evidence="$RUNNER_TEMP/bioco-review-evidence.json")
           if [[ "$APPLY" == true ]]; then args+=(--apply); fi
           if [[ "$BOOTSTRAP_BASELINE" == true ]]; then args+=(--bootstrap-baseline); fi
-          wordpress/scripts/release-wordpress-production.py "${args[@]}"
+          # Ein Abbruch erreicht nur den ersten Prozess des Schritts.
+          exec wordpress/scripts/release-wordpress-production.py "${args[@]}"
       - name: Remove private review evidence
         if: always()
         run: rm -f "$RUNNER_TEMP/bioco-review-evidence.json"

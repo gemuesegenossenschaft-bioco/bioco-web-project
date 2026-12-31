@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Fixed-profile, code-only WordPress production promotion. Never imports content."""
 import argparse
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,8 @@ from wordpress_staging_lease import run_guarded, staging_lease
 SITE = 'https://bioco.ch'
 STAGE = 'https://staging.bioco.ch'
 REPO = 'gemuesegenossenschaft-bioco/bioco-web-project'
+WEB_CACHE = ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh'
+SMOKE = ROOT / 'tests/wordpress-staging-render-gate.sh'
 
 
 def fail(message):
@@ -108,9 +112,19 @@ def step(prod, name, argv, **env):
                       diagnostic=True), end='', flush=True)
 
 
-def deploy(prod, name, script, **env):
+def deploy(prod, name, script, *, apply=True, **env):
     step(prod, name, [str(script), '--host=' + prod.host, '--user=' + prod.user,
-                      '--wp-content=' + prod.content, '--ssh-port=' + prod.port, '--apply'], **env)
+                      '--wp-content=' + prod.content, '--ssh-port=' + prod.port,
+                      *(['--apply'] if apply else [])], **env)
+
+
+def checks(prod, prefix=''):
+    """What follows every code change, in this order."""
+    return [('cache flush', lambda: prod.wp('cache flush', label='cache flush', diagnostic=True)),
+            ('web-cache', lambda: step(prod, prefix + 'web-cache', [str(WEB_CACHE)])),
+            ('runtime verification', lambda: prod.wp('bioco verify --runtime', label='runtime verification',
+                                                     diagnostic=True)),
+            ('smoke', lambda: step(prod, prefix + 'smoke', [str(SMOKE)]))]
 
 
 def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
@@ -131,6 +145,170 @@ def remove_later_plugins(prod, baseline_manifest, candidate_manifest):
             fail('Rollback refuses to remove ' + added + ': it holds more than files and directories.')
 
 
+def prepare_restore(directory, baseline_sha, baseline_manifest, policy):
+    """Extract the exact baseline and return its deploy tool."""
+    script = extract_baseline(baseline_sha, directory)
+    if policy: policy.sanitize(directory)
+    if source_manifest(directory_files(directory)) != baseline_manifest:
+        fail('Private rollback extraction differs from its reviewed manifest.')
+    return script
+
+
+def restore_code(prod, script, baseline_manifest, candidate_manifest):
+    deploy(prod, 'rollback-code-sync', script, BIOCO_RELEASE_ROLLBACK='1')
+    remove_later_plugins(prod, baseline_manifest, candidate_manifest)
+    if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
+
+
+def publish_rollback(prod, candidate_sha, baseline_sha, baseline_manifest, policy, fingerprint):
+    """The accepted commit stays the baseline; rolled_back_from names the withdrawn candidate."""
+    receipt = {'commit': baseline_sha, 'rolled_back_from': candidate_sha, 'timestamp': utc_stamp(),
+        'manifest': digest(baseline_manifest), 'editorial_fingerprint': fingerprint,
+        'verify': 'passed', 'smoke': 'passed'}
+    if policy: receipt['baseline_projection'] = policy.receipt()
+    prod.publish_marker(receipt)
+
+
+def unreviewed(current, *manifests):
+    return sorted(path for path, value in current.items()
+                  if all(value != manifest.get(path) for manifest in manifests))
+
+
+def on_abort(handler):
+    """Handlers do not reach child processes, unlike SIG_IGN. Keep what nohup ignores ignored."""
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(number) is not signal.SIG_IGN:
+            signal.signal(number, handler)
+
+
+class SafeOutput:
+    """A closed terminal or pipe must not stop the rollback."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        with suppress(OSError):
+            self.stream.write(text)
+
+    def flush(self):
+        with suppress(OSError):
+            self.stream.flush()
+
+
+class AutomaticRollback:
+    """Return a failed promotion to the baseline it started from, under the same lease.
+
+    Everything it needs is extracted and checked before the first write. It compares no
+    editorial fingerprint: it touches only owned code, so a save during the release or
+    the rollback stays and must not leave the site on the failed code.
+    """
+
+    def __init__(self, prod, directory, commit, baseline_sha, baseline, candidate, policy):
+        self.prod, self.commit, self.baseline_sha = prod, commit, baseline_sha
+        self.baseline, self.candidate, self.policy = baseline, candidate, policy
+        for path in (WEB_CACHE, SMOKE):
+            if not os.access(path, os.X_OK):
+                fail('Automatic rollback is impossible, a check is missing: ' + path.name + '.')
+        self.script = prepare_restore(directory, baseline_sha, baseline, policy)
+        # The accepted tool itself proves that it still accepts this target.
+        try:
+            deploy(prod, 'rollback-check', self.script, apply=False, BIOCO_RELEASE_ROLLBACK='1')
+        except RuntimeError as error:
+            fail('Automatic rollback is impossible, its dry run failed: ' + str(error))
+
+    def run(self, error, previous):
+        """Always raises: a promotion that needed a rollback has failed."""
+        on_abort(lambda *_: None)
+        self.prod.lease.interrupt = None
+        with redirect_stdout(SafeOutput(sys.stdout)), redirect_stderr(SafeOutput(sys.stderr)):
+            print('automatic-rollback status=running to=' + self.baseline_sha
+                  + ' error=' + (str(error) or repr(error)), file=sys.stderr, flush=True)
+            problems = []
+            try:
+                self.restore(previous, problems)
+            except Exception as problem:
+                problems.append(str(problem) or repr(problem))
+            report = self.report(error, problems, bootstrap=previous is None)
+        raise RuntimeError(report) from error
+
+    def restore(self, previous, problems):
+        prod = self.prod
+        # Only file reads before the code is back: the failed code can break WP-CLI.
+        unknown = [path for path in unreviewed(prod.manifest(), self.baseline, self.candidate)
+                   if not self.interrupted_transfer(path)]
+        if unknown:
+            fail('Rollback refuses code outside the candidate/baseline manifests: ' + ', '.join(unknown[:5]) + '.')
+        restore_code(prod, self.script, self.baseline, self.candidate)
+        # Run all of them: a failed marker or object cache must not skip the web cache reset.
+        for name, check in [('release marker', lambda: self.restore_marker(previous)),
+                            *checks(prod, 'rollback-'), ('final code', self.verify_code)]:
+            try:
+                check()
+            except Exception as problem:
+                prod.lease.require()
+                problems.append(name + ': ' + str(problem))
+        if not problems:
+            # Read now and not compared: edits made in the meantime are welcome.
+            publish_rollback(prod, self.commit, self.baseline_sha, self.baseline, self.policy, prod.fingerprint())
+
+    def restore_marker(self, previous):
+        """Marker and code agree from here on, even if a later check fails."""
+        prod = self.prod
+        # An unanswered marker command can still run, so queue the old marker behind it.
+        if prod.lease.unanswered or prod.marker(bootstrap=True) != previous:
+            prod.publish_marker(previous or {
+                'commit': self.baseline_sha, 'rolled_back_from': self.commit,
+                'timestamp': utc_stamp(), 'manifest': digest(self.baseline)})
+
+    def interrupted_transfer(self, path):
+        """rsync writes .name.XXXXXX first; the restoring sync deletes a leftover."""
+        match = re.fullmatch(r'(.+/)\.([^/]+)\.[A-Za-z0-9]{6}', path)
+        return bool(match) and match[1] + match[2] in self.candidate
+
+    def verify_code(self):
+        if self.prod.manifest() != self.baseline: fail('Rollback code changed during verification.')
+        if self.policy: self.policy.verify_remote(self.prod)
+
+    def report(self, error, problems, *, bootstrap):
+        prod, lost = self.prod, False
+        try:
+            prod.lease.require()
+        except RuntimeError:
+            prod.lease, lost = None, True  # Reading stays allowed.
+        same = False
+        try:
+            current = prod.manifest()
+            same = current == self.baseline
+            different = sum(current.get(path) != self.baseline.get(path) for path in current.keys() | self.baseline.keys())
+            code = ('vorheriger Code ' + self.baseline_sha if same else
+                    'neuer Code ' + self.commit if current == self.candidate else
+                    f'gemischter Code, {different} Dateien weichen vom vorherigen Stand {self.baseline_sha} ab')
+        except Exception:
+            code = 'unbekannt, der Server liess sich nicht lesen'
+        try:
+            marker = (prod.marker(bootstrap=bootstrap) or {}).get('commit') or 'keiner'
+        except Exception:
+            marker = 'nicht lesbar'
+        if not problems:
+            result = 'abgeschlossen, Cache, Laufzeitprüfung und Smoke-Test bestanden'
+            action = 'Ursache beheben, dann einen neuen Release prüfen und freigeben lassen.'
+        else:
+            result = 'gescheitert: ' + ' | '.join(problems)
+            action = 'bioco.ch sofort prüfen. '
+            if lost:
+                result += ' Ohne Sperre hat der Lauf nichts mehr geschrieben.'
+                action += 'Klären, ob ein anderer Release läuft. '
+            action += ('Der Code stimmt; gescheiterte Prüfung klären, vor dem nächsten Release.'
+                       if same and marker in (self.baseline_sha, 'keiner') else
+                       'Danach mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
+                       'statt --package-run-id, zuerst ohne --apply.')
+        return '\n'.join([str(error) or repr(error), 'Automatischer Rollback: ' + result,
+                          'Installiert: ' + code + '. Release-Marker: ' + marker
+                          + '. Datenbank und Inhalte hat der Rollback nicht verändert.',
+                          'Nächster Schritt: ' + action])
+
+
 def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_manifest, apply, bootstrap=False, policy=None):
     prod.identity()
     if policy: policy.verify_remote(prod)
@@ -139,8 +317,7 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
     if (previous or {}).get('commit') not in ((None, candidate_sha, baseline_sha) if bootstrap
                                                else (candidate_sha, baseline_sha)):
         fail('Rollback marker is unrelated to the reviewed candidate and baseline.')
-    if any(value not in (baseline_manifest.get(path), candidate_manifest.get(path))
-           for path, value in current.items()) or not set(current) <= set(baseline_manifest) | set(candidate_manifest):
+    if unreviewed(current, baseline_manifest, candidate_manifest):
         fail('Rollback refuses code outside the candidate/baseline manifests.')
     print(json.dumps({'mode': 'rollback-apply' if apply else 'rollback-dry-run',
         'target': SITE, 'current_marker': previous, 'current_manifest': digest(current),
@@ -160,25 +337,13 @@ def rollback(prod, candidate_sha, baseline_sha, baseline_manifest, candidate_man
         if policy: policy.verify_remote(prod)
         before = prod.fingerprint()
         with tempfile.TemporaryDirectory() as directory:
-            restore = extract_baseline(baseline_sha, Path(directory))
-            if policy: policy.sanitize(Path(directory))
-            if source_manifest(directory_files(directory)) != baseline_manifest:
-                fail('Private rollback extraction differs from its reviewed manifest.')
-            deploy(prod, 'rollback-code-sync', restore, BIOCO_RELEASE_ROLLBACK='1')
-        remove_later_plugins(prod, baseline_manifest, candidate_manifest)
-        if prod.manifest() != baseline_manifest: fail('Rollback code manifest differs from baseline.')
-        prod.wp('cache flush', label='cache flush', diagnostic=True)
-        step(prod, 'rollback-web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
-        prod.wp('bioco verify --runtime', label='runtime verification', diagnostic=True)
-        step(prod, 'rollback-smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')])
+            script = prepare_restore(Path(directory), baseline_sha, baseline_manifest, policy)
+            restore_code(prod, script, baseline_manifest, candidate_manifest)
+        for _, check in checks(prod, 'rollback-'): check()
         if prod.fingerprint() != before: fail('Editorial data changed during rollback.')
         if prod.manifest() != baseline_manifest: fail('Rollback code changed during verification.')
         if policy: policy.verify_remote(prod)
-        receipt = {'commit': baseline_sha, 'rolled_back_from': candidate_sha, 'timestamp': utc_stamp(),
-            'manifest': digest(baseline_manifest), 'editorial_fingerprint': before,
-            'verify': 'passed', 'smoke': 'passed'}
-        if policy: receipt['baseline_projection'] = policy.receipt()
-        prod.publish_marker(receipt)
+        publish_rollback(prod, candidate_sha, baseline_sha, baseline_manifest, policy, before)
         print('rollback-complete commit=' + baseline_sha + ' manifest=' + digest(baseline_manifest))
 
 
@@ -258,10 +423,13 @@ def promote(temporary):
         'candidate': args.commit, 'expected_baseline': args.expected_baseline,
         'previous_marker': previous, 'staging_marker': staged,
         'package_sha256': tested['package_sha256'], 'candidate_manifest': digest(candidate),
-        'baseline_manifest': digest(baseline), 'owned_changed': sorted(set(candidate) ^ set(baseline) |
+        'baseline_manifest': digest(baseline), 'automatic_rollback_to': args.expected_baseline,
+        'owned_changed': sorted(set(candidate) ^ set(baseline) |
             {p for p in candidate.keys() & baseline.keys() if candidate[p] != baseline[p]}),
         'baseline_projection': policy.receipt() if policy else None,
         'review_evidence_sha256': evidence_hash}, sort_keys=True), flush=True)
+    recovery = AutomaticRollback(prod, temporary / 'baseline', args.commit, args.expected_baseline,
+                                 baseline, candidate, policy)
     if not args.apply:
         print('release-dry-run-complete remote-mutations=0')
         return
@@ -273,6 +441,8 @@ def promote(temporary):
     backup = backup_dir.rstrip('/') + '/' + timestamp + '-' + args.commit + '.sql'
     script = package.extract(args.commit, temporary / 'package', temporary / 'source')
     with staging_lease(prod.ssh, 'production') as lease:
+        # Act on a signal at the next lease check, never between starting and stopping a worker.
+        on_abort(lambda number, _: setattr(lease, 'interrupt', signal.Signals(number).name))
         prod.lease = lease
         prod.identity()
         if prod.marker(bootstrap=args.bootstrap_baseline) != previous or prod.manifest() != baseline:
@@ -282,23 +452,23 @@ def promote(temporary):
         prod.remote(f'umask 077; mkdir -p {shlex.quote(backup_dir)}; cd {shlex.quote(prod.root)}; '
                     f'wp db export {shlex.quote(backup)} --quiet; test -s {shlex.quote(backup)}',
                     label='database backup', diagnostic=True)
-        deploy(prod, 'code-sync', script)
-        if prod.manifest() != candidate: fail('Deployed code manifest differs from candidate.')
-        prod.wp('cache flush', label='cache flush', diagnostic=True)
-        step(prod, 'web-cache', [str(ROOT / 'wordpress/scripts/flush-wordpress-web-opcache.sh')])
-        prod.wp('bioco verify --runtime', label='runtime verification', diagnostic=True)
-        step(prod, 'smoke', [str(ROOT / 'tests/wordpress-staging-render-gate.sh')])
-        if prod.fingerprint() != before: fail('Editorial data changed during code promotion.')
-        if prod.manifest() != candidate: fail('Deployed code changed during verification.')
-        if policy: policy.verify_remote(prod)
-        receipt = {'commit': args.commit, 'previous': args.expected_baseline,
-            'staging_commit': staged['commit'], 'manifest': digest(candidate),
-            'timestamp': timestamp, 'package_sha256': tested['package_sha256'],
-            'validation_identity': tested['validation_identity'],
-            'editorial_fingerprint': before, 'backup': backup,
-            'review_evidence_sha256': evidence_hash, 'verify': 'passed', 'smoke': 'passed'}
-        if policy: receipt['baseline_projection'] = policy.receipt()
-        prod.publish_marker(receipt)
+        try:
+            deploy(prod, 'code-sync', script)
+            if prod.manifest() != candidate: fail('Deployed code manifest differs from candidate.')
+            for _, check in checks(prod): check()
+            if prod.fingerprint() != before: fail('Editorial data changed during code promotion.')
+            if prod.manifest() != candidate: fail('Deployed code changed during verification.')
+            if policy: policy.verify_remote(prod)
+            receipt = {'commit': args.commit, 'previous': args.expected_baseline,
+                'staging_commit': staged['commit'], 'manifest': digest(candidate),
+                'timestamp': timestamp, 'package_sha256': tested['package_sha256'],
+                'validation_identity': tested['validation_identity'],
+                'editorial_fingerprint': before, 'backup': backup,
+                'review_evidence_sha256': evidence_hash, 'verify': 'passed', 'smoke': 'passed'}
+            if policy: receipt['baseline_projection'] = policy.receipt()
+            prod.publish_marker(receipt)
+        except BaseException as error:
+            recovery.run(error, previous)
         print('release-complete commit=' + args.commit + ' manifest=' + digest(candidate)
               + ' backup=' + backup)
 
@@ -310,6 +480,6 @@ def main():
 
 if __name__ == '__main__':
     try: main()
-    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
-        print('release-status=failed error=' + str(error), file=sys.stderr)
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
+        print('release-status=failed error=' + (str(error) or repr(error)), file=sys.stderr)
         raise SystemExit(1)

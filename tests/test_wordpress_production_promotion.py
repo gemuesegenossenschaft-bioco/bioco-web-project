@@ -104,7 +104,10 @@ def fixture(tmp_path):
     for name in ['release-wordpress-preflight.sh', 'deploy-wp-code.sh', 'flush-wordpress-web-opcache.sh']:
         path = script.parent / name
         path.write_text('#!/bin/sh\n'
-            'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
+            # Like the real tool: without --apply nothing is written.
+            + ('case "$*" in *--apply*) ;; *) echo rollback-check >> "$BIOCO_TEST_EVENTS"; exit 0;; esac\n' if name == 'deploy-wp-code.sh' else '')
+            + ('[ -z "${BIOCO_TEST_HOOK:-}" ] || "$BIOCO_TEST_HOOK" web-cache || exit 1\n' if name.startswith('flush') else '')
+            + 'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
             + ('if [ "${BIOCO_TEST_STUBBORN_LEADER:-0}" = 1 ]; then exec bash "$BIOCO_TEST_STUBBORN_WRITER"; fi\n'
                'if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & sleep 0.3; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
                'if [ "${BIOCO_TEST_INVALID_STDERR:-0}" = 1 ]; then printf "rsync: \\377\\n"; printf "rsync: \\377\\n" >&2; fi\n'
@@ -116,7 +119,7 @@ def fixture(tmp_path):
     (script.parent / 'build-divi-design-system.py').write_text('')
     smoke = repo / 'tests/wordpress-staging-render-gate.sh'
     smoke.parent.mkdir(parents=True)
-    smoke.write_text('#!/bin/sh\necho smoke >> "$BIOCO_TEST_EVENTS"\n')
+    smoke.write_text('#!/bin/sh\n[ -z "${BIOCO_TEST_HOOK:-}" ] || "$BIOCO_TEST_HOOK" smoke || exit 1\necho smoke >> "$BIOCO_TEST_EVENTS"\n')
     smoke.chmod(0o755)
     command(['git', 'add', '.'], repo)
     command(['git', 'commit', '-qm', 'baseline'], repo)
@@ -350,7 +353,7 @@ def test_lease_lost_during_the_grace_period_ends_the_worker_at_once(tmp_path):
         finally:
             process.kill()
             process.wait()
-        assert process.returncode != 0 and 'KeyboardInterrupt' in stderr
+        assert process.returncode == 1 and 'Interrupted by SIGINT.' in stderr
         assert beats.stat().st_mtime - lose_lease.stat().st_mtime < 1
         assert marker.read_text() == before
 
@@ -438,6 +441,7 @@ exec {sys.executable} {bins}/host.py ssh "$last"
     (tmp_path / 'prod/marker.json').write_text(json.dumps({'commit': baseline}))
     command(['git', 'rm', '-q', *(CORE + name for name in (*UNSYNCED, 'accepted.sql', 'tool.sh'))], repo)
     (repo / CORE / 'owned.txt').write_text('next candidate\n')
+    (repo / 'wordpress/web/app/themes/bioco/owned.txt').write_text('next candidate\n')
     command(['git', 'commit', '-qam', 'candidate'], repo)
     candidate = command(['git', 'rev-parse', 'HEAD'], repo)
     command(['git', 'update-ref', 'refs/remotes/origin/wordpress', candidate], repo)
