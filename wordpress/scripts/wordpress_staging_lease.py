@@ -13,6 +13,9 @@ import time
 class ServerLease:
     def __init__(self, ssh, name='staging'):
         self.name = name
+        self.interrupt = None  # Name of a received signal; require() raises it.
+        self.unanswered = 0
+        self.received = b''
         # The shell and its children inherit flock's descriptor. A marker
         # command therefore cannot outlive the lock protecting that command.
         protocol = ("printf 'READY\\n'; "
@@ -28,11 +31,21 @@ class ServerLease:
         self.selector.register(self.process.stdout, selectors.EVENT_READ)
 
     def read(self):
-        if not self.selector.select(timeout=15):
-            raise RuntimeError(self.name.capitalize() + ' server lease did not respond.')
-        return self.process.stdout.readline().strip()
+        # Unbuffered: select() does not see a second line waiting in a Python buffer.
+        while b'\n' not in self.received:
+            if not self.selector.select(timeout=15):
+                raise RuntimeError(self.name.capitalize() + ' server lease did not respond.')
+            data = os.read(self.process.stdout.fileno(), 4096)
+            if not data:
+                return ''
+            self.received += data
+        line, _, self.received = self.received.partition(b'\n')
+        return line.decode(errors='replace').strip()
 
     def require(self):
+        if self.interrupt:
+            name, self.interrupt = self.interrupt, None
+            raise KeyboardInterrupt('Interrupted by ' + name + '.')
         if self.process.poll() is not None:
             raise RuntimeError(self.name.capitalize() + ' server lease was lost.')
 
@@ -40,9 +53,14 @@ class ServerLease:
         self.require()
         if '\n' in command or '\r' in command:
             raise ValueError('Lease command must be one line.')
+        self.unanswered += 1
         self.process.stdin.write(command + '\n')
         self.process.stdin.flush()
-        if self.read() != 'DONE 0':
+        # The session runs commands in order. Skip late answers to earlier ones.
+        while self.unanswered:
+            answer = self.read()
+            self.unanswered -= 1
+        if answer != 'DONE 0':
             raise RuntimeError('Marker publication under ' + self.name + ' lease failed.')
 
     def close(self):
