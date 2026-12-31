@@ -517,12 +517,31 @@ def test_a_grid_from_a_group_default_is_not_reported_as_lying_outside(value):
     storage['variables']['strings'] = {'gvid-raster': {'label': 'Raster', 'value': '120px minmax(0, 1fr)', 'status': 'active'}}
     timeline = raw(SAVED)
     for content in (timeline, '\n ' + timeline + '\n', '<!-- wp:html --><p>x</p><!-- /wp:html -->' + timeline,
-                    '<!-- wp:divi/placeholder -->' + timeline + '<!-- /wp:divi/placeholder -->'):
+                    '<!-- wp:divi/placeholder -->' + timeline + '<!-- /wp:divi/placeholder -->',
+                    '<!-- wp:divi/layout --><!-- wp:paragraph --><p>x</p><!-- /wp:paragraph --><!-- /wp:divi/layout -->' + timeline):
         result = command({'post': '34', 'dump': True}, content=content, storage=storage)
         assert result['error'] == UNKNOWN and len(result['log']) == 5
-    # A module outside sections can inherit it.
-    result = command(APPLY, content=raw(text_section()['innerBlocks'][0]) + timeline, storage=storage)
-    assert 'ausserhalb' in result['error']
+    # A module outside sections can inherit it, whatever its namespace and wrapper.
+    for module in ('divi/text', 'bioco-divi/group-cards', 'fremd/modul'):
+        for wrapper in ('', 'divi/placeholder', 'divi/layout', 'group'):
+            block = f'<!-- wp:{module} /-->'
+            block = f'<!-- wp:{wrapper} -->{block}<!-- /wp:{wrapper} -->' if wrapper else block
+            for content in (block + timeline, timeline + block):
+                assert 'ausserhalb' in command(APPLY, content=content, storage=storage)['error']
+
+
+@pytest.mark.parametrize('module', ['divi/text', 'bioco-divi/group-cards', 'fremd/modul'])
+def test_an_inherited_mark_outside_sections_is_noticed_for_any_module(module):
+    marked = decoration(attributes={'attributes': [{'name': 'class', 'value': 'bioco-timeline-item-row'}]})
+    ref = {'module.decoration.attributes': {'presetId': ['eigen'], 'groupName': 'divi/attributes'}}
+    default, group = default_preset('module', module, marked), default_preset('group', 'divi/attributes', marked)
+    explicit = copy.deepcopy(default)
+    explicit['presets']['module'][module]['default'] = group['presets']['group']['divi/attributes']['default'] = ''
+    linked = copy.deepcopy(group)
+    linked['presets']['module'][module] = {'default': 'v', 'items': {'v': {'id': 'v', 'name': 'V', 'groupPresets': ref}}}
+    for storage, attrs in ((default, {}), (explicit, {'modulePreset': ['eigen']}), (group, {'groupPreset': ref}), (linked, {})):
+        block = {'blockName': module, 'attrs': attrs, 'innerBlocks': [], 'innerHTML': '', 'innerContent': []}
+        assert states([[block, SAVED], [SAVED, block], [wrapped(block), SAVED]], storage) == ['refused'] * 3
 
 
 @pytest.mark.parametrize('kind', ['numbers', 'strings', 'colors'])

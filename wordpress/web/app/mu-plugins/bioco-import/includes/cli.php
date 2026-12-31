@@ -262,7 +262,7 @@ class Bioco_Import_CLI_Command {
             foreach ($plan['fingerprints'] as $name => $fingerprint) WP_CLI::log($name . ': ' . $fingerprint);
             if (!empty($assoc_args['dump'])) WP_CLI::log($plan['dump']);
             if ($plan['state'] === null) throw new RuntimeException('Unbekannter Stand der Timeline, nichts geändert. Von Hand in Divi umstellen oder den Fingerabdruck neu aufnehmen.');
-            if ($plan['state'] === 'former' && Bioco_Divi_Foundation::timeline_modes()) throw new RuntimeException('Divi verwendet Variablen-Modi. Ihre gleichzeitige Änderung lässt sich beim Speichern nicht ausschliessen. Von Hand in Divi umstellen.');
+            if ($plan['state'] === 'former' && Bioco_Divi_Foundation::timeline_modes()) throw new RuntimeException('In Divi sind Variablen-Modi oder -Gruppen eingerichtet. Ihre gleichzeitige Änderung lässt sich beim Speichern nicht ausschliessen. Von Hand in Divi umstellen.');
             if ($apply && $plan['state'] === 'former') bioco_import_native_save($post, $plan['content'], $options);
         } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }
         if ($plan['state'] === 'current') WP_CLI::success('unchanged ' . $post->ID . ': bereits umgestellt.');

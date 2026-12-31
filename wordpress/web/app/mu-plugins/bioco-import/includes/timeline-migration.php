@@ -262,11 +262,15 @@ function bioco_import_timeline_ranges(string $content): array {
     return $ranges;
 }
 
-/** All Divi modules without their nested blocks. The page wrapper and other content inherit no presets. */
+/**
+ * All blocks that may inherit Divi presets, without their nested blocks. Only WordPress' own
+ * blocks, loose HTML and Divi's wrappers are known not to; modules may have any namespace.
+ */
 function bioco_import_timeline_modules(array $blocks): array {
     $modules = [];
     foreach ($blocks as $block) {
-        if (str_starts_with((string) $block['blockName'], 'divi/') && $block['blockName'] !== 'divi/placeholder') $modules[] = ['innerBlocks' => []] + $block;
+        $name = $block['blockName'] ?? 'core/freeform';
+        if (!str_starts_with($name, 'core/') && !in_array($name, ['divi/placeholder', 'divi/layout'], true)) $modules[] = ['innerBlocks' => []] + $block;
         array_push($modules, ...bioco_import_timeline_modules($block['innerBlocks']));
     }
     return $modules;
