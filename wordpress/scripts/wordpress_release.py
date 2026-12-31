@@ -12,12 +12,30 @@ OWNED = {
     'wordpress/web/app/mu-plugins/bioco-core': 'mu-plugins/bioco-core',
     'wordpress/web/app/mu-plugins/bioco-content': 'mu-plugins/bioco-content',
     'wordpress/web/app/mu-plugins/bioco-forms': 'mu-plugins/bioco-forms',
+    'wordpress/web/app/mu-plugins/bioco-docs': 'mu-plugins/bioco-docs',
     'wordpress/web/app/mu-plugins/bioco-import': 'mu-plugins/bioco-import',
     'wordpress/web/app/themes/bioco': 'themes/bioco',
     'wordpress/web/app/themes/bioco-divi': 'themes/bioco-divi',
     'wordpress/deploy/bioco-mu-loader.php': 'mu-plugins/bioco-mu-loader.php',
     'wordpress/content-seed': 'mu-plugins/bioco-import/content-seed',
 }
+
+
+LOADER = 'wordpress/deploy/bioco-mu-loader.php'
+# Added after the first releases (#355). Commits and servers from before lack it.
+ADDED_LATER = {'wordpress/web/app/mu-plugins/bioco-docs': 'mu-plugins/bioco-docs'}
+
+
+def may_be_absent(source, loader):
+    """A plugin added later is missing on purpose only while the loader does not name it."""
+    return source in ADDED_LATER and (PurePosixPath(source).name + '/').encode() not in loader
+
+
+def installed_sources():
+    """Shell words for `find`, run below wp-content. Skips a plugin the server does not have yet."""
+    always = [path for path in OWNED.values()
+              if path != 'mu-plugins/bioco-import/content-seed' and path not in ADDED_LATER.values()]
+    return ' '.join(always) + ' $(ls -d ' + ' '.join(ADDED_LATER.values()) + ' 2>/dev/null || true)'
 
 
 def git(*args, binary=False, repository=ROOT):
@@ -59,7 +77,8 @@ def owned_files(commit, repository=ROOT, *, accepted=False):
         files[path] = {'mode': int(mode[-3:], 8),
                        'data': git('cat-file', 'blob', oid, binary=True, repository=repository)}
     for source in OWNED:
-        if not any(path == source or path.startswith(source + '/') for path in files):
+        if (not any(path == source or path.startswith(source + '/') for path in files)
+                and not may_be_absent(source, files.get(LOADER, {}).get('data', b''))):
             raise ValueError('Missing owned source: ' + source)
     return dict(sorted(files.items()))
 
