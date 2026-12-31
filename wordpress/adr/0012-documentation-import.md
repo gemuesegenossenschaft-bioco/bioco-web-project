@@ -33,7 +33,8 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
   version. A squashed commit is therefore the same version.
 - **A merge counts as a version if it changes the text of the version before it**, for example a
   resolved conflict or a merge that brings the older side back. Commits are in date order, but
-  never before their parents.
+  never before their parents. The tool follows a page through every parent, also across moves,
+  and stops if a commit offers two pages as its earlier version.
 - **A page changed in WordPress is a conflict.** The import stores the state it wrote. Any
   difference, also trash or a new address, stops that page and only that page.
 - **Saving and importing exclude each other** with one lock of the database connection

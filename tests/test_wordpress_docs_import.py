@@ -724,6 +724,24 @@ def test_import_ends_when_the_database_drops_its_connection(site, source, tmp_pa
     assert actions(preview(site.client('administrator'), json.loads(source.bundle.read_text())))['giessplan'] == 'konflikt'
 
 
+def test_reconnecting_is_allowed_again_after_the_lock(site, source):
+    state = json.loads(site.php(IMPORT % json.dumps(str(source.bundle)) + """
+        $state = fn() => [$wpdb->reconnect_retries, (int) $wpdb->get_var("SELECT IS_USED_LOCK('" . bioco_docs_lock_name() . "') = CONNECTION_ID()")];
+        $wpdb->reconnect_retries = 3; $seen = [];
+        bioco_docs_import_apply($bundle); $seen['import'] = $state();
+        $fail = function () { throw new LogicException('x'); };
+        add_filter('wp_bioco_doc_revisions_to_keep', $fail); add_filter('wp_insert_post_empty_content', $fail);
+        $bundle[0]['source'] .= '-neu'; $bundle[0]['slug'] .= '-neu'; $bundle[0]['state']['slug'] .= '-neu';
+        try { bioco_docs_import_apply($bundle); } catch (LogicException $error) { $seen['fehler'] = $state(); }
+        remove_filter('wp_insert_post_empty_content', $fail); remove_filter('wp_bioco_doc_revisions_to_keep', $fail);
+        bioco_docs_lock(); bioco_docs_lock(); $seen['gesperrt'] = $state();
+        bioco_docs_import_apply($bundle); $seen['darin'] = $state();
+        bioco_docs_lock(null); $seen['frei'] = $state();
+        bioco_docs_lock(null); $seen['nochmals'] = $state();
+        echo json_encode($seen);"""))
+    assert state == {'import': [3, 0], 'fehler': [3, 0], 'gesperrt': [0, 1], 'darin': [0, 1], 'frei': [3, 0], 'nochmals': [3, 0]}
+
+
 @pytest.mark.parametrize('hook', ['pre_post_update', 'update_post_metadata'])
 def test_save_ends_when_the_database_drops_its_connection(site, source, tmp_path, hook):
     apply(site.client('administrator'), source.build())

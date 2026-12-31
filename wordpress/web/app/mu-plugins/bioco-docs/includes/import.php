@@ -269,6 +269,8 @@ function bioco_docs_import_pause_versions($number) {
 /** Imports all pages without a conflict. @return array[] Like the preview, with the result. */
 function bioco_docs_import_apply(array $bundle): array {
     if (!current_user_can('manage_options')) throw new RuntimeException('Nur Administratoren importieren.');
+    global $wpdb;
+    $locked = $wpdb->reconnect_retries === 0; // An earlier save of this request keeps its lock.
     if (!bioco_docs_lock()) throw new RuntimeException('Ein anderer Import läuft gerade.');
     ignore_user_abort(true);
     if (function_exists('set_time_limit')) set_time_limit(0);
@@ -290,7 +292,7 @@ function bioco_docs_import_apply(array $bundle): array {
         return $rows;
     } finally {
         bioco_docs_import_running(false);
-        bioco_docs_unlock();
+        if (!$locked) bioco_docs_lock(null);
     }
 }
 

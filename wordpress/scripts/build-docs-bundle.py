@@ -49,7 +49,7 @@ class Checkout:
     """Pages of one directory: committed ones from Git, all others from disk."""
 
     def __init__(self, root, docs_dir):
-        self.root, self.docs = root, docs_dir
+        self.root, self.docs, self.trees = root, docs_dir, {}
         top = subprocess.run(['git', '-C', str(root), 'rev-parse', '--show-toplevel'], text=True, capture_output=True)
         self.has_git = top.returncode == 0 and Path(top.stdout.strip()).resolve() == root
         self.tracked = set()
@@ -85,6 +85,11 @@ class Checkout:
         file = self.file(path)
         return file.read_text('utf-8') if file.is_file() else None
 
+    def live(self, path):
+        """Present text: from HEAD if the page is committed, otherwise from disk."""
+        name = self.name(path)
+        return self.run('show', 'HEAD:' + name) if name in self.tracked else self.current(path)
+
     def history(self, path, former=None):
         """
         Oldest first: commit, date, author, path at that time and text. `former` names the
@@ -93,7 +98,7 @@ class Checkout:
         name = self.name(path)
         if name not in self.tracked:
             return []
-        committed = self.run('show', 'HEAD:' + name)
+        committed = self.live(path)
         if self.current(path) != committed.replace('\r\n', '\n') and self.current(path) != committed:
             raise Problem(f'{name} hat Änderungen ohne Commit. Bitte zuerst committen oder verwerfen.')
         versions = self.walk('HEAD', name)
@@ -107,31 +112,41 @@ class Checkout:
         return versions
 
     def walk(self, end, name):
-        # Parents come before their children, and parallel branches by commit date.
-        order = {commit: number for number, commit in enumerate(reversed(self.run('rev-list', '--date-order', end).split()))}
-        log = self.run('log', '--follow', '--find-renames', '--name-status', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', name)
-        found = [(*self.entry(entry), entry.strip().split('\t')[-1]) for entry in log.split('\x1e')[1:] if '\t' in entry]
-        names = list(dict.fromkeys([name, *(entry[3] for entry in found)]))  # latest first
-        # Every merge that differs from one of its parents. It has no name in the log above.
-        merges = self.run('log', '--merges', '--full-history', '--format=%x1e%H%x1f%aI%x1f%an', end, '--', *names)
-        found += [(*self.entry(entry), None) for entry in merges.split('\x1e')[1:]]
+        """Follows the page from its present path back through every parent, also across moves."""
+        commits = [line.split('\x1f') for line in self.run('log', '--date-order', '--format=%H%x1f%P%x1f%aI%x1f%an', end).splitlines()]
+        paths, found = {commits[0][0]: name}, []
+        for commit, parents, when, author in commits:  # children before their parents
+            if commit not in paths:
+                continue
+            path, parents = paths[commit], parents.split()
+            before = [self.path_in(parent, commit, path) for parent in parents]
+            for parent, old in zip(parents, before):
+                if old and paths.setdefault(parent, old) != old:
+                    raise Problem(f'{name}: Im Commit {parent} kommen zwei Seiten als frühere Fassung in Frage: {old} und {paths[parent]}.')
+            now = (path, self.tree(commit)[path])
+            if not parents or any(now != (old, self.tree(parent).get(old)) for parent, old in zip(parents, before)):
+                found.append({'commit': commit, 'date': when, 'author': 'Unbekannt' if '@' in author else author, 'name': path,
+                              'text': self.run('show', f'{commit}:{path}'), 'merge': len(parents) > 1})
         versions = []
-        for commit, when, author, path in sorted(found, key=lambda entry: order[entry[0]]):
-            merge = path is None
-            if merge:
-                there = self.run('ls-tree', '-r', '-z', '--name-only', commit, '--', *names).split('\0')
-                path = next((name for name in names if name in there), None)
-                if not path:
-                    continue
-            text = self.run('show', f'{commit}:{path}')
-            if merge and versions and versions[-1]['text'] == text:
-                continue  # It only takes over what comes right before it.
-            versions.append({'commit': commit, 'date': when, 'author': 'Unbekannt' if '@' in author else author, 'name': path, 'text': text})
+        for version in reversed(found):
+            same = versions and (versions[-1]['name'], versions[-1]['text']) == (version['name'], version['text'])
+            if not (version.pop('merge') and same):  # Such a merge only takes over what comes right before it.
+                versions.append(version)
         return versions
 
-    @staticmethod
-    def entry(text):
-        return text.partition('\n')[0].split('\x1f')
+    def tree(self, commit):
+        """Path -> blob of all files in a commit."""
+        if commit not in self.trees:
+            lines = self.run('ls-tree', '-r', '-z', commit).split('\0')[:-1]
+            self.trees[commit] = {line.split('\t', 1)[1]: line.split()[2] for line in lines}
+        return self.trees[commit]
+
+    def path_in(self, parent, commit, path):
+        """Path that a page of the commit had in this parent, or None if it did not exist yet."""
+        if self.tree(parent).get(path) == self.tree(commit)[path]:
+            return path
+        moves = self.run('diff-tree', '-r', '-z', '--break-rewrites', '--find-renames', '--diff-filter=R', '--name-status', parent, commit).split('\0')
+        return dict(zip(moves[2::3], moves[1::3])).get(path) or (path if path in self.tree(parent) else None)
 
     def deleted(self):
         """Pages that once existed and are gone. They may be the former path of another one."""
@@ -546,9 +561,8 @@ def build(root, mapping, notes):
                              'hash': hashlib.sha256(version['text'].encode()).hexdigest(),
                              'title': result.title or page['title'].strip(), 'content': result.content,
                              'unresolved': result.unresolved})
-        if not versions:
-            result = Converter(source.current(path), resolver(path), site)
-            titles.setdefault(page['slug'], set()).add(result.title_anchor)
+        result = Converter(source.live(path), resolver(path), site)
+        titles.setdefault(page['slug'], set()).add(result.title_anchor)
         results[page['slug']] = result
         old = [path] if versions else []
         old += [version['path'] for version in reversed(mapped[path]) if version['path']]

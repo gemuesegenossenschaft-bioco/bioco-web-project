@@ -282,6 +282,95 @@ def test_merge_that_takes_the_older_side_ends_the_history_with_the_live_text(sou
     assert [len(built[slug]['versions']) for slug in ('start', 'regeln')] == [2, 1]
 
 
+def merge(source, date, *args):
+    env = {f'GIT_{who}_{what}': value for who in ('AUTHOR', 'COMMITTER')
+           for what, value in {'NAME': 'Ada Beispiel', 'EMAIL': 'a@example.test', 'DATE': date}.items()}
+    source.git('merge', '-q', '--no-ff', '-m', 'merge', *args, **env)
+
+
+def edited(text):
+    return f'# Plan\n\n{text}\n\n' + ''.join(f'Beet {number} bekommt Wasser.\n\n' for number in range(1, 9))
+
+
+def texts_of(page):
+    return [re.search('<p>(.*?)</p>', entry['content'])[1] for entry in page['versions']]
+
+
+@pytest.mark.parametrize('side', ['2026-02-02', '2026-02-20'])
+def test_unrelated_page_at_the_later_path_is_no_version(source, side):
+    """Another page once lived where this one was moved to, on a branch before or beside the move."""
+    source.history()
+    path, later = 'garten/giessplan.md', 'garten/plan-neu.md'
+    source.write(path, edited('Eins'))
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.git('checkout', '-q', '-b', 'zweig')
+    source.write(later, '# Kompost\n\nFremder Text\n')
+    source.commit(side + 'T00:00:00+01:00')
+    if side == '2026-02-20':
+        source.git('rm', '-q', 'docs/' + later)
+        source.commit('2026-02-21T00:00:00+01:00')
+    source.git('checkout', '-q', 'main')
+    source.write(path, edited('Zwei'))
+    source.commit('2026-02-03T00:00:00+01:00')
+    if side == '2026-02-02':
+        merge(source, '2026-02-04T00:00:00+01:00', 'zweig')
+        source.git('rm', '-q', 'docs/' + later)
+        source.commit('2026-02-05T00:00:00+01:00')
+    source.git('mv', 'docs/' + path, 'docs/' + later)
+    source.commit('2026-02-06T00:00:00+01:00')
+    if side == '2026-02-20':
+        merge(source, '2026-02-22T00:00:00+01:00', 'zweig')
+    source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
+    page = pages(source.build())['giessplan']
+    assert texts_of(page)[3:] == ['Eins', 'Zwei', 'Zwei'] and 'Fremder Text' not in str(page)
+
+
+def test_page_that_replaces_another_in_one_commit_keeps_its_own_history(source):
+    source.history()
+    path, later = 'garten/giessplan.md', 'garten/plan-neu.md'
+    source.write(path, edited('Eins'))
+    source.write(later, '# Kompost\n\n' + 'Fremder Text über Laub und Erde.\n' * 30)
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.git('mv', '-f', 'docs/' + path, 'docs/' + later)
+    source.commit('2026-02-02T00:00:00+01:00')
+    source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
+    assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins']
+
+
+def test_merge_of_two_different_pages_stops_with_the_commit(source):
+    source.history()
+    source.write('garten/a.md', edited('Eins'))
+    source.write('garten/b.md', '# Kompost\n\n' + 'Fremder Text über Laub und Erde.\n' * 30)
+    both = source.commit('2026-02-01T00:00:00+01:00')
+    source.git('checkout', '-q', '-b', 'zweig')
+    source.git('mv', 'docs/garten/b.md', 'docs/garten/c.md')
+    source.git('rm', '-q', 'docs/garten/a.md')
+    source.commit('2026-02-02T00:00:00+01:00')
+    source.git('checkout', '-q', 'main')
+    source.git('mv', 'docs/garten/a.md', 'docs/garten/c.md')
+    source.commit('2026-02-03T00:00:00+01:00')
+    merge(source, '2026-02-04T00:00:00+01:00', '-s', 'ours', 'zweig')
+    source.mapping.write_text(source.mapping.read_text().replace('"garten/giessplan.md"', '"garten/c.md"'))
+    result = source.run()
+    assert result.returncode != 0 and both in result.stderr and 'zwei Seiten' in result.stderr and not source.bundle.exists()
+
+
+def test_page_edited_on_one_branch_and_moved_on_the_other_keeps_all_versions(source):
+    source.history()
+    path, later = 'garten/giessplan.md', 'garten/plan-neu.md'
+    source.write(path, edited('Eins'))
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.git('checkout', '-q', '-b', 'zweig')
+    source.git('mv', 'docs/' + path, 'docs/' + later)
+    source.commit('2026-02-02T00:00:00+01:00')
+    source.git('checkout', '-q', 'main')
+    source.write(path, edited('Zwei'))
+    source.commit('2026-02-03T00:00:00+01:00')
+    merge(source, '2026-02-04T00:00:00+01:00', 'zweig')
+    source.mapping.write_text(source.mapping.read_text().replace(f'"{path}"', f'"{later}"'))
+    assert texts_of(pages(source.build())['giessplan'])[3:] == ['Eins', 'Eins', 'Zwei', 'Zwei']
+
+
 def test_links_to_the_title_lead_to_the_top_of_the_page(source):
     source.history()
     source.write('index.md', '# Start\n\n[Oben](#start) [Regeln](garten/regeln.md#regeln) [Punkt](garten/regeln.md#die-regel)\n')

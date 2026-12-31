@@ -10,23 +10,26 @@ if (!defined('ABSPATH')) exit;
 const BIOCO_DOCS_BUSY = 'Die Seite wird gerade importiert oder wurde inzwischen geändert. Nichts wurde gespeichert. Bitte neu laden und nochmals versuchen.';
 
 /**
- * Waits for the lock and keeps it until the request ends. The database answers each time
- * whether this very connection has it.
+ * Waits for the lock and keeps it until the request ends, or until $seconds is null. The
+ * database answers each time whether this very connection has it.
  */
-function bioco_docs_lock(int $seconds = 10): bool {
+function bioco_docs_lock(?int $seconds = 10): bool {
     global $wpdb;
+    static $retries = null;
     $name = bioco_docs_lock_name();
+    if ($seconds === null) {
+        $wpdb->reconnect_retries = $retries ?? $wpdb->reconnect_retries;
+        $retries = null;
+        $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $name));
+        return false;
+    }
     if ((string) $wpdb->get_var($wpdb->prepare(
         'SELECT IF(IS_USED_LOCK(%s) = CONNECTION_ID(), 1, GET_LOCK(%s, %d))', $name, $name, $seconds)) !== '1') return false;
     // After a lost connection WordPress would connect again and repeat the write without the
     // lock. Without attempts the request ends there instead.
+    $retries ??= $wpdb->reconnect_retries;
     $wpdb->reconnect_retries = 0;
     return true;
-}
-
-function bioco_docs_unlock(): void {
-    global $wpdb;
-    $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', bioco_docs_lock_name()));
 }
 
 function bioco_docs_lock_name(): string {
