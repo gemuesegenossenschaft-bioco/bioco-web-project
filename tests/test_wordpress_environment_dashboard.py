@@ -1,7 +1,7 @@
 """What the dashboard says about this site and its last release (#346).
 
 Seam: the registered `wp_dashboard_setup` hook and the widget it adds. The release
-marker is untrusted input. Its real fields come from the release commands.
+marker is untrusted input. Its real fields come from the release commands. See tests/README.md.
 """
 import re
 
@@ -130,6 +130,21 @@ def test_no_damaged_value_can_stop_the_dashboard(field, value):
 @pytest.mark.parametrize("site_field", ["https://staging.bioco.ch", "", None, ["x"]])
 def test_marker_of_another_site_proves_nothing_here(site_field):
     assert rows(tile(LIVE, STAGING_MARKER | {"site": site_field})) == UNKNOWN
+
+
+@pytest.mark.parametrize("site", [STAGING, CONTRADICTION, LOCAL, dict(type="staging", home="https://bioco.ch")],
+                         ids=["staging", "unclear", "local", "live-with-staging-type"])
+@pytest.mark.parametrize("marker", [PRODUCTION_MARKER, ROLLBACK_MARKER, {"commit": COMMIT, "verify": "passed", "smoke": "passed"}],
+                         ids=["release", "rollback", "old"])
+def test_marker_without_a_site_counts_only_on_the_live_site(site, marker):
+    """Production markers name no site. A database copy brings them to staging."""
+    html = tile(site, marker)
+    assert rows(html) == UNKNOWN and RESET not in html and "href" not in html
+
+
+@pytest.mark.parametrize("marker_site", ["https://staging.bioco.ch", "https://bioco.ch"])
+def test_unclear_environment_accepts_no_marker(marker_site):
+    assert rows(tile(CONTRADICTION, STAGING_MARKER | {"site": marker_site})) == UNKNOWN
 
 
 @pytest.mark.parametrize("site,marker", [(STAGING, STAGING_MARKER), (LIVE, PRODUCTION_MARKER), (LIVE, ROLLBACK_MARKER)],

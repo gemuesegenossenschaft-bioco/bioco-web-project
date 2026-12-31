@@ -52,7 +52,9 @@ Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflo
 
 ## Stand der Seite in WordPress
 
-Das Dashboard zeigt allen, die Seiten bearbeiten dürfen, die Kachel «Stand der Seite» mit Umgebung, Zeitpunkt, Commit, Prüfung und Smoke-Test («Kurztest der wichtigsten Seiten»). Sie liest den Marker des letzten erfolgreichen Releases oder Rollbacks. Was der Marker nicht belegt, heisst dort «unbekannt». Bricht ein Release ab, bleibt der Marker stehen. Die Kachel zeigt dann weiter den früheren Stand, auch wenn schon neuer Code installiert ist.
+Staging ist auf der Login-Seite, in der Admin-Leiste und im Divi-Builder gekennzeichnet ([#340](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/340)). Auf bioco.ch erscheinen Kennzeichnung und Kachel erst nach dem nächsten Produktions-Release.
+
+Das Dashboard zeigt allen, die Seiten bearbeiten dürfen, die Kachel «Stand der Seite» mit Umgebung, Zeitpunkt, Commit, Prüfung und Smoke-Test («Kurztest der wichtigsten Seiten»). Sie liest den Marker des letzten erfolgreichen Releases oder Rollbacks. Was der Marker nicht belegt, heisst dort «unbekannt». Bricht ein Release ab, bevor er den Marker aktualisiert, bleibt der frühere Marker stehen. Die Kachel zeigt dann weiter den früheren Stand, auch wenn schon neuer Code installiert ist.
 
 ## Während eines Releases nicht speichern
 
@@ -62,7 +64,6 @@ Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderu
 
 ## Geplant, noch nicht vorhanden
 
-- [#340](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/340): Staging und Produktion in WordPress kennzeichnen
 - [#341](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/341): Mails auf Staging abfangen
 - [#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344): GitHub-Umgebung für Produktion einrichten
 - [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach einem Staging-Release mit geändertem ausgeliefertem Code eine Freigabe anbieten

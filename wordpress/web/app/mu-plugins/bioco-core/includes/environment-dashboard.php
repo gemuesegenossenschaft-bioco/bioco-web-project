@@ -24,9 +24,13 @@ function bioco_environment_dashboard_setup(): void {
 function bioco_environment_release(): array {
     $marker = get_option('bioco_release_marker');
     if (!is_array($marker)) $marker = [];
-    // Only staging markers name their site. One copied from another site proves nothing here.
-    if (array_key_exists('site', $marker) && (!is_string($marker['site'])
-        || bioco_environment_host($marker['site']) !== bioco_environment_host(home_url('/')))) $marker = [];
+    // Staging markers name their site, production markers do not. After a database copy
+    // staging must not present the release of bioco.ch as its own.
+    $environment = bioco_environment();
+    $own = array_key_exists('site', $marker)
+        ? is_string($marker['site']) && bioco_environment_host($marker['site']) === bioco_environment_host(home_url('/'))
+        : $environment === 'production';
+    if (!$own || $environment === 'unclear') $marker = [];
     $commit = fn($value) => is_string($value) && preg_match('/^[0-9a-f]{40}$/D', $value) ? $value : null;
     // The one format the release commands write. Checked first: the parser throws on a null byte.
     $stamp = $marker['timestamp'] ?? null;
