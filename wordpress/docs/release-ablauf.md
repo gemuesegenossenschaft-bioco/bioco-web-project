@@ -50,6 +50,12 @@ Produktion hat einen eigenen Befehl, [`scripts/release-wordpress-production.py`]
 
 Dazu gibt es den [Workflow `Promote WordPress production`](../../.github/workflows/deploy-wordpress-production.yml). Er wird von Hand auf dem Branch `wordpress` gestartet und kann `--containment-evidence` nicht übergeben. Er ist noch nie gelaufen, und seine GitHub-Umgebung hat noch keine Secrets. Über GitHub lässt sich Produktion deshalb heute nicht aktualisieren ([#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344)).
 
+## Stand der Seite in WordPress
+
+Staging ist auf der Login-Seite, in der Admin-Leiste und im Divi-Builder gekennzeichnet ([#340](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/340)). Auf bioco.ch erscheinen Kennzeichnung und Kachel erst nach dem nächsten Produktions-Release.
+
+Das Dashboard zeigt allen, die Seiten bearbeiten dürfen, die Kachel «Stand der Seite» mit Umgebung, Zeitpunkt, Commit, Prüfung und Smoke-Test («Kurztest der wichtigsten Seiten»). Sie liest den Marker des letzten erfolgreichen Releases oder Rollbacks. Was der Marker nicht belegt, heisst dort «unbekannt». Bricht ein Release ab, bevor er den Marker aktualisiert, bleibt der frühere Marker stehen. Die Kachel zeigt dann weiter den früheren Stand, auch wenn schon neuer Code installiert ist.
+
 ## Während eines Releases nicht speichern
 
 Beide Befehle vergleichen vor und nach der Installation einen Fingerabdruck ausgewählter redaktioneller Daten. Erkennen sie eine Änderung, gilt der Release als gescheitert: Der bisherige Release-Marker bleibt stehen, der neue Code kann aber schon installiert sein. Vor dem nächsten Versuch muss jemand den Stand prüfen.
@@ -58,11 +64,9 @@ Der Vergleich erfasst nicht alle Daten und nicht den ganzen Ablauf. Eine Änderu
 
 ## Geplant, noch nicht vorhanden
 
-- [#340](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/340): Staging und Produktion in WordPress kennzeichnen
 - [#341](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/341): Mails auf Staging abfangen
 - [#344](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/344): GitHub-Umgebung für Produktion einrichten
 - [#345](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/345): Nach einem Staging-Release mit geändertem ausgeliefertem Code eine Freigabe anbieten
-- [#346](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/346): Stand der Seite im Dashboard anzeigen
 - [#320](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/320): Staging-Baseline automatisch nachführen
 - [#349](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/349): Abgebrochenes Produktions-Release automatisch zurücksetzen
 - [#350](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/350): Inhalte von bioco.ch auf Knopfdruck nach Staging kopieren
