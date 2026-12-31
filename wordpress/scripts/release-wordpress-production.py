@@ -293,7 +293,7 @@ class AutomaticRollback:
             prod.lease.require()
         except RuntimeError:
             prod.lease, lost = None, True  # Reading stays allowed.
-        same = False
+        same = unread = False
         clarify = any(isinstance(problem, UnreviewedCode) for _, problem in problems)
         try:
             current = prod.manifest()
@@ -309,25 +309,37 @@ class AutomaticRollback:
         except UnreviewedCode as problem:
             code, clarify = 'unbekannt, ' + str(problem).rstrip('.'), True
         except Exception:
+            unread = True
             code = 'unbekannt, der Server liess sich nicht lesen'
         try:
-            marker = (prod.marker(bootstrap=bootstrap) or {}).get('commit') or 'keiner'
+            marker = (prod.marker(bootstrap=True) or {}).get('commit') or 'keiner'
         except Exception:
             marker = 'unbekannt'
-        if not problems:
+        # What is installed now decides, not only the checks before it.
+        if not problems and same and marker == self.baseline_sha:
             result = 'abgeschlossen, Cache, Laufzeitprüfung und Smoke-Test bestanden'
             action = 'Ursache beheben, dann einen neuen Release prüfen und freigeben lassen.'
         else:
-            result = 'gescheitert: ' + ' | '.join(name + (str(problem) or repr(problem)) for name, problem in problems)
+            result = 'gescheitert: ' + (
+                ' | '.join(name + (str(problem) or repr(problem)) for name, problem in problems)
+                or 'Code oder Marker entsprechen am Schluss nicht nachweislich dem vorherigen Stand')
             action = 'bioco.ch sofort prüfen. '
             if lost:
                 result += ' Ohne Sperre hat der Lauf nichts mehr geschrieben.'
                 action += 'Klären, ob ein anderer Release läuft. '
-            action += ('Der Code stimmt; gescheiterte Prüfung klären, vor dem nächsten Release.'
-                       if same and marker in (self.baseline_sha, 'keiner') else
-                       ('Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen. Erst danach '
-                        if clarify else 'Danach ') + 'mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
-                       'statt --package-run-id, zuerst ohne --apply.')
+            manual = ('mit eigener Freigabe von Hand zurücksetzen: gleicher Befehl mit --rollback '
+                      + ('und --bootstrap-baseline ' if marker == 'keiner' else '')
+                      + 'statt --package-run-id, zuerst ohne --apply.')
+            if clarify:
+                action += 'Zuerst klären, woher die unbekannten Dateien im eigenen Code stammen. Erst danach ' + manual
+            elif unread or marker == 'unbekannt':
+                action += 'Zuerst Code und Marker auf dem Server lesen. Weichen sie ab, ' + manual
+            elif marker not in (self.baseline_sha, self.commit, 'keiner'):
+                action += 'Zuerst klären, welcher Lauf den fremden Marker geschrieben hat.'
+            elif same and (marker == self.baseline_sha or marker == 'keiner' and bootstrap):
+                action += 'Der Code stimmt; gescheiterte Prüfung klären, vor dem nächsten Release.'
+            else:
+                action += 'Danach ' + manual
         return '\n'.join([str(error) or repr(error), 'Automatischer Rollback: ' + result,
                           'Installiert: ' + code + '. Release-Marker: ' + marker
                           + '. Datenbank und Inhalte hat der Rollback nicht verändert.',

@@ -73,9 +73,11 @@ class Installation:
 
     def marker(self, *, bootstrap=False):
         """Read the accepted marker; bootstrap also accepts one without a commit, or none (None)."""
-        # WP-CLI also fails when it cannot read. Only a successful search proves an absent option.
-        missing = (' 2>/dev/null || { found=$(wp option list --search=bioco_release_marker --field=option_name) '
-                   '&& [ -z "$found" ] && echo null; }') if bootstrap else ''
+        # WP-CLI also fails when it cannot read, and its list can then be empty without an error.
+        # Only a list that names siteurl, which always exists, proves that the marker is absent.
+        missing = (' 2>/dev/null || { names=$(wp option list --field=option_name) '
+                   '&& echo "$names" | grep -qx siteurl '
+                   '&& ! echo "$names" | grep -qx bioco_release_marker && echo null; }') if bootstrap else ''
         value = json.loads(self.wp('option get bioco_release_marker --format=json' + missing,
                                    label='read release marker'))
         if bootstrap and (value is None or isinstance(value, dict) and value.get('commit') is None):
@@ -94,8 +96,8 @@ class Installation:
 
     def manifest(self):
         prefix = 'cd ' + shlex.quote(self.content) + '; find ' + installed_sources()
-        if self.remote(prefix + ' -type l -print', label='installed code'):
-            raise UnreviewedCode('Symlink in installed owned code.')
+        if self.remote(prefix + ' ! -type f ! -type d -print', label='installed code'):
+            raise UnreviewedCode('Symlink or special file in installed owned code.')
         found = {}
         for line in self.remote(prefix + ' -type f -exec sha256sum {} +', label='installed code').splitlines():
             match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)

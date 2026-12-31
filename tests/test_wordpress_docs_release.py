@@ -115,7 +115,7 @@ case "$*" in
   *) export BIOCO_TEST_HOST={prod_host} TEST_SITE_URL=https://bioco.ch
      # Each test may act right before a command, while the rollback holds its lease.
      case "$last" in
-       *" -type l "*) if [ -f {prod_host}/holder ] && [ -x {tmp_path}/before-check ]; then {tmp_path}/before-check; fi ;;
+       *" ! -type f ! -type d -print") if [ -f {prod_host}/holder ] && [ -x {tmp_path}/before-check ]; then {tmp_path}/before-check; fi ;;
      esac
      case "$last" in *"wp option update"*) export BIOCO_TEST_LEASE_OWNER="$(cat {prod_host}/holder)" ;; esac ;;
 esac
@@ -182,7 +182,7 @@ def test_production_first_release_and_rollback_leave_exactly_the_baseline(produc
 
 
 @pytest.mark.parametrize('command, message', [
-    ('ln -s {outside} {docs}/link', 'Symlink in installed owned code'),
+    ('ln -s {outside} {docs}/link', 'Symlink or special file in installed owned code'),
     ('echo changed > {docs}/bioco-docs.php', 'refuses to remove unreviewed files')], ids=['symlink', 'changed-file'])
 def test_production_rollback_keeps_a_later_plugin_with_unreviewed_content(production, tmp_path, command, message):
     """It appears after the older code is back, just before the directory would go."""

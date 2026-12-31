@@ -171,7 +171,7 @@ if 'wp option get siteurl' in cmd:
  print(url+'\\n'+url)
 elif 'wp option get bioco_release_marker' in cmd:
  print(Path(os.environ['BIOCO_TEST_STAGE_MARKER' if 'stage.test' in target else 'BIOCO_TEST_PROD_MARKER']).read_text())
-elif '-type l' in cmd:
+elif cmd.endswith('! -type f ! -type d -print'):
  link=os.getenv('BIOCO_TEST_SYMLINK','')
  if link and link in target:print('themes/bioco/linked.php')
 elif 'sha256sum' in cmd:
@@ -300,7 +300,7 @@ def test_symlink_in_installed_code_stops_before_production_lease(tmp_path, host,
     env['BIOCO_TEST_SYMLINK'] = host
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
     assert result.returncode == 1, result.stdout
-    assert 'Symlink in installed owned code' in result.stderr
+    assert 'Symlink or special file in installed owned code' in result.stderr
     assert 'flock -n' not in events.read_text() and 'deploy-wp-code.sh' not in events.read_text()
     assert marker.read_text() == before
 

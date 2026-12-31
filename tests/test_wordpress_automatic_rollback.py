@@ -4,6 +4,7 @@ Runs the canonical command, the real deploy tool and real rsync against the fake
 A hook sees every step on production and can act before or after its N-th call.
 """
 import calendar
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -252,7 +254,7 @@ def test_rollback_leaves_unreviewed_code_to_a_person(release, kind):
     release.on('before-runtime-1', f'echo foreign > {foreign}' if kind == 'file' else f'ln -s {release.tmp} {foreign}')
     result = release.run()
     assert result.returncode == 1 and 'Automatischer Rollback: gescheitert' in result.stderr
-    assert ('themes/bioco/foreign.php' if kind == 'file' else 'Symlink in installed owned code') in result.stderr
+    assert ('themes/bioco/foreign.php' if kind == 'file' else 'Symlink or special file in installed owned code') in result.stderr
     assert 'Zuerst klären, woher die unbekannten Dateien' in result.stderr
     assert result.stderr.index('Zuerst klären') < result.stderr.index('--rollback')
     assert os.path.lexists(foreign) and 'sync-10' not in release.log()
@@ -296,6 +298,76 @@ def test_failed_bootstrap_read_is_not_an_absent_marker(release):
         '#!/bin/sh', '#!/bin/sh\ncase "$BIOCO_TEST_HOST:$*" in */prod:"option get bioco"*|*/prod:"option list"*) exit 1;; esac', 1))
     refused = release.run(bootstrap=True)
     assert refused.returncode == 1 and 'read release marker' in refused.stderr
+    assert not (release.host / 'lock').exists()
+
+
+def test_empty_option_list_is_not_an_absent_marker(release):
+    (release.host / 'marker.json').unlink()
+    release.review.write_text(json.dumps(json.loads(release.review.read_text()) | {'bootstrap_baseline': True}))
+    release.env['TEST_FAIL_OPTION_LIST'] = '1'
+    refused = release.run(apply=False, bootstrap=True)
+    assert refused.returncode == 1 and 'read release marker' in refused.stderr
+
+
+def test_change_after_the_last_check_is_not_reported_as_complete(release):
+    core = Path(release.env['BIOCO_PROD_CONTENT']) / 'mu-plugins/bioco-core/owned.txt'
+    release.on('before-smoke-1', 'exit 1')
+    # The last read, after the rollback marker was written.
+    release.on('before-manifest-7', f'echo later > {core}')
+    result = release.run()
+    assert 'manifest-8' not in release.log()
+    assert result.returncode == 1 and 'Automatischer Rollback: gescheitert' in result.stderr, result.stderr
+    assert 'gemischter Code' in result.stderr and 'abgeschlossen' not in result.stderr
+
+
+OLD, NEW = 'a' * 40, 'b' * 40
+
+
+def fail():
+    raise RuntimeError('unreadable')
+
+
+@pytest.mark.parametrize('marker', [OLD, NEW, 'c' * 40, 'keiner', 'unbekannt'])
+@pytest.mark.parametrize('code', ['vorheriger', 'neuer', 'gemischter', 'unbekannt'])
+@pytest.mark.parametrize('failed', [False, True])
+def test_final_state_decides_the_whole_report(monkeypatch, code, marker, failed):
+    scripts = Path(__file__).parents[1] / 'wordpress/scripts'
+    monkeypatch.syspath_prepend(str(scripts))
+    spec = importlib.util.spec_from_file_location('release_production', scripts / 'release-wordpress-production.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    baseline, candidate = {'a.php': '1', 'b.php': '1'}, {'a.php': '2', 'b.php': '2'}
+    installed_code = {'vorheriger': baseline, 'neuer': candidate, 'gemischter': {'a.php': '1', 'b.php': '2'}}
+    recovery = module.AutomaticRollback.__new__(module.AutomaticRollback)
+    recovery.commit, recovery.baseline_sha = NEW, OLD
+    recovery.baseline, recovery.candidate = baseline, candidate
+    recovery.prod = SimpleNamespace(
+        lease=SimpleNamespace(require=lambda: None),
+        manifest=lambda: installed_code[code] if code in installed_code else fail(),
+        marker=lambda bootstrap: fail() if marker == 'unbekannt' else None if marker == 'keiner' else {'commit': marker})
+    problems = [('smoke: ', RuntimeError('failed'))] if failed else []
+    report = recovery.report(RuntimeError('cause'), problems, bootstrap=False)
+    action = report.split('Nächster Schritt: ')[1]
+    complete = code == 'vorheriger' and marker == OLD and not failed
+    assert ('Rollback: abgeschlossen' in report) == complete
+    assert ('neuen Release' in action) == complete
+    assert ('Rollback: gescheitert' in report) != complete
+    assert 'Installiert: ' + code in report and 'Release-Marker: ' + marker in report
+    if complete:
+        return
+    assert ('auf dem Server lesen' in action) == ('unbekannt' in (code, marker))
+    if 'unbekannt' not in (code, marker):
+        assert ('fremden Marker' in action) == (marker == 'c' * 40)
+        assert ('Der Code stimmt' in action) == (code == 'vorheriger' and marker == OLD)
+        assert ('--rollback' in action) == (marker != 'c' * 40 and (code, marker) != ('vorheriger', OLD))
+        assert ('--bootstrap-baseline' in action) == (marker == 'keiner')
+
+
+def test_special_file_in_owned_code_stops_like_a_symlink(release):
+    pipe = Path(release.env['BIOCO_PROD_CONTENT']) / 'themes/bioco/pipe'
+    os.mkfifo(pipe)
+    result = release.run()
+    assert result.returncode == 1 and 'special file in installed owned code' in result.stderr
     assert not (release.host / 'lock').exists()
 
 

@@ -12,7 +12,7 @@ The public site already serves WordPress. This route promotes owned code after a
 
 Both entry points use one implementation for the SSH connection, identity, marker, installed manifest and editorial fingerprint (`wordpress_installation.py`), source identity (`wordpress_release.py`) and the server lease (`wordpress_staging_lease.py`). Each entry point still fixes its own site and names its own credential variables. `Installation` has no default credential set, so a missing production variable stops the command and never selects another target.
 
-Production therefore follows two staging rules. A symlink in installed owned code stops the command, also for rollback. While the lease is held, every remote call and local step is cancelled as soon as the lease is lost, and the marker is written through the locked session itself (see ADR 0009).
+Production therefore follows two staging rules. A symlink or special file, such as a pipe, in installed owned code stops the command, also for rollback. While the lease is held, every remote call and local step is cancelled as soon as the lease is lost, and the marker is written through the locked session itself (see ADR 0009).
 
 Manifests come from Git objects. The production manifest leaves out the names that `deploy-wp-code.sh` never copies (such as `*.log` and `.env`), so an accepted baseline that contains them stays available for rollback. An owned `.gitignore` is refused, because rsync would apply its rules during the sync. New candidates must still pass the stricter staging package rules.
 
@@ -37,7 +37,7 @@ If anything fails once the code sync has started, the same run restores the acce
 - **Marker.** Once the code is back, the run always writes the previous marker again and then reads it, so that marker and code agree even if a later check fails. It does not read first: a marker that cannot be read is unknown, not absent. A marker command without an answer may still run on the server; the old marker is queued behind it in the same session. After cache reset, runtime verification, smoke test and a final code check, it writes the same rollback marker as the manual path, with `rolled_back_from` and `timestamp`. That marker is a valid baseline for the next release.
 - **Edits after the last fingerprint.** An edit saved between the last comparison and the marker write does not trigger the rollback. This is intended: the edit stays and the installed code has passed every check.
 - **All checks run.** One failed check does not skip the others, so a failing object cache flush cannot prevent the web cache reset. Any failure makes the rollback count as failed.
-- **Result.** The run always exits with an error. It names the failure, the installed code, the marker and the next step.
+- **Result.** The run always exits with an error. It names the failure, the installed code, the marker and the next step. Code and marker are read once more at the end. Unless both are proven to be the previous ones, the rollback counts as failed, even if every check passed.
 
 SIGINT, SIGTERM and SIGHUP take the same path. A signal acts at the next lease check or while waiting for an answer of the locked session, never while a worker is being started or stopped, and further signals do not interrupt the rollback. The limit is the time left: GitHub ends a cancelled or timed-out step about 10 seconds after the first signal, and only the first process of the step receives it, hence `exec` in the workflow. After SIGKILL or a lost machine, mixed code can remain and the manual rollback is needed.
 

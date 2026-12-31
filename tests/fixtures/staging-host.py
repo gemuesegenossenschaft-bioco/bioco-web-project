@@ -176,9 +176,10 @@ if mode == 'wp':
         if not (host / 'marker.json').exists():
             raise SystemExit("Error: Could not get 'bioco_release_marker' option. Does it exist?")
         print((host / 'marker.json').read_text())
-    elif args[:3] == ['option', 'list', '--search=bioco_release_marker']:
-        if (host / 'marker.json').exists():
-            print('bioco_release_marker')
+    elif args == ['option', 'list', '--field=option_name']:
+        # After an SQL error WP-CLI prints nothing and still exits with 0.
+        if not os.environ.get('TEST_FAIL_OPTION_LIST'):
+            print('siteurl\nhome' + ('\nbioco_release_marker' if (host / 'marker.json').exists() else ''))
     elif args[:3] == ['option', 'update', 'bioco_release_marker']:
         # Publication must run inside the dedicated holder session.
         assert os.getppid() != 1
