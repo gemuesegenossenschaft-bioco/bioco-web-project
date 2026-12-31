@@ -200,6 +200,7 @@
     {"id": "hook:wp_after_insert_post:bioco_docs_first_version", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/history.php", "owner": "not_visible"},
     {"id": "hook:wp_authenticate_user:closure(mu-plugins/bioco-core/includes/security.php)", "kind": "hook", "source": "mu-plugins/bioco-core/includes/security.php", "fingerprint": "bb6a41a52b0c", "owner": "not_visible"},
     {"id": "hook:wp_bioco_doc_revisions_to_keep:bioco_docs_keep_all_versions", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/history.php", "owner": "not_visible"},
+    {"id": "hook:wp_dashboard_setup:bioco_environment_dashboard_setup", "kind": "hook", "source": "mu-plugins/bioco-core/includes/environment-dashboard.php", "owner": "not_visible"},
     {"id": "hook:wp_enqueue_scripts:bioco_core_enqueue_block_assets", "kind": "hook", "source": "mu-plugins/bioco-core/bioco-core.php", "owner": "not_visible"},
     {"id": "hook:wp_enqueue_scripts:bioco_core_enqueue_matomo", "kind": "hook", "source": "mu-plugins/bioco-core/includes/matomo.php", "owner": "not_visible"},
     {"id": "hook:wp_enqueue_scripts:bioco_core_enqueue_shell_style", "kind": "hook", "source": "mu-plugins/bioco-core/bioco-core.php", "owner": "not_visible"},

@@ -26,9 +26,10 @@
 if (!defined('ABSPATH')) exit;
 
 $bioco_mu_plugins = [
-    // Parts of bioco-core, listed so that a missing file is reported. The badge needs the module before it.
+    // Parts of bioco-core, listed so that a missing file is reported. Each part needs the ones before it.
     'bioco-core/includes/environment.php',
     'bioco-core/includes/environment-badge.php',
+    'bioco-core/includes/environment-dashboard.php',
     'bioco-core/bioco-core.php',
     'bioco-content/bioco-content.php',
     'bioco-forms/bioco-forms.php',
