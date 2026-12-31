@@ -250,10 +250,11 @@ function bioco_import_timeline_ranges(string $content): array {
     $ranges = []; $depth = $start = 0;
     foreach ($matches as $match) {
         [$text, $offset] = $match[0];
-        $closer = ($match['closer'][0] ?? '') === '/';
+        // Like WordPress, a self-closing delimiter never closes another block.
+        $void = ($match['void'][0] ?? '') === '/';
+        $closer = !$void && ($match['closer'][0] ?? '') === '/';
         if (!$closer && $depth === 0) $start = $offset;
-        if ($closer) $depth--;
-        elseif (($match['void'][0] ?? '') !== '/') $depth++;
+        if (!$void) $depth += $closer ? -1 : 1;
         if ($depth < 0) break;
         if ($depth === 0) $ranges[] = [$start, $offset + strlen($text) - $start];
     }
@@ -261,15 +262,28 @@ function bioco_import_timeline_ranges(string $content): array {
     return $ranges;
 }
 
+/** The outer Divi sections as WordPress reads the page. */
+function bioco_import_timeline_outer(array $blocks): array {
+    $sections = [];
+    foreach ($blocks as $block) {
+        array_push($sections, ...($block['blockName'] === 'divi/section' ? [$block] : bioco_import_timeline_outer($block['innerBlocks'])));
+    }
+    return $sections;
+}
+
 /** The only timeline section of a page as [start, length, block]. Anything else stops the page. */
 function bioco_import_timeline_find(string $content): array {
-    $found = []; $outside = ''; $end = 0;
+    $found = $sections = []; $outside = ''; $end = 0;
     foreach (bioco_import_timeline_ranges($content) as [$start, $length]) {
         $outside .= substr($content, $end, $start - $end);
         $end = $start + $length;
         $blocks = parse_blocks(substr($content, $start, $length));
-        if (count($blocks) !== 1 || $blocks[0]['blockName'] !== 'divi/section') throw new RuntimeException('Cannot read the page blocks.');
+        array_push($sections, ...$blocks);
         if (bioco_import_timeline_marked($blocks)) $found[] = [$start, $length, $blocks[0]];
+    }
+    $canonical = static fn(array $blocks): array => array_map('bioco_import_timeline_canonical', $blocks);
+    if ($canonical($sections) !== $canonical(bioco_import_timeline_outer(parse_blocks($content)))) {
+        throw new RuntimeException('Die Blöcke der Seite sind beschädigt. Von Hand in Divi umstellen.');
     }
     if (bioco_import_timeline_marked(parse_blocks($outside . substr($content, $end)))) {
         throw new RuntimeException('Teile einer Timeline liegen ausserhalb eines Abschnitts. Von Hand in Divi umstellen.');

@@ -507,6 +507,13 @@ def test_unbalanced_sections_are_refused(damage):
         assert 'verschachtelt' in result['error'] and result['content'] == content
 
 
+@pytest.mark.parametrize('damage', ['<!-- /wp:html -->', '<!-- /wp:divi/row -->'])
+def test_a_section_wordpress_does_not_read_as_one_is_refused(damage):
+    content = damage + raw(SAVED)
+    result = command(APPLY, content=content)
+    assert 'beschädigt' in result['error'] and result['content'] == content
+
+
 def recorded(tree, storage=None):
     """The command with this very state added to the known ones, as a pull request would."""
     prints = dict(line.split(': ') for line in command({'post': '34'}, (tree,), storage=storage)['log'][:4])
