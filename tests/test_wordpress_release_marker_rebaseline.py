@@ -430,7 +430,7 @@ def assert_private(case, result, *secrets):
     ('SELECT option_value#1', 'Remote step failed: read release marker (exit status 255)'),
     ('SELECT option_value#2', 'Remote step failed: read release marker (exit status 255)'),
     ('SELECT option_value#3', 'Write outcome is unknown'),
-    ('-type l -print#1', 'Remote step failed: installed code (exit status 255)'),
+    ('! -type d -print#1', 'Remote step failed: installed code (exit status 255)'),
     ('option get siteurl#1', 'Remote step failed: site identity (exit status 255)'),
     ('cat > #1', 'Remote step failed: save prior marker (exit status 255)')])
 def test_disconnect_after_output_leaks_nothing(tmp_path, disconnect, message):
