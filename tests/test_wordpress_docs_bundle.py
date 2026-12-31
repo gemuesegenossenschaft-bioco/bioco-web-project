@@ -1,4 +1,4 @@
-"""The local tool that turns a Markdown checkout into one import bundle (#357)."""
+"""The local tool that turns a Markdown checkout into one import bundle (#357). See tests/README.md."""
 from pathlib import Path
 import re
 
@@ -520,6 +520,19 @@ def test_old_version_beyond_the_limits_of_the_import_stops_with_its_commit(sourc
     assert result.returncode != 0 and 'index.md' in result.stderr and commit[:7] in result.stderr and not source.bundle.exists()
 
 
+@pytest.mark.parametrize('length, works', [(198, True), (199, False)])
+def test_former_address_beyond_the_limit_of_the_import_stops(source, length, works):
+    source.history()
+    source.git('mv', 'docs/index.md', f'docs/{"a" * length}.md')
+    source.commit('2026-02-01T00:00:00+01:00')
+    source.git('mv', f'docs/{"a" * length}.md', 'docs/index.md')
+    source.commit('2026-02-02T00:00:00+01:00')
+    if works:
+        assert f'/{"a" * length}/' in pages(source.build())['start']['old_paths']
+    else:
+        refused(source, 'index.md', f'/{"a" * length}/', '200')
+
+
 def test_section_with_the_anchor_of_a_title_stays_reachable(source):
     source.history()  # the title was "Start" until now
     source.write('index.md', '# Neu\n\n[Abschnitt](#start) [Titel](#neu)\n\n## Start\n\nText\n')
@@ -528,8 +541,7 @@ def test_section_with_the_anchor_of_a_title_stays_reachable(source):
     built = pages(source.build())
     assert 'href="#start">Abschnitt' in built['start']['content'] and f'href="#{TOP}">Titel' in built['start']['content']
     assert 'href="bioco-doc:start#start">Dort' in built['regeln']['content'] and f'href="bioco-doc:start#{TOP}">Oben' in built['regeln']['content']
-    template = (Path(__file__).resolve().parents[1] / 'wordpress/web/app/mu-plugins/bioco-docs/template.php').read_text()
-    assert f'<main id="{TOP}">' in template and convert(source, '# A\n\n## Inhalt\n').count(f'id="{TOP}"') == 0
+    assert convert(source, '# A\n\n## Inhalt\n').count(f'id="{TOP}"') == 0
 
 
 def test_links_to_the_title_lead_to_the_top_of_the_page(source):

@@ -323,7 +323,7 @@ function bioco_docs_import_create(array $page, array $plan): void {
 function bioco_docs_import_update(array $page, array $plan): void {
     $id = $plan['id'];
     // Dates are fixed once. By its date a repetition recognises an incomplete version.
-    $dates = bioco_docs_import_dates($id, $page, $plan['versions'], $plan['record']['pending']['dates'] ?? []);
+    $dates = bioco_docs_import_dates($id, $page, $plan['versions'], $plan['record']['pending'] ?? []);
     $before = bioco_docs_import_digest($plan['state']);
     bioco_docs_import_write_meta($id, BIOCO_DOCS_IMPORT, ['fields' => $before,
         'pending' => ['fields' => bioco_docs_import_digest($page['state']), 'dates' => $dates]]);
@@ -347,11 +347,12 @@ function bioco_docs_import_update(array $page, array $plan): void {
  * Dates of the new versions by position, and of the page. WordPress sorts versions by date,
  * so each one is later than all before it, even if a commit is older than the last import.
  */
-function bioco_docs_import_dates(int $page_id, array $page, array $versions, array $known = []): array {
+function bioco_docs_import_dates(int $page_id, array $page, array $versions, array $pending = []): array {
     global $wpdb;
     $last = (string) $wpdb->get_var($wpdb->prepare(
         "SELECT MAX(post_date_gmt) FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'revision'", $page_id));
     $after = static fn(string $gmt, string $last) => $last !== '' && $gmt <= $last ? gmdate('Y-m-d H:i:s', strtotime($last . ' +0000') + 1) : $gmt;
+    $known = $pending['dates'] ?? [];
     $dates = $known['versions'] ?? [];
     foreach ($versions as $position => $version) {
         $dates[$position] ??= $after($version['gmt'], $last);
@@ -359,8 +360,10 @@ function bioco_docs_import_dates(int $page_id, array $page, array $versions, arr
     }
     // If the page is exactly the last version from Git, it also has its date.
     $from_git = $versions && bioco_docs_import_git_state($page, end($versions)) === $page['state'];
-    // A newer bundle can bring versions that the interrupted import did not know. The page is later than they are.
-    $page_date = array_diff_key($versions, $known['versions'] ?? []) ? null : $known['page'] ?? null;
+    // The interrupted import keeps its page date only for the same page and versions. A newer bundle
+    // can bring others, and the last version may already exist with that date.
+    $same = ($pending['fields'] ?? null) === bioco_docs_import_digest($page['state']) && !array_diff_key($versions, $known['versions'] ?? []);
+    $page_date = $same ? $known['page'] ?? null : null;
     return ['versions' => $dates, 'page' => $page_date ?? ($from_git ? end($dates) : $after(current_time('mysql', true), $last))];
 }
 

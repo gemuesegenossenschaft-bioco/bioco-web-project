@@ -42,10 +42,16 @@ function bioco_docs_import_stored_bundle(): ?array {
     return $json === false ? null : ['sum' => $stored['sum'], 'json' => $json];
 }
 
-/** Removes the bundle that a person has seen, and not a newer one from another tab. */
-function bioco_docs_import_discard(string $sum): void {
+/**
+ * Removes the bundle that a person has seen, and not a newer one from another tab. An upload
+ * takes the same lock, so none arrives between the check and the removal.
+ */
+function bioco_docs_import_discard(string $sum): bool {
+    if (!bioco_docs_lock()) return false;
     wp_cache_delete('_transient_bioco_docs_import_' . get_current_user_id(), 'options');
     if ((bioco_docs_import_stored_bundle()['sum'] ?? '') === $sum) bioco_docs_import_store(null);
+    bioco_docs_lock(null);
+    return true;
 }
 
 function bioco_docs_import_limit(): string {
@@ -68,7 +74,9 @@ function bioco_docs_import_handle(): void {
         if (!current_user_can('manage_options')) wp_die('Nur Administratoren importieren.', '', ['response' => 403]);
         $step = sanitize_key($_POST['schritt'] ?? '');
         if ($step === 'vorschau') bioco_docs_import_receive();
-        if ($step === 'verwerfen') bioco_docs_import_discard((string) wp_unslash($_POST['pruefsumme'] ?? ''));
+        if ($step === 'verwerfen' && !bioco_docs_import_discard((string) wp_unslash($_POST['pruefsumme'] ?? ''))) {
+            bioco_docs_import_message(['error' => 'Gerade läuft ein Import. Das Paket ist noch da. Bitte später nochmals verwerfen.']);
+        }
         if ($step === 'import') bioco_docs_import_run();
     }
     wp_safe_redirect(bioco_docs_import_address());
@@ -77,6 +85,15 @@ function bioco_docs_import_handle(): void {
 
 function bioco_docs_import_receive(): void {
     $file = $_FILES['paket'] ?? null;
+    if (!bioco_docs_lock()) {
+        bioco_docs_import_message(['error' => 'Gerade läuft ein Import. Das Paket wurde nicht angenommen. Bitte später nochmals hochladen.']);
+        return;
+    }
+    bioco_docs_import_take($file);
+    bioco_docs_lock(null);
+}
+
+function bioco_docs_import_take($file): void {
     bioco_docs_import_store(null);
     if (!is_array($file) || !is_string($file['tmp_name'] ?? null) || ($file['error'] ?? 1) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
         bioco_docs_import_message(['error' => 'Es wurde keine Datei empfangen. Erlaubt sind ' . bioco_docs_import_limit() . '.']);
@@ -98,8 +115,11 @@ function bioco_docs_import_run(): void {
     $bundle = bioco_docs_import_read($stored['json']);
     try {
         if (is_wp_error($bundle)) throw new RuntimeException($bundle->get_error_message());
-        bioco_docs_import_message(['rows' => bioco_docs_import_apply($bundle)]);
-        bioco_docs_import_discard($stored['sum']);
+        $rows = bioco_docs_import_apply($bundle);
+        bioco_docs_import_message(['rows' => $rows]);
+        if (!bioco_docs_import_discard($stored['sum'])) {
+            bioco_docs_import_message(['rows' => $rows, 'error' => 'Das Paket konnte nicht entfernt werden. Bitte die Seite neu laden und es verwerfen.']);
+        }
     } catch (RuntimeException $error) {
         bioco_docs_import_message(['error' => $error->getMessage()]);
     }
@@ -116,7 +136,7 @@ function bioco_docs_import_screen(): void {
     if (isset($message['rows'])) {
         $count = bioco_docs_import_count($message['rows']);
         $bad = ($count['fehler'] ?? 0) + ($count['konflikt'] ?? 0);
-        echo '<div class="notice notice-' . ($bad ? 'warning' : 'success') . '"><p>Import abgeschlossen: ' . esc_html(bioco_docs_import_summary($message['rows'])) . '. Das Paket wurde entfernt.</p></div>';
+        echo '<div class="notice notice-' . ($bad ? 'warning' : 'success') . '"><p>Import abgeschlossen: ' . esc_html(bioco_docs_import_summary($message['rows'])) . (isset($message['error']) ? '.' : '. Das Paket wurde entfernt.') . '</p></div>';
         bioco_docs_import_table($message['rows'], true);
     } elseif (is_array($bundle)) {
         bioco_docs_import_show_preview($bundle, $stored['sum']);

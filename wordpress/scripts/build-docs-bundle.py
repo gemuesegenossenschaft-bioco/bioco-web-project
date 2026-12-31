@@ -634,6 +634,9 @@ def build(root, mapping, notes, without_history=False):
         # An address belongs to one page: the present one, otherwise the first in the mapping.
         page['old_paths'] = [path for path in page['old_paths']
                              if current.get(path, page['slug']) == page['slug'] and owner.setdefault(path, page['slug']) == page['slug']]
+        for path in page['old_paths']:
+            if len(path) > LONGEST:
+                raise Problem(f'{names[page["slug"]]}: Die frühere Adresse {path} ist länger als {LONGEST} Zeichen. So weist WordPress das Paket ab.')
     for path in sorted(files):
         if path.endswith('.md') and path not in mapped:
             notes.append('Nicht in der Zuordnung: ' + path)

@@ -154,6 +154,7 @@ def test_reading_view_shows_blocks_links_and_archive_notice(site, source):
     apply(site.client('administrator'), source.build())
     reader = site.client('subscriber')
     rules = reader.get(f'/dokumentation/{source.tag}-regeln/').text
+    assert rules.count('id="seitenanfang"') == 1 and '<main id="seitenanfang">' in rules, 'links to a title lead here'
     article = rules.split('<article>')[1].split('</article>')[0]
     assert '<script' not in article and '&lt;script&gt;' in article
     assert 'hinweis hinweis-warning' in article and '☑ erledigt' in article and 'id="die-regel"' in article
@@ -382,6 +383,74 @@ def test_import_removes_only_its_own_bundle(site, source, tmp_path):
     # The page of the first tab discards only what it shows.
     assert admin.request('POST', SCREEN, data | {'schritt': 'verwerfen'}).status == 302 and stored_bundles(site) == 1
     assert admin.request('POST', SCREEN, data | {'schritt': 'verwerfen', 'pruefsumme': field(html, 'pruefsumme')}).status == 302 and stored_bundles(site) == 0
+
+
+def test_upload_while_another_tab_discards_is_kept(site, source):
+    admin, other = site.client('administrator'), site.client('administrator')
+    html = preview(admin, source.build())
+    data = {'pruefsumme': field(html, 'pruefsumme'), '_wpnonce': re.findall(r'name="_wpnonce" value="(\w+)"', html)[0], 'schritt': 'verwerfen'}
+    marker = site.root.parent / 'prueft'
+    hook = site.content / 'mu-plugins/zz-pause.php'
+    # After the check and before the deletion.
+    hook.write_text(f"""<?php add_action('delete_transient_bioco_docs_import_1', function () {{
+        if (($_POST['schritt'] ?? '') === 'verwerfen') {{ touch('{marker}'); sleep(3); }} }});""")
+    try:
+        discard = threading.Thread(target=admin.request, args=('POST', SCREEN, data))
+        discard.start()
+        while not marker.exists():
+            time.sleep(0.05)
+        upload(other, source.build() | {'x': 1})
+        discard.join()
+    finally:
+        hook.unlink()
+    assert stored_bundles(site) == 1 and field(admin.get(SCREEN).text, 'pruefsumme') != data['pruefsumme']
+    assert 'bioco_docs_import_expire' in site.sql("SELECT option_value v FROM wp_options WHERE option_name = 'cron'")[0]['v']
+
+
+def test_upload_and_discard_wait_for_a_running_import_and_say_so(site, source, tmp_path):
+    admin = site.client('administrator')
+    html = preview(admin, source.build())
+    data = {'pruefsumme': field(html, 'pruefsumme'), '_wpnonce': re.findall(r'name="_wpnonce" value="(\w+)"', html)[0], 'schritt': 'verwerfen'}
+    running = Background(site, tmp_path, 'bioco_docs_lock(); $pause(0);').wait()
+    try:
+        admin.request('POST', SCREEN, data)
+        discarded = admin.get(SCREEN).text
+        uploaded = preview(admin, source.build() | {'x': 1})
+    finally:
+        running.finish()
+    assert 'Bitte später nochmals verwerfen.' in discarded and 'Bitte später nochmals hochladen.' in uploaded
+    assert field(discarded, 'pruefsumme') == field(uploaded, 'pruefsumme') == data['pruefsumme']
+    admin.request('POST', SCREEN, data)
+    assert stored_bundles(site) == 0
+
+
+@pytest.mark.parametrize('git', [False, True])
+def test_newer_settings_after_an_interruption_become_their_own_version(site, source, git):
+    """The interrupted import had finished its last version, only its note was still open."""
+    admin = site.client('administrator')
+    apply(admin, source.build())
+    page = page_id(site, source, 'giessplan')
+    before = versions(site, page)
+    if git:
+        next_edition(source)
+    else:
+        source.mapping.write_text(source.mapping.read_text().replace('order = 2', 'order = 20'))
+        source.build()
+    assert site.php(IMPORT % json.dumps(str(source.bundle)) + """
+        add_filter('query', function ($sql) {
+            if (preg_match('/^UPDATE `wp_postmeta`.*_bioco_doc_import/s', $sql) && !str_contains($sql, 'pending')) { echo 'UNTERBROCHEN'; exit; }
+            return $sql;
+        });
+        bioco_docs_import_apply($bundle);""") == 'UNTERBROCHEN'
+    middle = versions(site, page)
+    assert len(middle) == len(before) + 1 + git and middle[-1]['meta']['_bioco_doc_order'] == '20'
+    source.mapping.write_text(source.mapping.read_text().replace('order = 20', 'order = 30'))
+    assert actions(apply(admin, source.build()))['giessplan'] == 'aktualisiert'
+    after = versions(site, page)
+    assert after[:-1] == middle and after[-1]['meta']['_bioco_doc_order'] == '30'
+    assert len({entry['date'] for entry in after}) == len(after) and unfinished_rows(site, page) == []
+    everything_before = rows_of(site, [page])
+    assert actions(apply(admin, source.build()))['giessplan'] == 'unverändert' and rows_of(site, [page]) == everything_before
 
 
 def test_form_names_the_limit_that_applies(site):
