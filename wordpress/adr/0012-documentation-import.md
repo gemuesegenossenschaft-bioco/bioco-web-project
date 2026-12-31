@@ -49,7 +49,9 @@ Status: accepted for #357 (parent #354). Extends ADR 0011. How to use it:
 - **Saving and importing exclude each other** with one lock of the database connection
   (`lock.php`). Every save, trash, restore and deletion takes it before its first write, waits up
   to ten seconds and otherwise changes nothing. A save that read the page before an import and
-  writes it back afterwards is refused, too.
+  writes it back afterwards is refused, too. On the import screen, upload, import and discard
+  take the lock before they read the waiting bundle, so an import never uses one that another
+  tab has replaced or removed.
 - **A lost connection ends the request.** The lock is gone with it. WordPress would connect again
   and repeat the write, so requests that have the lock are not allowed to reconnect.
 - **No transactions.** Staging uses MyISAM. A new page stays an automatic draft until its

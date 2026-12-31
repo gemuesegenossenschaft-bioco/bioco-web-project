@@ -424,6 +424,84 @@ def test_upload_and_discard_wait_for_a_running_import_and_say_so(site, source, t
     assert stored_bundles(site) == 0
 
 
+def confirm(html, step='import'):
+    return {'schritt': step, 'pruefsumme': field(html, 'pruefsumme'), '_wpnonce': re.findall(r'name="_wpnonce" value="(\w+)"', html)[0]}
+
+
+@pytest.mark.parametrize('meanwhile', ['imported', 'replaced', 'discarded'])
+def test_waiting_import_does_not_use_a_bundle_that_is_gone(site, source, tmp_path, meanwhile):
+    admin = site.client('administrator')
+    if meanwhile != 'discarded':
+        apply(admin, source.build())
+        source.mapping.write_text(source.mapping.read_text().replace('order = 2', 'order = 20'))
+    data = confirm(preview(admin, source.build()))
+    source.mapping.write_text(source.mapping.read_text().replace('order = 20', 'order = 30'))
+    source.build()
+    # The other tab has the lock, and the older request already waits for it.
+    code = {'imported': 'bioco_docs_import_store(null); bioco_docs_import_apply($bundle);',
+            'replaced': f"bioco_docs_import_store(file_get_contents('{source.bundle}'));", 'discarded': 'bioco_docs_import_store(null);'}[meanwhile]
+    other = Background(site, tmp_path, IMPORT % json.dumps(str(source.bundle)) + 'bioco_docs_lock(); $pause(0);' + code).wait()
+    older = threading.Thread(target=admin.request, args=('POST', SCREEN, data))
+    older.start()
+    time.sleep(1.5)
+    assert older.is_alive()
+    assert other.finish() == ''
+    older.join()
+    after = everything(site, source)
+    html = admin.get(SCREEN).text
+    assert 'Es wurde nichts importiert. Bitte eine neue Vorschau erstellen.' in html and 'Import abgeschlossen' not in html
+    assert everything(site, source) == after
+    if meanwhile == 'discarded':
+        assert after == [] and stored_bundles(site) == 0
+        return
+    page = page_id(site, source, 'giessplan')
+    assert versions(site, page)[-1]['meta']['_bioco_doc_order'] == {'imported': '30', 'replaced': '2'}[meanwhile]
+    if meanwhile == 'replaced':
+        assert field(html, 'pruefsumme') != data['pruefsumme']
+        admin.request('POST', SCREEN, confirm(html))
+        assert versions(site, page)[-1]['meta']['_bioco_doc_order'] == '30'
+
+
+@pytest.mark.parametrize('end', ['success', 'refusal', 'error', 'fatal'])
+def test_lock_is_kept_for_the_whole_import_and_released_at_its_end(site, source, end):
+    admin = site.client('administrator')
+    data = confirm(preview(admin, source.build()))
+    if end == 'refusal':
+        data['pruefsumme'] = '0' * 64
+    log = site.root.parent / f'sperre-{uuid.uuid4().hex}'
+    hook = site.content / 'mu-plugins/zz-lock.php'
+    failure = {'error': "throw new RuntimeException('Absicht');", 'fatal': "throw new Error('Absicht');"}.get(end, '')
+    # Asked on the same connection: it would lose the lock at the end of the request anyway.
+    hook.write_text("""<?php
+        function zz_lock($when) { global $wpdb; file_put_contents('%s', $when . ' '
+            . $wpdb->get_var("SELECT IF(IS_USED_LOCK('" . bioco_docs_lock_name() . "') = CONNECTION_ID(), 'held', 'free')")
+            . ($wpdb->reconnect_retries ? ' reconnects' : ' stays') . "\\n", FILE_APPEND); }
+        if (($_POST['schritt'] ?? '') === 'import') {
+            add_filter('pre_transient_bioco_docs_import_1', function ($value) { zz_lock('read'); return $value; });
+            add_action('delete_transient_bioco_docs_import_1', function () { zz_lock('remove'); });
+            add_filter('query', function ($sql) {
+                if (str_contains($sql, 'BINARY m.meta_value')) { %s }
+                return $sql;
+            });
+            add_action('shutdown', function () { zz_lock('end'); });
+        }""" % (log, failure))
+    try:
+        response = admin.request('POST', SCREEN, data)
+    finally:
+        hook.unlink()
+    seen = log.read_text().splitlines()
+    assert seen[0] == 'read held stays' and seen[-1] == 'end free reconnects'
+    assert ('remove held stays' in seen) == (end == 'success') and stored_bundles(site) == (end != 'success')
+    assert response.status == (500 if end == 'fatal' else 302)
+    assert len(everything(site, source)) == (3 if end == 'success' else 0)
+    if end == 'error':
+        assert 'Absicht' in admin.get(SCREEN).text
+    if end == 'fatal':
+        errors = site.root.parent / 'debug.log'
+        assert 'Absicht' in errors.read_text()
+        errors.unlink()
+
+
 @pytest.mark.parametrize('git', [False, True])
 def test_newer_settings_after_an_interruption_become_their_own_version(site, source, git):
     """The interrupted import had finished its last version, only its note was still open."""
@@ -1144,8 +1222,8 @@ def test_version_that_is_not_finished_as_told_stays_unfinished(site, source, set
     assert actions(apply(site.client('administrator'), source.build()))['giessplan'] == 'aktualisiert' and unfinished_rows(site, page) == []
 
 
-def test_command_line_previews_by_default_and_needs_an_administrator(site, source):
-    def command(flags, user='administrator'):
+def test_command_line_previews_by_default_and_needs_an_administrator(site, source, tmp_path):
+    def command(flags, user='administrator', after=''):
         return site.php('''
             class WP_CLI {
                 static function log($text) { echo $text, "\\n"; }
@@ -1153,13 +1231,20 @@ def test_command_line_previews_by_default_and_needs_an_administrator(site, sourc
                 static function error($text) { echo 'Error: ', $text, "\\n"; exit; }
             }
             if ('%s') wp_set_current_user(get_user_by('login', '%s')->ID);
-            bioco_docs_import_command(['%s'], json_decode('%s', true));
-        ''' % (user, user, source.bundle, json.dumps(flags)))
+            bioco_docs_import_command(['%s'], json_decode('%s', true)); %s
+        ''' % (user, user, source.bundle, json.dumps(flags), after))
 
     assert '3 neu' in command({}) and everything(site, source) == []
     assert 'Error' in command({'apply': True}, 'editor') and 'Error' in command({'apply': True}, '')
     assert everything(site, source) == []
-    assert 'Success' in command({'apply': True}) and len(everything(site, source)) == 3
+    other = Background(site, tmp_path, 'bioco_docs_lock(); $pause(0);').wait()
+    try:
+        assert 'Error: Ein anderer Import läuft gerade.' in command({'apply': True})
+    finally:
+        other.finish()
+    assert everything(site, source) == []
+    free = "global $wpdb; echo 'free ', $wpdb->get_var(\"SELECT IS_FREE_LOCK('\" . bioco_docs_lock_name() . \"')\");"
+    assert re.search('Success.*\nfree 1$', command({'apply': True}, after=free)) and len(everything(site, source)) == 3
     assert '3 unverändert' in command({'apply': True})
     source.bundle.write_text(' ' * 10_500_000 + '{}')
     assert 'gross' in command({})

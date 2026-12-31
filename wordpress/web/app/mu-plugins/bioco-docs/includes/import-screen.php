@@ -35,23 +35,19 @@ function bioco_docs_import_expire($user_id = 0): void {
     delete_transient('bioco_docs_import_' . (int) $user_id);
 }
 
-/** @return array{sum: string, json: string}|null */
+/** @return array{sum: string, json: string}|null As it is in the database now, and not from the memory of this request. */
 function bioco_docs_import_stored_bundle(): ?array {
+    foreach (['_transient_', '_transient_timeout_'] as $prefix) wp_cache_delete($prefix . 'bioco_docs_import_' . get_current_user_id(), 'options');
+    wp_cache_delete('notoptions', 'options');
     $stored = get_transient('bioco_docs_import_' . get_current_user_id());
     $json = is_array($stored) ? gzuncompress(base64_decode($stored['data'])) : false;
     return $json === false ? null : ['sum' => $stored['sum'], 'json' => $json];
 }
 
-/**
- * Removes the bundle that a person has seen, and not a newer one from another tab. An upload
- * takes the same lock, so none arrives between the check and the removal.
- */
-function bioco_docs_import_discard(string $sum): bool {
-    if (!bioco_docs_lock()) return false;
-    wp_cache_delete('_transient_bioco_docs_import_' . get_current_user_id(), 'options');
-    if ((bioco_docs_import_stored_bundle()['sum'] ?? '') === $sum) bioco_docs_import_store(null);
-    bioco_docs_lock(null);
-    return true;
+/** The bundle that the person has seen, or null if another tab has replaced or removed it. */
+function bioco_docs_import_shown_bundle(): ?array {
+    $stored = bioco_docs_import_stored_bundle();
+    return $stored && hash_equals($stored['sum'], (string) wp_unslash($_POST['pruefsumme'] ?? '')) ? $stored : null;
 }
 
 function bioco_docs_import_limit(): string {
@@ -72,28 +68,39 @@ function bioco_docs_import_handle(): void {
     } else {
         check_admin_referer('bioco-docs-import');
         if (!current_user_can('manage_options')) wp_die('Nur Administratoren importieren.', '', ['response' => 403]);
-        $step = sanitize_key($_POST['schritt'] ?? '');
-        if ($step === 'vorschau') bioco_docs_import_receive();
-        if ($step === 'verwerfen' && !bioco_docs_import_discard((string) wp_unslash($_POST['pruefsumme'] ?? ''))) {
-            bioco_docs_import_message(['error' => 'Gerade läuft ein Import. Das Paket ist noch da. Bitte später nochmals verwerfen.']);
-        }
-        if ($step === 'import') bioco_docs_import_run();
+        bioco_docs_import_step(sanitize_key($_POST['schritt'] ?? ''));
     }
     wp_safe_redirect(bioco_docs_import_address());
     exit;
 }
 
-function bioco_docs_import_receive(): void {
-    $file = $_FILES['paket'] ?? null;
+/**
+ * Every step holds the lock from before it reads the stored bundle until it is done. A request
+ * that had to wait therefore sees what the one before it has left. The import inside takes
+ * the same lock and leaves it to this function.
+ */
+function bioco_docs_import_step(string $step): void {
+    $busy = [
+        'vorschau' => 'Das Paket wurde nicht angenommen. Bitte später nochmals hochladen.',
+        'verwerfen' => 'Das Paket wurde nicht entfernt. Bitte später nochmals verwerfen.',
+        'import' => 'Es wurde nichts importiert. Bitte später nochmals versuchen.',
+    ];
+    if (!isset($busy[$step])) return;
     if (!bioco_docs_lock()) {
-        bioco_docs_import_message(['error' => 'Gerade läuft ein Import. Das Paket wurde nicht angenommen. Bitte später nochmals hochladen.']);
+        bioco_docs_import_message(['error' => 'Gerade läuft ein Import oder eine Seite wird gespeichert. ' . $busy[$step]]);
         return;
     }
-    bioco_docs_import_take($file);
-    bioco_docs_lock(null);
+    try {
+        if ($step === 'vorschau') bioco_docs_import_receive();
+        if ($step === 'verwerfen' && bioco_docs_import_shown_bundle()) bioco_docs_import_store(null);
+        if ($step === 'import') bioco_docs_import_run();
+    } finally {
+        bioco_docs_lock(null);
+    }
 }
 
-function bioco_docs_import_take($file): void {
+function bioco_docs_import_receive(): void {
+    $file = $_FILES['paket'] ?? null;
     bioco_docs_import_store(null);
     if (!is_array($file) || !is_string($file['tmp_name'] ?? null) || ($file['error'] ?? 1) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
         bioco_docs_import_message(['error' => 'Es wurde keine Datei empfangen. Erlaubt sind ' . bioco_docs_import_limit() . '.']);
@@ -107,9 +114,9 @@ function bioco_docs_import_take($file): void {
 }
 
 function bioco_docs_import_run(): void {
-    $stored = bioco_docs_import_stored_bundle();
-    if (!$stored || !hash_equals($stored['sum'], (string) wp_unslash($_POST['pruefsumme'] ?? ''))) {
-        bioco_docs_import_message(['error' => 'Das angezeigte Paket ist nicht mehr da. Es wurde nichts importiert. Bitte die Vorschau prüfen.']);
+    $stored = bioco_docs_import_shown_bundle();
+    if (!$stored) {
+        bioco_docs_import_message(['error' => 'Das angezeigte Paket wurde inzwischen ersetzt oder entfernt. Es wurde nichts importiert. Bitte eine neue Vorschau erstellen.']);
         return;
     }
     $bundle = bioco_docs_import_read($stored['json']);
@@ -117,7 +124,8 @@ function bioco_docs_import_run(): void {
         if (is_wp_error($bundle)) throw new RuntimeException($bundle->get_error_message());
         $rows = bioco_docs_import_apply($bundle);
         bioco_docs_import_message(['rows' => $rows]);
-        if (!bioco_docs_import_discard($stored['sum'])) {
+        if (bioco_docs_import_shown_bundle()) bioco_docs_import_store(null);
+        if (bioco_docs_import_shown_bundle()) {
             bioco_docs_import_message(['rows' => $rows, 'error' => 'Das Paket konnte nicht entfernt werden. Bitte die Seite neu laden und es verwerfen.']);
         }
     } catch (RuntimeException $error) {
