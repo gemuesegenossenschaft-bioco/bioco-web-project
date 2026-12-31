@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from test_wordpress_production_promotion import stubborn_writer
+from test_wordpress_production_promotion import path_without, stubborn_writer
 from test_wordpress_release_package import fixture as package_fixture, ci_fixture, git
 
 
@@ -138,7 +138,7 @@ def test_apply_installs_package_and_publishes_verified_receipt(tmp_path, fingerp
     assert (host / 'events').read_text().splitlines()[-1] == 'marker-under-lease'
     assert (host / 'site/wp-content/uploads/editor.txt').read_text() == 'editor media'
     assert (host / 'editorial').read_text() == 'editor-authored content\n'
-    # Asset URLs carry the file time and OPcache ignores files from 1970.
+    # Asset URLs carry the file time and a 1970 date can keep files out of OPcache.
     assert (host / 'site/wp-content/mu-plugins/bioco-core/owned.php').stat().st_mtime > time.time() - 60
     receipt = json.loads(next((repo / 'output/releases').glob('*.json')).read_text())
     assert receipt['status'] == 'success'
@@ -385,6 +385,18 @@ def test_canonical_staging_consumes_only_trusted_exact_ci_package(tmp_path, scen
         assert result.returncode != 0
         assert not (host / 'events').exists()
         assert not (host / 'lock').exists()
+
+
+@pytest.mark.parametrize('apply', [False, True])
+def test_missing_local_program_stops_before_the_staging_lease(tmp_path, apply):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    _, _, env = ci_fixture(tmp_path, (repo, candidate, env))
+    result = command(repo, baseline, candidate, path_without(tmp_path, env, 'php'),
+                     '--package-run-id=123', *(['--apply'] if apply else []))
+    assert result.returncode != 0, result.stdout
+    assert 'Missing local programs: php.' in result.stderr
+    host = Path(env['BIOCO_TEST_HOST'])
+    assert not (host / 'events').exists() and not (host / 'lock').exists()
 
 
 @pytest.mark.parametrize('scenario', ['stale-marker', 'different-code', 'divergent-candidate'])

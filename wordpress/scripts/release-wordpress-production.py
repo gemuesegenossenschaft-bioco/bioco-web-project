@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from wordpress_containment import ContainmentPolicy, protected_files
-from wordpress_installation import Installation
+from wordpress_installation import Installation, require_programs
 from wordpress_release import (ROOT, SHA, digest, directory_files, file_manifest, git,
                                installed_paths, owned_files, package_module, synced_files)
 from wordpress_staging_lease import run_guarded, staging_lease
@@ -180,6 +180,7 @@ def promote(temporary):
     # The rollback installs the baseline from Git, so an expired package never blocks it.
     if (args.package_run_id is None) != args.rollback:
         fail('Promotion requires --package-run-id; rollback does not accept it.')
+    require_programs()
     local_guard(args.commit, args.expected_baseline)
     for name in ('BIOCO_PROD_SSH_PORT', 'BIOCO_STAGE_SSH_PORT'):
         if os.environ.get(name) == '':

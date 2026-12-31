@@ -480,7 +480,7 @@ def test_promotion_installs_the_package_accepted_on_staging(tmp_path):
     assert owned.read_text() == 'changed\n'
     installed = Path(env['BIOCO_PROD_CONTENT']) / 'mu-plugins/bioco-core/owned.txt'
     assert installed.read_text() == 'next candidate\n'
-    # Asset URLs carry the file time and OPcache ignores files from 1970.
+    # Asset URLs carry the file time and a 1970 date can keep files out of OPcache.
     assert installed.stat().st_mtime >= started.timestamp()
     marker = json.loads((tmp_path / 'prod/marker.json').read_text())
     staged = json.loads((tmp_path / 'stage/marker.json').read_text())
@@ -522,6 +522,30 @@ def test_promotion_without_the_staged_package_stops_before_any_write(tmp_path, a
     assert message in result.stderr
     text = events.read_text() if events.exists() else ''
     assert not any(word in text for word in ['flock -n', 'wp db export', 'deploy-wp-code.sh', 'wp option update'])
+    assert marker.read_text() == before
+
+
+def path_without(tmp_path, env, program):
+    """Offer every program of the current PATH except one."""
+    bins = tmp_path / ('without-' + program)
+    bins.mkdir()
+    for directory in env['PATH'].split(os.pathsep):
+        for file in Path(directory).glob('*'):
+            if file.name != program and not os.path.lexists(bins / file.name):
+                (bins / file.name).symlink_to(file)
+    return env | {'PATH': str(bins)}
+
+
+@pytest.mark.parametrize('program', ['php', 'curl', 'rsync', 'mktemp'])
+@pytest.mark.parametrize('apply, rollback', [(False, False), (True, False), (False, True), (True, True)])
+def test_missing_local_program_stops_before_the_production_lease(tmp_path, program, apply, rollback):
+    script, env, candidate, baseline, review, events, marker = prepared(tmp_path, rollback)
+    before = marker.read_text()
+    result = promote(script, path_without(tmp_path, env, program), candidate, baseline, review,
+                     apply=apply, rollback=rollback)
+    assert result.returncode == 1, result.stdout
+    assert 'Missing local programs: ' + program + '.' in result.stderr
+    assert not events.exists()
     assert marker.read_text() == before
 
 

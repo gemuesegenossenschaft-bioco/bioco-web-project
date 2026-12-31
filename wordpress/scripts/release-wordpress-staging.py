@@ -13,7 +13,7 @@ import sys
 import tempfile
 import uuid
 
-from wordpress_installation import Installation, Tee
+from wordpress_installation import Installation, Tee, require_programs
 from wordpress_release import ROOT, SHA, digest, git, installed_paths, owned_files, package_module
 from wordpress_staging_lease import run_guarded, staging_lease
 
@@ -67,6 +67,7 @@ class Staging(Installation):
                     input_text=json.dumps(self.evidence, separators=(',', ':')) + '\n')
 
     def execute(self, temporary):
+        require_programs()
         package = package_module()
         package.clean_candidate(self.args.commit)
         if git('rev-parse', 'refs/remotes/origin/wordpress') != self.args.commit:

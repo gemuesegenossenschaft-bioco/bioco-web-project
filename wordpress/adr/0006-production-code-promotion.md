@@ -20,9 +20,9 @@ Manifests come from Git objects. The production manifest leaves out the names th
 
 Promotion installs the CI package that staging accepted, never the checkout. `--package-run-id` names the package run. Preview and apply download the artifact and check it with the same `verify-ci` code as staging ([ADR 0007](0007-verified-release-packages.md)), then compare its SHA-256 with `package_sha256` in the staging marker. A missing, expired or altered artifact, a different checksum or a staging marker without a checksum stops the command before the production lease and any write. There is no fallback.
 
-The package receipt already proves the preflight for this commit, so promotion does not repeat it. The checkout must still be the clean candidate, because its scripts run the release. Index flags that hide local changes are refused.
+The package receipt already proves the preflight for this commit, so promotion does not repeat it. That receipt says nothing about the machine that runs the release. Staging and production, including rollback, therefore first check that every local program of the later steps exists, such as PHP, curl and rsync, and stop before any remote call if one is missing. The checkout must still be the clean candidate, because its scripts run the release. Index flags that hide local changes are refused.
 
-Staging and production unpack the package with the same function, which gives the files the time of the release. The archive itself records 1970 for every file. With that date the asset versions built from `filemtime()` would never change, and PHP OPcache would not cache the files.
+Staging and production unpack the package with the same function, which gives the files the time of the release. The archive itself records 1970 for every file. With that date the asset versions built from `filemtime()` would never change, and PHP OPcache would not cache the files while `opcache.validate_timestamps=1`. In return, every release gives unchanged assets a new version too, so browsers download them again.
 
 A staging release without `--package-run-id` builds its own package. Production accepts it only if the CI package has the same checksum. Artifacts expire after 30 days.
 

@@ -177,7 +177,7 @@ def extract(commit, directory, source):
     """
     source.mkdir()
     # The archive stores no file times. Keeping its zero would freeze the asset
-    # versions made from filemtime() and keep the PHP files out of OPcache.
+    # versions made from filemtime() and, with timestamp validation, bypass OPcache.
     with tarfile.open(directory / 'package.tar.gz') as archive:
         archive.extractall(source, filter=lambda member, path:
                            tarfile.data_filter(member, path).replace(mtime=None))
