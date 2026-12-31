@@ -667,3 +667,27 @@ def test_list_filters_by_type_before_it_counts(site):
         assert {(answer.headers['X-WP-Total'], answer.headers['X-WP-TotalPages']) for answer in pages} == {('3', '2')}
     for query, total in {'media_type=image,file': '6', 'media_type[]=image&media_type[]=file': '6', 'per_page=2': '6', 'media_type=video': '0', 'media_type=%25': '0'}.items():
         assert found(query).headers['X-WP-Total'] == total, query
+
+
+def test_only_address_fields_are_stored_without_a_host(site):
+    client, page, file = add(site, 'Felder', 'felder.png', png(9, 9, seed=73))
+    own = f'/dokumentation/datei/{file["id"]}/'
+    full = site.base + own
+    content = (f'<!-- wp:image {{"id":{file["id"]},"href":"{full}","alt":"{full}","metadata":{{"name":"{full}"}}}} --><figure class="wp-block-image">'
+               f'<img src="{full}" alt="{full}" title="{full}"/></figure><!-- /wp:image -->'
+               f'<!-- wp:paragraph --><p><a title=\'src="{full}"\' href=\'{full}#a\' >{full}</a></p><!-- /wp:paragraph -->')
+    saved = client.rest('POST', f'/wp/v2/bioco-docs/{page["id"]}', {'content': content}).json()['content']['raw']
+    assert f'"href":"{own}"' in saved and f'<img src="{own}"' in saved and f'{own}#a' in saved and f'{full}#a' not in saved
+    for text in (f'"alt":"{full}"', f'"name":"{full}"', f'alt="{full}"', f'title="{full}"', f'>{full}</a>'):
+        assert text in saved, text
+    assert saved.count(full) == 6 and f"src=\"{own}\"'" not in saved
+
+
+@pytest.mark.parametrize('folder', ['/~konto', '/%7Ekonto', '/a+b'])
+def test_stored_addresses_are_known_below_any_path(site, folder):
+    code = (f"add_filter('home_url', fn($url, $path) => 'https://site.example.test{folder}' . $path, 10, 2);"
+            "$data = bioco_docs_store_file_urls(['post_type' => BIOCO_DOCS_TYPE, 'post_content' => wp_slash('<a href=\"' . bioco_docs_file_url(23) . '\">x</a>')]);"
+            "preg_match('/href=\"([^\"]*)/', wp_unslash($data['post_content']), $match); echo json_encode([$match[1], bioco_docs_file_id($match[1])]);")
+    assert json.loads(site.php(code)) == [f'{folder}/dokumentation/datei/23/', 23]
+    for foreign in ('//example.test/dokumentation/datei/23/', '/\\\\example.test/dokumentation/datei/23/', '/\\t/example.test/dokumentation/datei/23/'):
+        assert site.php(f'echo bioco_docs_file_id("{foreign}");') == '0', foreign

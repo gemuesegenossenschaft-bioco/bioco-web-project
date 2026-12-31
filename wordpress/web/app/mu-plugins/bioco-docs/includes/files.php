@@ -184,36 +184,48 @@ function bioco_docs_file_bases(): array {
 function bioco_docs_file_id(string $url, ?string &$size = null): int {
     if (!preg_match('~^(?:https?:)?(/[^?#]*/)datei/(\d+)(?:/([a-z]+))?/?(?:#.*)?$~iD', $url, $match)) return 0;
     $size = ($match[3] ?? '') ?: 'full';
-    $stored = !str_starts_with($match[1], '//') && preg_match('~^/(?:[\w.-]+/)*dokumentation/$~D', $match[1]);
+    $stored = !str_starts_with($match[1], '//') && preg_match('~^/(?:[^/\\\\\x00-\x20]+/)*dokumentation/$~D', $match[1]);
     return $stored || in_array(strtolower($match[1]), bioco_docs_file_bases(), true) ? (int) $match[2] : 0;
 }
 
 /**
  * Pages and their versions store file addresses without a host. They stay valid when the
- * documentation gets its own host, loses it again, or the website moves. Only addresses in
- * tags and block settings change, never the visible text.
+ * documentation gets its own host, loses it again, or the website moves. Only fields that
+ * hold an address change, never a text such as the description of a picture.
  */
 add_filter('wp_insert_post_data', 'bioco_docs_store_file_urls', PHP_INT_MAX);
 function bioco_docs_store_file_urls($data) {
     $type = $data['post_type'] ?? '';
     if ($type !== BIOCO_DOCS_TYPE && ($type !== 'revision' || get_post_type((int) $data['post_parent']) !== BIOCO_DOCS_TYPE)) return $data;
-    $bases = implode('|', array_map(static fn($base) => preg_quote($base, '~'), bioco_docs_file_bases()));
     $path = (string) parse_url(home_url('/dokumentation/'), PHP_URL_PATH);
-    $text = preg_replace_callback('~<!--.*?-->|<(?:"[^"]*"|\'[^\']*\'|[^\'">])*+>~s', static fn($part) => preg_replace(
-        '~(?<=["\'])(?:https?:)?(?:' . $bases . ')(?=datei/\d+[/"\'\#])~i', $path, $part[0]), wp_unslash($data['post_content']));
+    $short = static fn(int $id, string $size) => $path . 'datei/' . $id . '/' . ($size === 'full' ? '' : $size . '/');
+    $html = bioco_docs_replace_file_urls(wp_unslash($data['post_content']), $short);
+    $settings = static function ($field) use ($short) {
+        $url = json_decode($field[2]);
+        $id = is_string($url) ? bioco_docs_file_id($url, $size) : 0;
+        return $id ? substr(serialize_block_attributes([$field[1] => $short($id, $size) . strstr($url, '#')]), 1, -1) : $field[0];
+    };
+    $text = preg_replace_callback('~<!-- wp:.*?-->~s', static fn($block) => preg_replace_callback(
+        '~"(url|href)":("(?:[^"\\\\]|\\\\.)*+")~', $settings, $block[0]) ?? $block[0], $html);
     return is_string($text) ? array_merge($data, ['post_content' => wp_slash($text)]) : $data;
 }
 
 /** When showing a page, use the current address. */
 function bioco_docs_current_file_urls(string $html): string {
+    return bioco_docs_replace_file_urls($html, 'bioco_docs_file_url', true);
+}
+
+/** @param callable $address Takes number and size, returns the new address. */
+function bioco_docs_replace_file_urls(string $html, callable $address, bool $show = false): string {
     $tags = new WP_HTML_Tag_Processor($html);
     while ($tags->next_tag()) {
         foreach (['src', 'href', 'data'] as $name) {
             $url = $tags->get_attribute($name);
             if (!is_string($url) || !($id = bioco_docs_file_id($url, $size))) continue;
-            $tags->set_attribute($name, bioco_docs_file_url($id, $size) . strstr($url, '#'));
+            $new = $address($id, $size) . strstr($url, '#');
+            if ($new !== $url) $tags->set_attribute($name, $new);
             // WordPress hides the PDF view until a script runs that this page does not have.
-            if ($name === 'data') $tags->remove_attribute('hidden');
+            if ($show && $name === 'data') $tags->remove_attribute('hidden');
         }
     }
     return $tags->get_updated_html();
