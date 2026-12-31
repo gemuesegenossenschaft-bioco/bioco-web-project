@@ -159,7 +159,10 @@ if mode == 'rsync':
     if os.environ.get('TEST_INVALID_STDERR'):
         os.write(2, b'rsync: \xff\n')
     if os.environ.get('TEST_STUBBORN_WRITER'):
-        subprocess.Popen(['bash', os.environ['TEST_STUBBORN_WRITER']])
+        writer = subprocess.Popen(['bash', os.environ['TEST_STUBBORN_WRITER']])
+        beats = Path(os.environ['TEST_STUBBORN_WRITER']).with_name('stubborn-beats')
+        while not (beats.exists() and beats.stat().st_size) and writer.poll() is None:
+            time.sleep(0.02)
     if os.environ.get('TEST_LOSE_LEASE'):
         os.kill(int((host / 'holder').read_text()), signal.SIGKILL)
         time.sleep(0.2)
