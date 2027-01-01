@@ -469,6 +469,25 @@ def test_opened_group_around_the_whole_form_shows_captcha_and_message(browser, r
         context.close()
 
 
+@pytest.mark.parametrize('place', ['row', 'column', 'group'])
+@pytest.mark.parametrize('answer,text', [(SUCCESS, 'Danke für deine Anfrage'), (DUPLICATE, 'bereits erhalten')])
+def test_success_row_inside_the_fields_still_confirms_the_request(browser, rendered, place, answer, text):
+    move = '''<script>{const fields=document.querySelector('.bioco-form-fields'),row=document.querySelector('.bioco-form-state-success'),place='%s';
+        if (place==='row') fields.append(row);
+        if (place==='column') fields.firstElementChild.append(row);
+        if (place==='group') {const scope=document.querySelector('.bioco-form-scope'),group=document.createElement('div');
+            group.className='bioco-form-fields';group.append(...scope.childNodes);scope.append(group);}}</script>''' % place
+    page, context = open_page(browser, HEADER + rendered['public'] + move)
+    try:
+        fill(page)
+        page.evaluate('window.answers.push(' + answer + ')')
+        send(page, 1, 'success')
+        page.wait_for_function('document.activeElement.classList.contains("form-message")')
+        assert on_screen(page, text) and page.get_by_text(text).filter(visible=True).count() == 1
+    finally:
+        context.close()
+
+
 def test_error_from_loading_shows_once_after_the_group_opens(browser, rendered):
     group = '''<script>delete window.turnstile;BIOCO_FORMS_TURNSTILE_TIMEOUT_MS=100;document.head.appendChild=(node)=>node;
         {const scope=document.querySelector('.bioco-form-scope'),group=document.createElement('div');group.id='group';

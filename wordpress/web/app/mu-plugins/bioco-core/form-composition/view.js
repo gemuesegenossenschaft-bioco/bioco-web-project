@@ -63,7 +63,9 @@
   /** An outcome row counts only if it says something: its text may be switched off or removed in Divi. */
   function visibleRow(scope, selector) {
     return own(scope, selector).filter(function (row) {
-      if (hiddenBy(scope, row)) return false;
+      // The form itself hides the fields after success and the other steps of the wizard, even around the button.
+      var closed = row.closest('[hidden]');
+      if ((closed && closed !== scope && scope.contains(closed)) || hiddenBy(scope, row)) return false;
       var texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
       while (texts.nextNode()) {
         var parent = texts.currentNode.parentElement;
@@ -159,8 +161,8 @@
     // A connection saved in a hidden row, or in an outcome row that starts hidden, would hide the CAPTCHA and every message.
     var hidden = hiddenBy(scope, form.parentNode);
     if (hidden) hidden.before(form.parentNode);
-    // The fields disappear after success. The status area must not go with them.
-    own(scope, '.bioco-form-fields').forEach(function (row) {if (status && row.contains(status)) row.before(status);});
+    // The fields disappear after success, a wizard step with the next one. The status area must not go with them.
+    own(scope, '.bioco-form-fields, .form-step, .bioco-form-step').forEach(function (row) {if (status && row.contains(status)) row.before(status);});
     window.BiocoForms.mount({
       scope: '.bioco-form-scope', form: '#' + id,
       configFor: configFor,

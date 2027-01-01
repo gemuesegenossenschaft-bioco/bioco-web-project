@@ -91,7 +91,7 @@ def fixture_html(type, parts):
     return '<!doctype html><html><head><style>'+ (CORE/'form-composition/style.css').read_text()+'</style></head><body><section class="bioco-form-scope">'+parts['controller']+''.join(rows)+footer+'<div class="bioco-form-state-success" hidden>Captured native success</div></section><script src="/runtime.js"></script><script src="/membership.js"></script><script src="/native.js"></script></body></html>'
 
 
-def open_page(browser,rendered,type):
+def open_page(browser,rendered,type,before=''):
     ctx=browser.new_context()
     ctx.add_init_script('''window.traffic=[];window.answers=[];window.token=0;window.turnstile={render:function(el,opts){window.captcha=opts;opts.callback('fixture-token');return 1;},reset:function(){window.captcha.callback('retry-token');}};''')
     page=ctx.new_page()
@@ -104,7 +104,7 @@ def open_page(browser,rendered,type):
             page.evaluate('(p)=>window.traffic.push(p)',payload)
             answer=page.evaluate('window.answers.shift()||{status:200,body:{success:true,forwarded:false}}')
             r.fulfill(status=answer['status'],content_type='application/json',body=json.dumps(answer['body']))
-        elif url.startswith(ORIGIN+'/?') or url==ORIGIN+'/': r.fulfill(status=200,content_type='text/html',body=fixture_html(type,rendered[type]))
+        elif url.startswith(ORIGIN+'/?') or url==ORIGIN+'/': r.fulfill(status=200,content_type='text/html',body=fixture_html(type,rendered[type]).replace('<script src="/runtime.js">',before+'<script src="/runtime.js">'))
         elif url==ORIGIN+'/runtime.js': r.fulfill(status=200,content_type='text/javascript',body=(CORE/'assets/bioco-forms-lifecycle.js').read_text())
         elif url==ORIGIN+'/membership.js': r.fulfill(status=200,content_type='text/javascript',body=(CORE/'blocks/membership-form/view.js').read_text())
         elif url==ORIGIN+'/native.js': r.fulfill(status=200,content_type='text/javascript',body=(CORE/'form-composition/view.js').read_text())
@@ -193,6 +193,26 @@ def test_added_native_membership_step_back_prefill_summary_error_retry(browser,r
         page.locator('[type="submit"]').click()
         page.wait_for_url(ORIGIN+'/custom-thanks/')
         assert page.locator('h1').inner_text()=='Captured thank-you page'
+    finally: ctx.close()
+
+
+@pytest.mark.parametrize('moved', ['row', 'connection'])
+def test_membership_message_in_the_last_step_shows_on_every_step(browser,rendered,moved):
+    # Before the scripts run, the last step gets the submit button plus an outcome row or the connection.
+    before='''<script>{const steps=document.querySelectorAll('.bioco-form-step'),last=steps[steps.length-1],row=document.createElement('div');
+        row.className='bioco-form-state-error';row.textContent='Native error row';
+        last.append(document.querySelector('[type="submit"]'),'%s'==='row'?row:document.querySelector('.bioco-native-controller'));}</script>''' % moved
+    page,ctx=open_page(browser,rendered,'membership',before)
+    try:
+        page.evaluate('''()=>Array.from(document.querySelector('form[data-native-controller]').elements).forEach(input=>{
+            if (input.type==='checkbox') input.checked=true;
+            else if (input.required) input.value=input.type==='email'?'fixture@example.test':'Fixture';})''')
+        for _ in range(6): page.locator('[data-wizard-next]').click()
+        page.evaluate('window.answers.push({status:400,body:{success:false,error:"General rejection",fieldErrors:{email:"Rejected"}}})')
+        page.locator('[type="submit"]').click()
+        page.wait_for_function('window.traffic.length===1 && document.querySelector("[type=submit]").disabled===false')
+        assert page.locator('[data-wizard-progress]').inner_text()=='Step 3 of 7'
+        assert page.get_by_text('General rejection').filter(visible=True).count()==1
     finally: ctx.close()
 
 
