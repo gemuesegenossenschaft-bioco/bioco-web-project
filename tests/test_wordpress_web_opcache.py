@@ -83,11 +83,15 @@ assert args[args.index('--config') + 1] == '-'
 assert sys.stdin.read() == f'header = "X-Bioco-Opcache-Token: {token}"\n'
 with (state / 'requests').open('a') as log:
     log.write(json.dumps([name[1], token]) + '\n')
-exit_code, status, body = json.loads((state / 'replies').read_text())[len((state / 'requests').read_text().splitlines()) - 1]
+exit_code, status, body, *headers = json.loads((state / 'replies').read_text())[len((state / 'requests').read_text().splitlines()) - 1]
+def fill(text):
+    return text.replace('{token}', token).replace('{probe}', name[1])
+if headers:
+    Path(args[args.index('-D') + 1]).write_bytes(fill(headers[0]).encode('latin-1'))
 if exit_code == 'hang':
     (state / 'hanging').touch()
     time.sleep(30)
-sys.stdout.write(body)
+sys.stdout.write(fill(body))
 if '-w' in args:
     sys.stdout.write('\n%03d' % status)
 if exit_code:
@@ -97,9 +101,9 @@ sys.exit(exit_code)
 
 
 def fake_transport(tmp_path, replies, *, users='401'):
-    """One reply per probe request: (curl exit status, HTTP status, body)."""
+    """One reply per probe request: (curl exit status, HTTP status, body[, header lines])."""
     content, bins, state = tmp_path / 'wp/wp-content', tmp_path / 'bin', tmp_path / 'state'
-    for directory in (content, bins, state):
+    for directory in (content, bins, state, tmp_path / 'tmp'):
         directory.mkdir(parents=True)
     (state / 'replies').write_text(json.dumps(replies))
     (state / 'requests').touch()
@@ -113,6 +117,7 @@ def fake_transport(tmp_path, replies, *, users='401'):
         (bins / name).write_text(source)
         (bins / name).chmod(0o755)
     env = os.environ | {'PATH': f'{bins}:{os.environ["PATH"]}', 'BIOCO_TEST_STATE': str(state),
+                        'TMPDIR': str(tmp_path / 'tmp'),
                         'BIOCO_TEST_USERS_STATUS': users,
                         'BIOCO_WP_HOST': 'staging.example.test', 'BIOCO_WP_USER': 'deploy',
                         'BIOCO_WP_CONTENT': str(content), 'BIOCO_RELEASE_URL': 'https://staging.example.test',
@@ -130,6 +135,7 @@ def flush(tmp_path, replies, *, users='401', **extra):
         assert name.removesuffix('.php').rsplit('-', 1)[1] not in log
     assert 'bioco-opcache-' not in log
     assert PRIVATE not in log
+    assert list((tmp_path / 'tmp').iterdir()) == []
     if not extra:
         assert list(content.iterdir()) == []
     return run, log, requests, state
@@ -196,6 +202,93 @@ def test_helper_never_retries_a_refusal(tmp_path, reply, reported):
     assert f'attempt=1/2 {reported}' in run.stderr
     assert len(requests) == 1
     assert 'web-opcache invalidated' not in log
+
+
+def http(*lines, status=200):
+    return '\r\n'.join([f'HTTP/1.1 {status} OK', *lines, '', ''])
+
+
+def origin(tmp_path, body, headers, *, status=200):
+    """What the log adds about the source of one unusable answer, always on a single line."""
+    run, log, _, _ = flush(tmp_path, [(0, status, body, headers), SUCCESS])
+    retried = status == 200
+    assert run.returncode == (0 if retried else 1), log
+    line, end, rest = run.stderr.partition('\n')
+    assert (end, rest) == ('\n', '') and line.isprintable()
+    # GitHub reads `::` at the start of a line and `##[` anywhere in it.
+    assert '::' not in log and '##[' not in log
+    level, tail = ('WARNING', '; retrying with a new probe.') if retried else ('ERROR', '')
+    return re.fullmatch(f'{level}: web OPcache probe failed attempt=1/2 http-status={status} response=[a-z-]+ ?(.*)'
+                        + re.escape(tail), line)[1]
+
+
+def test_helper_names_the_source_of_an_html_answer(tmp_path):
+    body = f'<!doctype html>\n<html><head><TITLE lang="en">\n  Pr&uuml;fung &amp; Schutz\n</TITLE></head><body>{PRIVATE}</body></html>'
+    headers = http('X-LiteSpeed-Cache-Control: no-cache', 'Server: LiteSpeed', f'Set-Cookie: session={PRIVATE}',
+                   f'Location: /?m={PRIVATE}', f'X-Powered-By: {PRIVATE}', 'content-type: text/html; charset=UTF-8')
+    assert origin(tmp_path, body, headers) == (
+        'title="Prüfung & Schutz" server="LiteSpeed" content-type="text/html; charset=UTF-8" '
+        'x-litespeed-cache-control="no-cache"')
+
+
+@pytest.mark.parametrize('body,title', [
+    (f'<html><body>{PRIVATE}</body></html>', 'title=none '),
+    (f'<html><title> </title>{PRIVATE}</html>', 'title=none '),
+    (f'<html><title>{PRIVATE}<p>never closed</p></html>', 'title=none '),
+    (f'Notice: <title>{PRIVATE}</title>', ''),
+], ids=['missing', 'blank', 'unclosed', 'not-html'])
+def test_helper_reports_headers_without_a_title(tmp_path, body, title):
+    assert origin(tmp_path, body, http('Server: nginx')) == title + 'server="nginx"'
+
+
+def test_helper_reports_the_source_of_a_refusal(tmp_path):
+    assert origin(tmp_path, '<title>Login</title>', http('Server: nginx', status=403), status=403) \
+        == 'title="Login" server="nginx"'
+
+
+@pytest.mark.parametrize('text,logged', [
+    ('a\n::error::b', 'a :error:b'),
+    ('a\r::set-output name=x::y', 'a :set-output name=x:y'),
+    ('a&NewLine;&colon;&colon;stop-commands&colon;:z', 'a :stop-commands:z'),
+    ('a ##[error]b ###[group]c &num;#&lbrack;command]d', 'a [error]b [group]c [command]d'),
+    ('a:\x00:\x1b[31mb\x07', 'a:[31mb'),
+    ('a\u200b\u202eb\u2028c\x85d', 'ab c d'),
+    ('a" server="fake', "a' server='fake"),
+    ('token {token}', 'token ***'),
+    ('##{token}[error]', '##***[error]'),
+    ('Not Found: https://staging.example.test/wp-content/{probe}?x=1 end', 'Not Found: *** end'),
+    ('x' * 500, 'x' * 100 + '...'),
+    ('x' * 90 + '{token}', 'x' * 90 + '***'),
+], ids=['newline', 'carriage-return', 'entities', 'hash-command', 'controls', 'invisible', 'quote', 'token',
+        'hash-before-token', 'probe', 'long', 'token-at-the-cut'])
+def test_helper_disarms_a_malicious_title(tmp_path, text, logged):
+    assert origin(tmp_path, f'<html><title>{text}</title></html>', http()) == f'title="{logged}"'
+
+
+def test_helper_disarms_malicious_headers(tmp_path):
+    headers = http(
+        'Server: ::error::x\x1b[31m ##[error]\xfcy\rSet-Cookie: session=' + PRIVATE,
+        f' folded={PRIVATE}', 'content-type: {token}', 'x-litespeed-tag: /wp-content/{probe}',
+        'x-litespeed-::error::: a', 'x-litespeed-{token}: b', 'server: second',
+        *(f'x-litespeed-{letter}: {"v" * 300}' for letter in 'abcdefghijkl'))
+    logged = origin(tmp_path, '<html></html>', headers)
+    assert logged.startswith('title=none server=":error:x[31m [error]?y" content-type="***" x-litespeed-tag="***" x-litespeed-a="vvv')
+    assert 'second' not in logged
+    assert logged.count('x-litespeed-') == 6
+    assert len(logged) < 1000
+
+
+def test_helper_reports_only_the_final_response_of_an_attempt(tmp_path):
+    headers = http('Server: interim', 'X-LiteSpeed-Tag: old', status=100) + http('Server: final')
+    run, *_ = flush(tmp_path, [(0, 200, '<html></html>', headers), (7, 0, '')])
+    first, second = run.stderr.splitlines()
+    assert 'title=none server="final"; retrying' in first and 'interim' not in first and 'old' not in first
+    assert second == 'ERROR: web OPcache probe failed attempt=2/2 http-status=none response=transport-error curl-exit=7'
+
+
+def test_helper_handles_a_large_html_answer(tmp_path):
+    body = '<html><title>Gross</title>' + '<title>' * 300_000
+    assert origin(tmp_path, body, http('Server: nginx')) == 'title="Gross" server="nginx"'
 
 
 def test_helper_does_not_retry_an_open_users_endpoint(tmp_path):
@@ -283,6 +376,7 @@ def test_helper_removes_the_probe_after_a_signal(tmp_path):
             os.killpg(process.pid, signal.SIGKILL)
     assert process.returncode == 1
     assert list(content.iterdir()) == []
+    assert list((tmp_path / 'tmp').iterdir()) == []
     assert len((state / 'requests').read_text().splitlines()) == 1
     assert 'bioco-opcache-' not in output + errors
 
@@ -304,9 +398,11 @@ def test_helper_uses_content_route_with_real_http_transport(tmp_path, outage):
                 and re.fullmatch('[a-f0-9]{64}', self.headers['X-Bioco-Opcache-Token'] or '')
             broken = outage and len(requests) == 1
             self.send_response(503 if broken else 200 if allowed else 404)
+            self.send_header('X-LiteSpeed-Cache-Control', 'no-cache')
+            self.send_header('Set-Cookie', f'session={PRIVATE}')
             self.end_headers()
             if broken:
-                self.wfile.write(b'<html>maintenance</html>')
+                self.wfile.write(b'<html><title>Wartung</title></html>')
             elif allowed:
                 self.wfile.write(b'{"ok":true,"invalidated":2}')
 
@@ -342,7 +438,9 @@ def test_helper_uses_content_route_with_real_http_transport(tmp_path, outage):
         server.server_close()
         thread.join()
     assert run.returncode == 0, run.stdout + run.stderr
-    assert ('attempt=1/2 http-status=503 response=html' in run.stderr) is outage
+    assert ('attempt=1/2 http-status=503 response=html title="Wartung" server="BaseHTTP' in run.stderr) is outage
+    assert ('x-litespeed-cache-control="no-cache"; retrying' in run.stderr) is outage
+    assert PRIVATE not in run.stderr
     *probes, users = requests
     assert len(set(probes)) == len(probes) == (2 if outage else 1)
     assert all(path.startswith('/wp-content/bioco-opcache-') for path in probes)
