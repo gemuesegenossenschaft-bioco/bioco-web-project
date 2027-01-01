@@ -446,3 +446,249 @@ def test_cached_integration_tip_cannot_hide_remote_branch_change(tmp_path, when)
     assert result.returncode != 0, result.stdout
     assert 'current remote integration tip' in result.stderr
     assert not (Path(env['BIOCO_TEST_HOST']) / 'events').exists()
+
+
+def interrupted(tmp_path, **changes):
+    """Leave staging as a release does whose cache flush fails: new code, old marker, one attempt receipt."""
+    repo, baseline, candidate, env = fixture(tmp_path)
+    failed = command(repo, baseline, candidate,
+                     env | {'BIOCO_RELEASE_WEB_OPCACHE_COMMAND': shutil.which('false')} | changes, '--apply')
+    assert failed.returncode != 0, failed.stdout
+    host = Path(env['BIOCO_TEST_HOST'])
+    receipt, = (host / 'backups/receipts').iterdir()
+    return repo, baseline, candidate, env, host, receipt
+
+
+def add_commit(repo, text):
+    owned = repo / 'wordpress/web/app/mu-plugins/bioco-core/owned.php'
+    owned.write_text('<?php /* ' + text + ' */\n')
+    owned.with_name(text + '.php').write_text('<?php\n')
+    git(repo, 'add', '.')
+    git(repo, 'commit', '-qm', text)
+    commit = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'update-ref', 'refs/remotes/origin/wordpress', commit)
+    git(repo, 'update-ref', 'refs/heads/wordpress', commit)
+    return commit
+
+
+def host_state(host):
+    return {path.relative_to(host).as_posix(): path.read_bytes() for path in host.rglob('*')
+            if path.is_file() and path.name not in ('holder', 'lock', 'lock-name')}
+
+
+def assert_refused(result, host, before, message):
+    assert result.returncode != 0, result.stdout
+    assert message in result.stderr
+    assert host_state(host) == before
+
+
+@pytest.mark.parametrize('newer', [False, True])
+def test_resume_runs_the_complete_release_over_the_interrupted_one(tmp_path, newer):
+    repo, baseline, installed, env, host, receipt = interrupted(tmp_path)
+    first = json.loads(receipt.read_text())
+    assert (first['status'], first['step'], first['commit'], first['previous']) == (
+        'failed', 'code-and-runtime', installed, baseline)
+    candidate = add_commit(repo, 'newer') if newer else installed
+    before = host_state(host)
+    assert_refused(command(repo, baseline, candidate, env, '--apply'), host, before, 'accepted baseline')
+    (host / 'events').unlink()
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + installed, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'release-complete commit=' + candidate in result.stdout
+    assert (host / 'events').read_text().splitlines() == [
+        'backup', *['sync'] * 9, 'routing', 'cache', 'web-opcache', 'runtime', 'smoke', 'marker-under-lease']
+    marker = json.loads((host / 'marker.json').read_text())
+    # Production and the dashboard read this marker; a resumed release adds nothing to it.
+    assert set(marker) == {'commit', 'previous', 'timestamp', 'site', 'package_sha256', 'validation_identity',
+                           'validation', 'compatibility', 'editorial_fingerprint', 'manifest', 'verify',
+                           'smoke', 'backup', 'receipt'}
+    assert (marker['commit'], marker['previous']) == (candidate, baseline)
+    durable = json.loads(Path(marker['receipt']).read_text())
+    assert (durable['status'], durable['resume_installed']) == ('success', installed)
+    assert json.loads(receipt.read_text()) == first
+    assert (host / 'site/wp-content/mu-plugins/bioco-core/newer.php').exists() == newer
+    assert (host / 'editorial').read_text() == 'editor-authored content\n'
+    # The accepted marker ends the exception.
+    assert_refused(command(repo, baseline, candidate, env, '--resume-installed=' + installed, '--apply'),
+                   host, host_state(host), 'marker does not name the accepted baseline')
+
+
+def test_resume_accepts_a_receipt_without_final_update(tmp_path):
+    # A killed coordinator or lost connection leaves the receipt as written under the lease.
+    repo, baseline, candidate, env, host, receipt = interrupted(tmp_path)
+    data = json.loads(receipt.read_text())
+    manifest = data['installed_manifest'] | {
+        'mu-plugins/bioco-core/owned.php': hashlib.sha256(b'<?php /* public owned code */\n').hexdigest()}
+    del data['error']
+    data.update(status='running', step='lease', installed_manifest=manifest)
+    receipt.write_text(json.dumps(data))
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_coordinator_killed_after_the_sync_can_be_resumed(tmp_path):
+    repo, baseline, candidate, env = fixture(tmp_path)
+    host = Path(env['BIOCO_TEST_HOST'])
+    with (tmp_path / 'killed.log').open('w') as output:
+        first = subprocess.Popen([str(repo / 'wordpress/scripts/release-wordpress-staging.sh'),
+                                  '--commit=' + candidate, '--expected-baseline=' + baseline, '--apply'],
+                                 cwd=repo, env=env | {'TEST_BLOCK_RUNTIME': '1'}, stdout=output, stderr=output)
+        try:
+            wait_for(host / 'runtime-started', first)
+        finally:
+            first.kill()
+            first.wait(timeout=5)
+            (host / 'continue').touch()
+    receipt, = (host / 'backups/receipts').iterdir()
+    assert json.loads(receipt.read_text())['status'] == 'running'
+    deadline = time.monotonic() + 15
+    while True:  # The orphaned worker keeps the lease until it ends.
+        result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+        if 'acquire staging server lease' not in result.stderr or time.monotonic() > deadline:
+            break
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('change', [
+    None, {'status': 'success'}, {'commit': 'c' * 40}, {'previous': 'c' * 40}, {'mode': 'dry-run'},
+    {'status': 'running', 'installed_manifest': None}, {'step': 'lease'}, {'site': 'https://bioco.ch'}, {'installed_manifest': {}}, {'status': 'running'},
+    {'previous_marker': {'commit': 'c' * 40}}, 'damaged', 'later-success'])
+def test_resume_requires_a_failed_attempt_of_this_commit_and_baseline(tmp_path, change):
+    repo, baseline, candidate, env, host, receipt = interrupted(tmp_path)
+    if change is None:
+        receipt.unlink()
+    elif change == 'damaged':
+        receipt.write_text('{"private-content')
+    elif change == 'later-success':
+        later = receipt.with_name('20991231T000000Z-' + candidate + '-00000000.json')
+        later.write_text(json.dumps(json.loads(receipt.read_text()) | {'status': 'success'}))
+    else:
+        receipt.write_text(json.dumps(json.loads(receipt.read_text()) | change))
+    before = host_state(host)
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert_refused(result, host, before, 'No receipt of an unsuccessful staging attempt')
+    assert 'private-content' not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize('change', ['edited', 'added', 'removed', 'baseline-code', 'marker'])
+def test_resume_refuses_unknown_or_partial_code_and_another_marker(tmp_path, change):
+    repo, baseline, candidate, env, host, _ = interrupted(tmp_path)
+    core = host / 'site/wp-content/mu-plugins/bioco-core'
+    message = 'Installed staging code is not exactly the commit to resume'
+    if change == 'edited':
+        (core / 'bioco-core.php').write_text('<?php /* unknown */\n')
+    elif change == 'added':
+        (core / 'unknown.php').write_text('<?php\n')
+    elif change == 'removed':
+        (core / 'bioco-core.php').unlink()
+    elif change == 'baseline-code':
+        (core / 'owned.php').write_text('<?php /* public owned code */\n')
+    else:
+        (host / 'marker.json').write_text(json.dumps({'commit': candidate}))
+        message = 'marker does not name the accepted baseline'
+    before = host_state(host)
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert_refused(result, host, before, message)
+
+
+def test_resume_refuses_a_sync_that_stopped_between_two_sources(tmp_path):
+    repo, baseline, _, env = fixture(tmp_path)
+    host = Path(env['BIOCO_TEST_HOST'])
+    (repo / 'wordpress/web/app/themes/bioco-divi/new.php').write_text('<?php\n')
+    candidate = add_commit(repo, 'newer')
+    failed = command(repo, baseline, candidate, env | {'TEST_PARTIAL_SYNC': '1'}, '--apply')
+    assert failed.returncode != 0, failed.stdout
+    assert (host / 'site/wp-content/mu-plugins/bioco-core/newer.php').exists()
+    before = host_state(host)
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert_refused(result, host, before, 'Installed staging code is not exactly the commit to resume')
+
+
+@pytest.mark.parametrize('scenario', ['baseline', 'before-baseline', 'after-candidate', 'unknown', 'short', 'empty'])
+def test_resume_commit_must_lie_between_baseline_and_candidate(tmp_path, scenario):
+    repo, baseline, installed, env, host, _ = interrupted(tmp_path)
+    candidate, commit = installed, {'unknown': 'c' * 40, 'short': installed[:12], 'empty': '',
+                                    'baseline': baseline}.get(scenario)
+    if scenario == 'before-baseline':
+        commit = git(repo, 'rev-parse', baseline + '^')
+    elif scenario == 'after-candidate':
+        commit = add_commit(repo, 'later')
+        for ref in ('remotes/origin/wordpress', 'heads/wordpress'):
+            git(repo, 'update-ref', 'refs/' + ref, candidate)
+        git(repo, 'checkout', '-q', candidate)
+    message = 'full lowercase Git SHA' if scenario in ('short', 'empty') else 'after the accepted baseline'
+    before = host_state(host)
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + commit, '--apply')
+    assert_refused(result, host, before, message)
+
+
+@pytest.mark.parametrize('on_lock,message', [
+    ('printf changed > site/wp-content/mu-plugins/bioco-core/owned.php', 'changed while acquiring'),
+    ("""printf '{"commit": "%040d"}' 0 > marker.json""", 'changed while acquiring'),
+    ('rm backups/receipts/*.json', 'No receipt of an unsuccessful staging attempt')])
+def test_resume_checks_marker_code_and_receipt_again_under_the_lease(tmp_path, on_lock, message):
+    repo, baseline, candidate, env, host, _ = interrupted(tmp_path)
+    events = (host / 'events').read_text()
+    receipts = set((host / 'backups/receipts').iterdir())
+    result = command(repo, baseline, candidate, env | {'TEST_ON_LOCK': on_lock},
+                     '--resume-installed=' + candidate, '--apply')
+    assert result.returncode != 0, result.stdout
+    assert message in result.stderr
+    assert (host / 'events').read_text() == events
+    assert set((host / 'backups/receipts').iterdir()) <= receipts
+
+
+@pytest.mark.parametrize('failure', ['TEST_FAIL_BACKUP', 'TEST_FAIL_RUNTIME', 'TEST_FAIL_MARKER'])
+def test_failed_resume_can_be_resumed_again(tmp_path, failure):
+    repo, baseline, installed, env, host, _ = interrupted(tmp_path)
+    marker = (host / 'marker.json').read_bytes()
+    failed = command(repo, baseline, installed, env | {failure: '1'}, '--resume-installed=' + installed, '--apply')
+    assert failed.returncode != 0, failed.stdout
+    assert (host / 'marker.json').read_bytes() == marker
+    result = command(repo, baseline, installed, env, '--resume-installed=' + installed, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((host / 'marker.json').read_text())['previous'] == baseline
+
+
+def test_failed_resume_with_a_newer_candidate_is_resumed_from_what_is_installed(tmp_path):
+    repo, baseline, installed, env, host, _ = interrupted(tmp_path)
+    candidate = add_commit(repo, 'newer')
+    resume = '--resume-installed=' + installed
+    assert command(repo, baseline, candidate, env | {'TEST_FAIL_RUNTIME': '1'}, resume, '--apply').returncode != 0
+    assert_refused(command(repo, baseline, candidate, env, resume, '--apply'), host, host_state(host),
+                   'Installed staging code is not exactly the commit to resume')
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((host / 'marker.json').read_text())['previous'] == baseline
+
+
+def test_resume_dry_run_checks_everything_and_writes_nothing(tmp_path):
+    repo, baseline, candidate, env, host, receipt = interrupted(tmp_path)
+    before = host_state(host)
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'remote-mutations=0' in result.stdout
+    assert '"resume_installed": "' + candidate + '"' in result.stdout
+    assert host_state(host) == before
+    receipt.unlink()
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate)
+    assert result.returncode != 0
+    assert 'No receipt of an unsuccessful staging attempt' in result.stderr
+
+
+@pytest.mark.parametrize('value', ['', 'a' * 40, 'a b; touch injected'])
+def test_workflow_passes_the_resume_input_as_one_optional_argument(tmp_path, value):
+    workflow = (ROOT / '.github/workflows/deploy-wordpress-staging.yml').read_text()
+    resume = workflow[workflow.index('      resume_installed:'):workflow.index('\nconcurrency:')]
+    assert 'required: false' in resume and "default: ''" in resume
+    assert 'BIOCO_STAGING_RESUME: ${{ inputs.resume_installed }}' in workflow
+    assert workflow.count('inputs.resume_installed') == 1
+    line = next(line for line in workflow.splitlines() if 'run: wordpress/scripts/release-wordpress-staging.sh' in line)
+    script = tmp_path / 'wordpress/scripts/release-wordpress-staging.sh'
+    script.parent.mkdir(parents=True)
+    script.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    script.chmod(0o755)
+    result = subprocess.run(['bash', '-e', '-c', line.split('run: ', 1)[1]], cwd=tmp_path, text=True,
+                            capture_output=True, env={'PATH': os.environ['PATH'], 'BIOCO_STAGING_RESUME': value})
+    assert result.stdout.splitlines()[3:] == ['--apply'] + (['--resume-installed=' + value] if value else [])
+    assert [path.name for path in tmp_path.iterdir()] == ['wordpress']
