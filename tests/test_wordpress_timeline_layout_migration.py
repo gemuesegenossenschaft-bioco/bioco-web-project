@@ -441,7 +441,7 @@ def test_every_changed_value_in_inherited_presets_is_refused(state, current):
 
 @pytest.mark.parametrize('state', ['former', 'current'])
 def test_every_changed_value_in_inherited_variables_is_refused(state, current):
-    """All of Divi's variable storage: used ones stop the page, by ID or by theme token; others do not."""
+    """All variables of the checked-in export and the body font: used ones stop the page, by ID or by theme token; others do not."""
     script = MUTATE + """
     $original = $input['divi'];
     $original['variables']['numbers']['gvid-fremd'] = ['label' => 'Fremd', 'value' => '9px', 'status' => 'active'];
@@ -591,13 +591,13 @@ def test_a_second_timeline_is_noticed_in_any_notation():
     assert states(pages) == ['refused'] * len(pages)
 
 
-@pytest.mark.parametrize('kind', ['element', 'group', 'group in element', 'element default', 'variable'])
+@pytest.mark.parametrize('kind', ['element', 'group', 'group in element', 'element default', 'variable', 'css variable'])
 def test_a_second_timeline_that_inherits_its_grid_is_noticed(kind):
     storage = divi()
     grid = '120px minmax(0, 1fr)'
-    if kind == 'variable':
+    if 'variable' in kind:
         storage['variables']['strings'] = {'gvid-raster': {'label': 'Raster', 'value': grid, 'status': 'active'}}
-        grid = '$variable({"type":"content","value":{"name":"gvid-raster","settings":{}}})$'
+        grid = '$variable({"type":"content","value":{"name":"gvid-raster","settings":{}}})$' if kind == 'variable' else 'var(--gvid-raster)'
     attrs = decoration(layout={'display': 'grid', 'gridTemplateColumns': grid})
     ref = {'module.decoration.layout': {'presetId': ['raster'], 'groupName': 'divi/layout'}}
     rows_, groups = storage['presets']['module']['divi/row'], storage['presets']['group']
@@ -781,6 +781,17 @@ def test_other_inherited_presets_stop_the_conversion_and_the_repetition(storage,
     assert states([[SAVED], [current]], storage) == ['unknown', 'unknown']
     result = command(APPLY, storage=storage)
     assert result['error'] == UNKNOWN and result['saved'] == []
+
+
+def test_a_variable_named_as_css_counts():
+    """var(--gvid-…) is the same variable as Divi's own $variable(…)$ notation."""
+    logs = []
+    for value in ('10px', '900px'):
+        storage = default_preset('module', 'divi/row', decoration(sizing={'minWidth': 'var(--gvid-mein)'}))
+        storage['variables']['numbers']['gvid-mein'] = {'label': 'Mein', 'value': value, 'status': 'active'}
+        logs.append(command({'post': '34', 'dump': True}, storage=storage)['log'])
+        assert f'"value":"{value}"' in logs[-1][4]
+    assert logs[0][1].startswith('presets: ') and logs[0][1] != logs[1][1]
 
 
 def test_a_variable_behind_a_variable_counts():
