@@ -344,3 +344,12 @@ function bioco_import_timeline_plan(string $content, callable $presets): array {
     }
     return $plan;
 }
+
+/** What the command wrote from this former content, or null if its timeline is in no known former state. */
+function bioco_import_timeline_written(string $former): ?string {
+    // The presets may have changed since; the bytes of the page decide.
+    [$start, $length, $section] = bioco_import_timeline_find($former, static fn(): array => []);
+    $print = bioco_import_timeline_fingerprint(bioco_import_timeline_canonical($section));
+    if (!in_array($print, array_column(bioco_import_timeline_fingerprints(), 'section'), true)) return null;
+    return substr_replace($former, serialize_block(bioco_import_timeline_converted($section)), $start, $length);
+}

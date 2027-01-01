@@ -101,7 +101,7 @@ for line in sys.stdin:
     print(json.dumps([cursor.rowcount, cursor.fetchall()]), flush=True)
 PY;
             $this->process = proc_open(['python3', '-c', $code], [['pipe', 'r'], ['pipe', 'w']], $this->sqlite);
-            $this->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt, post_parent)');
+            $this->run('CREATE TABLE posts (ID, post_type, post_name, post_status, post_content, post_modified, post_modified_gmt, post_parent, post_title, post_excerpt)');
             $this->run('CREATE TABLE options (option_name, option_value)');
             return;
         }
@@ -111,7 +111,7 @@ PY;
         $engine = getenv('BIOCO_TEST_MYSQL_ENGINE') ?: 'InnoDB';
         $this->run("CREATE DATABASE $name DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci");
         $this->mysql->select_db($name);
-        $this->run("CREATE TABLE posts (ID bigint PRIMARY KEY, post_type varchar(20), post_name varchar(200), post_status varchar(20), post_content longtext, post_modified datetime, post_modified_gmt datetime, post_parent bigint) ENGINE=$engine");
+        $this->run("CREATE TABLE posts (ID bigint PRIMARY KEY, post_type varchar(20), post_name varchar(200), post_status varchar(20), post_content longtext, post_modified datetime, post_modified_gmt datetime, post_parent bigint, post_title text, post_excerpt text) ENGINE=$engine");
         $this->run("CREATE TABLE options (option_name varchar(191) UNIQUE, option_value longtext) ENGINE=$engine");
         register_shutdown_function(fn() => $this->run("DROP DATABASE $name"));
     }
@@ -143,7 +143,8 @@ PY;
 }
 $wpdb = new FakeDatabase();
 $before = $input['content'] ?? serialize_blocks($input['blocks']);
-$wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s, 0)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00'));
+$wpdb->run($wpdb->prepare('INSERT INTO posts VALUES (34, %s, %s, %s, %s, %s, %s, 0, %s, %s)', $input['type'], 'wir', $input['status'], $before, '2026-12-01 10:00:00', '2026-12-01 09:00:00', 'Wir', 'Über uns'));
+foreach ($input['rows'] ?? [] as [$id, $type, $parent, $content, $title]) $wpdb->run($wpdb->prepare("INSERT INTO posts VALUES (%d, %s, 'r', 'inherit', %s, '2026-12-01 10:00:00', '2026-12-01 09:00:00', %d, %s, 'Über uns')", $id, $type, $content, $parent, $title));
 $options = ['et_divi_builder_global_presets_d5' => serialize($input['divi']['presets']), 'et_divi_global_variables' => serialize($input['divi']['variables'])];
 foreach ($options as $name => $value) $wpdb->run($wpdb->prepare('INSERT INTO options VALUES (%s, %s)', $name, $value));
 // WordPress loaded its option cache before the command started.
@@ -156,12 +157,17 @@ $log = [];
 function get_post($id) {
     global $wpdb;
     $row = $wpdb->run("SELECT * FROM posts WHERE ID = $id")[1][0] ?? null;
-    return $row ? (object) array_combine(['ID', 'post_type', 'post_name', 'post_status', 'post_content', 'post_modified', 'post_modified_gmt', 'post_parent'], $row) : null;
+    return $row ? (object) array_combine(['ID', 'post_type', 'post_name', 'post_status', 'post_content', 'post_modified', 'post_modified_gmt', 'post_parent', 'post_title', 'post_excerpt'], $row) : null;
 }
 function current_time($format, $gmt = false) { return $gmt ? '2026-12-30 16:00:00' : '2026-12-30 17:00:00'; }
 function clean_post_cache($id) { global $input; if ($input['hook'] ?? false) throw new RuntimeException('Cache hook failed.'); }
 function wp_revisions_enabled($page) { global $input; return $input['revisions'] ?? true; }
-function current_user_can($capability) { global $input; return $capability === 'edit_posts' && ($input['user'] ?? true); }
+function current_user_can($capability, ...$args) {
+    global $input;
+    // false: nobody; 'other': may edit posts, but not this page.
+    $user = $input['user'] ?? true;
+    return $user && ($capability === 'edit_posts' || ($capability === 'edit_post' && $args === [34] && $user !== 'other'));
+}
 $cleared = [];
 function did_action($name) { global $cleared; return $name === 'et_core_static_resources_removed' ? count($cleared) : 0; }
 // Like Divi 5.8: failed marker files and a missing user go unreported.
@@ -170,15 +176,22 @@ if ($input['cache'] ?? true) {
         static function get_cache_directory() { global $input; return $input['folder'] ?? '/missing'; }
         static function can_write_to_filesystem() { global $input; return ($input['cache'] ?? '') !== 'read-only'; }
         static function is_file_stale($path) { return file_exists($path . '.stale'); }
-        static function remove_static_resources($id, $owner = 'core') {
+        static function remove_static_resources($id, $owner = 'core', $force = false, $slug = 'all') {
             global $cleared, $input;
             if (($input['cache'] ?? '') === 'broken') throw new Error('cache');
             if (!current_user_can('edit_posts') || ($input['cache'] ?? '') === 'silent') return;
+            if (in_array($owner, $input['unknown'] ?? [], true)) return;
             $root = self::get_cache_directory();
-            foreach ([...glob("$root/$id/et-*.css"), ...glob("$root/*/et-*tb-$id*.css"), ...glob("$root/*/et-*tb-for-$id*.css"), ...glob("$root/et-*"), ...glob("$root/*/et-*wpe-$id*.css")] as $path) {
-                if (!in_array(basename($path), $input['stuck'] ?? [], true)) touch($path . '.stale');
+            // Divi's own patterns: loose files by owner alone, everything else by prefix.
+            [$o, $s] = [$owner === 'all' ? '*' : $owner, $slug === 'all' ? '*' : $slug];
+            $patterns = ["et-$o-*", "$id/et-$o-$s*"];
+            foreach (['tb', 'tb-for', 'wpe'] as $kind) {
+                foreach (['*', '*/*', '*/*/*'] as $folder) $patterns[] = "$folder/et-$o-$s-*$kind-$id*";
             }
-            $cleared[] = [$id, $owner, get_post($id)->post_content];
+            foreach ($patterns as $pattern) {
+                foreach (glob("$root/$pattern") as $path) if (!str_ends_with($path, '.stale')) touch($path . '.stale');
+            }
+            $cleared[] = [$id, get_post($id)->post_content];
         }
     }
 }
@@ -189,7 +202,8 @@ function _wp_put_post_revision($page) {
     if ($kind === 'none') return 0;
     if ($kind === 'error') return new WP_Error();
     $content = $kind === 'filtered' ? str_replace('Vorher', '', $page->post_content) : $page->post_content;
-    $wpdb->run($wpdb->prepare("INSERT INTO posts VALUES (35, 'revision', 'r', 'inherit', %s, %s, %s, %d)", $content, $page->post_modified, $page->post_modified_gmt, $page->ID));
+    $title = $kind === 'title' ? 'wir' : $page->post_title;
+    $wpdb->run($wpdb->prepare("INSERT INTO posts VALUES (35, 'revision', 'r', 'inherit', %s, %s, %s, %d, %s, %s)", $content, $page->post_modified, $page->post_modified_gmt, $page->ID, $title, $page->post_excerpt));
     // Hooks that work past WordPress, unnoticed by its object cache.
     if ($kind === 'removed') $wpdb->run('DELETE FROM posts WHERE ID = 35');
     if ($kind === 'moved') $wpdb->run('UPDATE posts SET post_parent = 7 WHERE ID = 35');
@@ -206,7 +220,7 @@ foreach (['native-migration', 'cli'] as $file) require "wordpress/web/app/mu-plu
 $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
 $after = get_post(34);
-$revisions = array_column($wpdb->run('SELECT post_content FROM posts WHERE ID <> 34')[1], 0);
+$revisions = array_column($wpdb->run('SELECT post_content FROM posts WHERE ID = 35')[1], 0);
 echo json_encode(['cleared' => $cleared, 'log' => $log, 'error' => $error, 'content' => $after->post_content, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
     'status' => $after->post_status, 'revision' => $revisions === [] ? null : $revisions === [$before]]);
 """
@@ -262,7 +276,7 @@ def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early=
     result = php(CLI, {**more, 'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
     left = more.get('veto') and result['revision'] is not None
     # A page the command changed has its former content as the only revision, any other has none.
-    assert left or result['revision'] == (True if result['saved'] and 'post_content' not in race else None)
+    assert left or 'restore' in flags or result['revision'] == (True if result['saved'] and 'post_content' not in race else None)
     return {key: result[key] for key in ('log', 'error', 'saved', 'content', 'cleared')}
 
 
@@ -332,6 +346,11 @@ def test_unknown_state_prints_its_fingerprints_and_the_compared_state():
     ({'post': '0'}, {}),
     ({**APPLY, 'dry-run': True}, {}),
     ({**APPLY, 'dump': True}, {}),
+    ({**APPLY, 'restore': '35'}, {}),
+    ({'post': '34', 'restore': '35', 'dump': True}, {}),
+    ({'post': '34', 'restore': True}, {}),
+    ({'post': '34', 'restore': '0'}, {}),
+    ({'post': '34', 'restore': '35'}, {}),
     ({'post': '99', 'apply': True}, {}),
     (APPLY, {'type': 'post'}),
     (APPLY, {'status': 'trash'}),
@@ -752,6 +771,19 @@ def test_any_save_between_reading_and_writing_wins(race):
         assert result['saved'] == []
 
 
+@pytest.mark.parametrize('race', [
+    'DELETE FROM posts WHERE ID = 35',
+    "UPDATE posts SET post_content = REPLACE(post_content, 'Zeitleiste', 'zeitleiste') WHERE ID = 35",
+    'UPDATE posts SET post_parent = 7 WHERE ID = 35',
+    "UPDATE posts SET post_type = 'post' WHERE ID = 35",
+    "UPDATE posts SET post_title = 'wir' WHERE ID = 34",
+])
+def test_the_page_is_only_written_while_its_backup_exists(race):
+    result = command(APPLY, content=raw(SAVED), race=race)
+    assert result['error'] == 'wir: Concurrent edit: wir' and result['content'] == raw(SAVED) and result['cleared'] == []
+    assert 'Alter Stand gesichert als Revision 35.' in result['log'] and 'converted 34.' not in result['log']
+
+
 PRESET_SAVES = [
     "UPDATE options SET option_value = REPLACE(option_value, '1789587050', '1789587051') WHERE option_name = 'et_divi_builder_global_presets_d5'",
     "UPDATE options SET option_value = REPLACE(option_value, '48px', '72px') WHERE option_name = 'et_divi_global_variables'",
@@ -782,16 +814,16 @@ def test_unknown_preset_storage_is_refused():
 
 def test_apply_clears_the_css_cache_of_the_saved_page_and_the_dry_run_does_not():
     first = command(APPLY)
-    assert first['error'] is None and first['cleared'] == [[34, 'all', first['content']]]
+    assert first['error'] is None and first['cleared'] == [[34, first['content']]]
     # A repetition writes nothing, but clears again: this repairs an unconfirmed first run.
     again = command(APPLY, content=first['content'])
-    assert again['saved'] == [] and again['cleared'] == [[34, 'all', first['content']]]
+    assert again['saved'] == [] and again['cleared'] == [[34, first['content']]]
     for content in (raw(SAVED), first['content']):
         preview = command({'post': '34'}, content=content, user=False)
         assert preview['error'] is None and preview['cleared'] == []
 
 
-@pytest.mark.parametrize('missing,word', [({'user': False}, '--user'), ({'cache': False}, 'CSS-Cache'), ({'cache': 'read-only'}, 'CSS-Cache')])
+@pytest.mark.parametrize('missing,word', [({'user': False}, '--user'), ({'user': 'other'}, '--user'), ({'cache': False}, 'CSS-Cache'), ({'cache': 'read-only'}, 'CSS-Cache')])
 def test_apply_needs_a_way_to_clear_the_css_cache_before_it_writes(missing, word):
     result = command(APPLY, **missing)
     assert word in result['error'] and result['saved'] == [] and result['log'] == []
@@ -806,6 +838,13 @@ def test_a_later_problem_says_that_the_page_is_saved(failure):
     assert len(result['cleared']) == ('cache' not in failure)
 
 
+def block_marker(path):
+    """Divi's marker for this file cannot be written: its name points into a missing folder."""
+    marker = path.with_name(path.name + '.stale')
+    marker.symlink_to(path.parent / 'fehlt' / 'marker')
+    return marker
+
+
 @pytest.mark.parametrize('stuck', ['et-core-unified-34-1.css', '777/et-core-unified-wpe-34.css', '34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css'])
 def test_css_that_stays_valid_is_not_a_success(stuck, tmp_path):
     names = ['et-core-unified-34-1.css', '777/et-core-unified-wpe-34.css', '34/et-core-unified-34.min.css', '34/et-divi-dynamic-late.css', '777/et-core-unified-tb-34-tb-9-777.css', '777/et-core-unified-tb-for-34.css']
@@ -814,12 +853,15 @@ def test_css_that_stays_valid_is_not_a_success(stuck, tmp_path):
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text('alt')
     folder = str(tmp_path)
-    result = command(APPLY, folder=folder, stuck=[Path(stuck).name])
+    marker = block_marker(tmp_path / stuck)
+    result = command(APPLY, folder=folder)
     assert Path(stuck).name in result['error'] and 'umgestellt, aber' in result['error'] and len(result['saved']) == 1
     # Still stuck, then repaired.
     again = {'content': result['content'], 'folder': folder}
-    assert Path(stuck).name in command(APPLY, stuck=[Path(stuck).name], **again)['error']
+    assert Path(stuck).name in command(APPLY, **again)['error']
+    marker.unlink()
     assert command(APPLY, **again)['error'] is None
+    assert [name for name in others if (tmp_path / (name + '.stale')).exists()] == []
 
 
 @pytest.mark.parametrize('linked', [False, True])
@@ -832,7 +874,8 @@ def test_a_newer_date_and_a_linked_folder_hide_no_valid_css(linked, tmp_path):
     path = folder / '34/et-core-unified-34.css'
     path.write_text('alt')
     os.utime(path, (time.time() + 60,) * 2)
-    result = command(APPLY, folder=str(folder), stuck=[path.name])
+    block_marker(path)
+    result = command(APPLY, folder=str(folder))
     assert path.name in result['error'] and 'umgestellt, aber' in result['error']
 
 
@@ -844,7 +887,7 @@ def test_a_revision_that_cannot_be_removed_is_named():
     assert 'Alter Stand gesichert als Revision 35.' in command(APPLY)['log']
 
 
-@pytest.mark.parametrize('revision', ['throws', 'none', 'error', 'filtered', 'removed', 'moved'])
+@pytest.mark.parametrize('revision', ['throws', 'none', 'error', 'filtered', 'removed', 'moved', 'title'])
 def test_without_an_exact_revision_nothing_is_written(revision):
     result = command(APPLY, (text_section('<p>Vorher</p>'), SAVED), revision=revision)
     assert result['error'] and result['saved'] == [] and result['cleared'] == []
@@ -862,3 +905,107 @@ def test_filtered_preset_values_are_refused(name):
     """The guarded row would not be what the fingerprint was computed from."""
     result = command(APPLY, filter={name: {'other': 'value'}})
     assert 'A filter changes' in result['error'] and result['saved'] == []
+
+
+def test_only_files_of_exactly_this_page_are_cleared(tmp_path):
+    """Divi looks for prefixes: page 34 would also hit 340, and every loose file of an owner."""
+    own = ['34/et-core-unified-34.min.css', '34/et-divi-dynamic-tb-9-34-late.css', '777/et-core-unified-tb-for-34.min.css',
+           'a/b/c/et-core-unified-wpe-34-777.css', 'et-core-unified-34-1789587050.min.css']
+    foreign = ['777/et-core-unified-tb-for-340.css', '777/et-core-unified-tb-340-777.css', '777/et-core-unified-wpe-341.css', '777/et-core-unified-tb-for-134.css',
+               '340/et-core-unified-340.min.css', 'et-core-unified-340.min.css', 'et-core-unified-7-34.css', 'et-custom-fremd.css', 'et-divi-customizer-global.min.css', '34/fremd.css']
+    for name in own + foreign:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text('alt')
+    # An owner this Divi does not know leaves everything as it is; the next one is used.
+    result = command(APPLY, folder=str(tmp_path), unknown=['monarch'])
+    assert result['error'] is None and len(result['cleared']) == 1
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*.stale')) == sorted(name + '.stale' for name in own)
+
+
+def test_loose_files_of_every_owner_stop_the_command_before_it_writes(tmp_path):
+    for owner in ('custom', 'monarch', 'bloom', 'extra', 'epanel', 'builder', 'divi', 'core'):
+        (tmp_path / f'et-{owner}-fremd.css').write_text('alt')
+    result = command(APPLY, folder=str(tmp_path))
+    assert 'Stammordner' in result['error'] and result['saved'] == [] and list(tmp_path.glob('*.stale')) == []
+
+
+RESTORE = {'post': '34', 'restore': '35'}
+
+
+@pytest.fixture(scope='module')
+def converted():
+    """Former page, page as the command wrote it and the revision it left behind."""
+    former = raw(text_section('<p>Vorher</p>'), SAVED, text_section('<p>Nachher</p>'))
+    return former, command(APPLY, content=former)['content'], [35, 'revision', 34, former, 'Wir']
+
+
+def test_restore_brings_back_exactly_the_former_page(converted):
+    former, page, revision = converted
+    preview = command({**RESTORE, 'dry-run': True}, content=page, rows=[revision], user=False)
+    assert preview['error'] is None and preview['saved'] == [] and preview['cleared'] == [] and preview['log'] == ['would-restore 34.']
+    result = command(RESTORE, content=page, rows=[revision])
+    assert result['error'] is None and result['content'] == former and result['log'][-1] == 'restored 34.'
+    assert result['cleared'] == [[34, former]]
+    again = command(RESTORE, content=former, rows=[revision])
+    assert again['error'] is None and again['saved'] == [] and again['log'][-1] == 'unchanged 34: bereits zurückgestellt.'
+    assert again['cleared'] == [[34, former]]
+    assert command(APPLY, content=former)['content'] == page
+
+
+def test_restore_works_after_the_presets_changed(converted):
+    former, page, revision = converted
+    result = command(RESTORE, content=page, rows=[revision], storage=edit_preset(SPACING, decoration(spacing={'padding': {'top': '1px'}})))
+    assert result['error'] is None and result['content'] == former
+
+
+@pytest.mark.parametrize('change,word', [
+    ('title', 'seit der Umstellung geändert'), ('excerpt', 'seit der Umstellung geändert'),
+    ('paragraph', 'seit der Umstellung geändert'), ('timeline', 'seit der Umstellung geändert'),
+    ('missing', 'nicht gefunden'), ('foreign', 'nicht gefunden'), ('page', 'nicht gefunden'),
+    ('converted', 'keinen bekannten alten Stand'), ('other', 'keinen bekannten alten Stand'), ('user', '--user'), ('owner', '--user'),
+])
+def test_restore_refuses_everything_else_without_writing(change, word, converted):
+    former, page, revision = converted
+    user, early = True, ''
+    if change == 'title':
+        early = "UPDATE posts SET post_title = 'Wir alle' WHERE ID = 34"
+    if change == 'excerpt':
+        early = "UPDATE posts SET post_excerpt = 'über uns' WHERE ID = 34"
+    if change == 'paragraph':
+        page = page.replace('Nachher', 'Später')
+    if change == 'timeline':
+        page = page.replace('Zeitleiste', 'zeitleiste')
+    if change == 'foreign':
+        revision = [35, 'revision', 7, former, 'Wir']
+    if change == 'page':
+        revision = [35, 'page', 34, former, 'Wir']
+    if change == 'converted':
+        revision = [35, 'revision', 34, page, 'Wir']
+    if change == 'other':
+        def narrow(tree):
+            controls(tree['innerBlocks'][1])['sizing']['desktop']['value']['maxWidth'] = '900px'
+        revision = [35, 'revision', 34, former.replace(raw(SAVED), raw(edited(narrow))), 'Wir']
+    if change in ('user', 'owner'):
+        user = False if change == 'user' else 'other'
+    result = command(RESTORE, content=page, rows=[] if change == 'missing' else [revision], user=user, early=early)
+    assert word in result['error'] and result['content'] == page and result['cleared'] == [] and result['log'] == []
+
+
+@pytest.mark.parametrize('race', [
+    "UPDATE posts SET post_content = REPLACE(post_content, 'Nachher', 'nachher') WHERE ID = 34",
+    "UPDATE posts SET post_title = 'Wir alle' WHERE ID = 34",
+    "UPDATE posts SET post_status = 'trash' WHERE ID = 34",
+    'DELETE FROM posts WHERE ID = 35',
+])
+def test_any_save_before_the_restore_is_written_wins(race, converted):
+    former, page, revision = converted
+    result = command(RESTORE, content=page, rows=[revision], race=race)
+    assert result['error'] == 'wir: Concurrent edit: wir' and result['cleared'] == []
+    assert result['content'] == (page.replace('Nachher', 'nachher') if 'Nachher' in race else page)
+
+
+@pytest.mark.parametrize('failure', [{'cache': 'silent'}, {'cache': 'broken'}, {'hook': True}, {'late': True}])
+def test_a_problem_after_the_restore_says_that_the_page_is_restored(failure, converted):
+    former, page, revision = converted
+    result = command(RESTORE, content=page, rows=[revision], **failure)
+    assert 'zurückgestellt, aber' in result['error'] and result['content'] == former and result['log'] == []

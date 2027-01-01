@@ -51,13 +51,28 @@ function bioco_import_native_content(string $content): array {
     return [$count ? serialize_blocks($blocks) : $content, $count];
 }
 
+/** SQL that counts 1 while the revision holds this content and the page's own title and excerpt. */
+function bioco_import_native_kept(int $revision, int $page, string $content): string {
+    global $wpdb;
+    return $wpdb->prepare(
+        "SELECT COUNT(*) AS kept FROM {$wpdb->posts} r JOIN {$wpdb->posts} p ON p.ID = r.post_parent WHERE r.ID = %d AND r.post_type = 'revision' AND r.post_parent = %d AND BINARY r.post_content = BINARY %s AND BINARY r.post_title = BINARY p.post_title AND BINARY r.post_excerpt = BINARY p.post_excerpt",
+        $revision, $page, $content
+    );
+}
+
+function bioco_import_native_is_kept(int $revision, int $page, string $content): bool {
+    global $wpdb;
+    return (int) $wpdb->get_var(bioco_import_native_kept($revision, $page, $content)) === 1;
+}
+
 /**
+ * Replace the content only if the page is still the one that was read.
  * Compare-and-swap works on staging's MyISAM tables as well as InnoDB.
  * $options lists stored option values (null: no such row) the content was computed
- * from. They are compared in the same statement, so no save can slip in between.
+ * from, $revision the backup that must still hold $former. They are compared in the
+ * same statement, so no save can slip in between.
  */
-/** Replace the content only if the page and the given option rows are still the ones that were read. */
-function bioco_import_native_update($page, string $content, array $options = []): void {
+function bioco_import_native_update($page, string $content, array $options = [], int $revision = 0, string $former = ''): void {
     global $wpdb;
     $unchanged = '';
     foreach ($options as $name => $value) {
@@ -65,6 +80,8 @@ function bioco_import_native_update($page, string $content, array $options = [])
             ? $wpdb->prepare(" AND NOT EXISTS (SELECT 1 FROM {$wpdb->options} WHERE option_name = %s)", $name)
             : $wpdb->prepare(" AND EXISTS (SELECT 1 FROM {$wpdb->options} WHERE option_name = %s AND BINARY option_value = BINARY %s)", $name, $value);
     }
+    // MySQL reads the updated table itself only through a derived table, which the count keeps separate.
+    if ($revision) $unchanged .= ' AND EXISTS (SELECT 1 FROM (' . bioco_import_native_kept($revision, (int) $page->ID, $former) . ') AS backups WHERE kept = 1)';
     // BINARY prevents a case/accent-insensitive database collation accepting an edit.
     $updated = $wpdb->query($wpdb->prepare(
         // Type, status and date also catch changes that leave the content alone, such as the trash.
@@ -93,10 +110,7 @@ function bioco_import_native_revision($page): int {
     catch (Throwable $error) { throw new RuntimeException('Fehler beim Sichern des alten Stands: ' . $error->getMessage() . ' Die Seite ist nicht geändert, eine Revision kann schon angelegt sein.'); }
     $id = is_wp_error($id) ? 0 : (int) $id;
     // Not get_post(): the object cache may still hold what was meant to be saved.
-    if ($id > 0 && (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT COUNT(*) FROM {$wpdb->posts} WHERE ID = %d AND post_type = 'revision' AND post_parent = %d AND BINARY post_content = BINARY %s",
-        $id, $page->ID, $page->post_content
-    )) === 1) return $id;
+    if ($id > 0 && bioco_import_native_is_kept($id, (int) $page->ID, $page->post_content)) return $id;
     throw new RuntimeException('Der alte Stand liess sich nicht unverändert als Revision sichern. Mit --user=<Administrator> versuchen. Die Seite ist nicht geändert.' . ($id > 0 ? bioco_import_native_revision_discard($id) : ''));
 }
 
@@ -116,33 +130,71 @@ function bioco_import_native_written(int $id, string $content): ?bool {
     return is_string($saved) ? $saved === $content : null;
 }
 
-/** Divi silently keeps its CSS files when no user with edit_posts is set, which is the default in WP-CLI. */
-function bioco_import_divi_cache_check(): void {
-    foreach (['remove_static_resources', 'get_cache_directory', 'is_file_stale', 'can_write_to_filesystem'] as $method) {
-        if (!is_callable(['ET_Core_PageResource', $method])) throw new RuntimeException('Divis CSS-Cache ist nicht erreichbar. Nichts geändert.');
-    }
-    if (!current_user_can('edit_posts')) throw new RuntimeException('--apply braucht --user=<Login> mit Bearbeitungsrecht, sonst leert Divi seinen CSS-Cache nicht. Nichts geändert.');
-    if (!ET_Core_PageResource::can_write_to_filesystem()) throw new RuntimeException('Divi kann seinen CSS-Cache nicht schreiben. Nichts geändert.');
+/** What a revision of this page holds, read past the object cache. */
+function bioco_import_native_revision_content(int $revision, int $page): string {
+    global $wpdb;
+    $content = $wpdb->get_var($wpdb->prepare("SELECT post_content FROM {$wpdb->posts} WHERE ID = %d AND post_type = 'revision' AND post_parent = %d", $revision, $page));
+    if (!is_string($content)) throw new RuntimeException('Revision ' . $revision . ' dieser Seite nicht gefunden. Nichts geändert.');
+    return $content;
 }
 
 /**
- * The direct UPDATE skips save_post, so clear what Divi would clear there. Divi ignores failed
- * file writes, so afterwards look at every file it clears for a page. A file a visitor rebuilt
- * in between is reported too: its date does not prove which content it was built from.
+ * Divi's resource owners without loose files in the cache root. Divi clears those files of an
+ * owner for every page, whatever else it is asked to clear.
  */
-function bioco_import_divi_cache_clear(int $id): void {
-    $confirmed = did_action('et_core_static_resources_removed');
-    ET_Core_PageResource::remove_static_resources($id, 'all');
-    if (did_action('et_core_static_resources_removed') <= $confirmed) throw new RuntimeException('Divi hat das Leeren des CSS-Caches nicht bestätigt.');
+function bioco_import_divi_cache_owners(): array {
+    $root = rtrim(ET_Core_PageResource::get_cache_directory(), '/');
+    return array_values(array_filter(
+        ['custom', 'monarch', 'bloom', 'extra', 'epanel', 'builder', 'divi', 'core'],
+        static fn(string $owner): bool => glob($root . '/et-' . $owner . '-*') === []
+    ));
+}
+
+/** Divi silently keeps its CSS files when no user with edit_posts is set, which is the default in WP-CLI. */
+function bioco_import_divi_cache_check(int $id): void {
+    foreach (['remove_static_resources', 'get_cache_directory', 'is_file_stale', 'can_write_to_filesystem'] as $method) {
+        if (!is_callable(['ET_Core_PageResource', $method])) throw new RuntimeException('Divis CSS-Cache ist nicht erreichbar. Nichts geändert.');
+    }
+    if (!current_user_can('edit_posts') || !current_user_can('edit_post', $id)) throw new RuntimeException('Es braucht --user=<Login> mit Bearbeitungsrecht für diese Seite. Nichts geändert.');
+    if (!ET_Core_PageResource::can_write_to_filesystem()) throw new RuntimeException('Divi kann seinen CSS-Cache nicht schreiben. Nichts geändert.');
+    if (!bioco_import_divi_cache_owners()) throw new RuntimeException('Im Stammordner von Divis CSS-Cache liegen Dateien aller Bereiche, Divi würde sie mit leeren. Zuerst das statische CSS in den Divi-Optionen leeren. Nichts geändert.');
+}
+
+/** Divi's files of exactly this page: in its folder, or named after it as template, template target or loose file. */
+function bioco_import_divi_cache_files(int $id): array {
     clearstatcache();
     $root = rtrim(ET_Core_PageResource::get_cache_directory(), '/');
-    if (!is_dir($root)) return;
+    $files = [];
+    if (!is_dir($root)) return $files;
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS | FilesystemIterator::FOLLOW_SYMLINKS)) as $path => $file) {
         $name = basename($path);
-        if (!str_starts_with($name, 'et-') || !str_ends_with($name, '.css')) continue;
-        $own = dirname($path) === $root || str_starts_with($path, $root . '/' . $id . '/') || preg_match('/(?:tb|tb-for|wpe)-' . $id . '(?!\d)/', $name);
-        if ($own && is_file($path) && !ET_Core_PageResource::is_file_stale($path)) {
-            throw new RuntimeException('Altes CSS der Seite ist noch gültig: ' . $name . '.');
-        }
+        if (!str_starts_with($name, 'et-') || str_ends_with($name, '.stale') || !is_file($path)) continue;
+        if (str_starts_with($path, $root . '/' . $id . '/')
+            || preg_match('/-(?:tb|tb-for|wpe)-' . $id . '(?!\d)/', $name)
+            // Older loose files may end with the time they were built.
+            || (dirname($path) === $root && preg_match('/^et-\D+-' . $id . '(?:-\d+)?(?:\.min)?\.(?:css|js)$/', $name))) $files[] = $path;
     }
+    return $files;
+}
+
+/**
+ * The direct UPDATE skips save_post, so clear what Divi would clear there. Divi finds files by
+ * prefix (page 8 also hits 80), so it gets a name no file has and only clears its other caches;
+ * the page's own files are marked here the way Divi does. Afterwards look at each of them. A file
+ * a visitor rebuilt in between is reported too: its date does not prove which content it was built from.
+ */
+function bioco_import_divi_cache_clear(int $id): void {
+    $before = did_action('et_core_static_resources_removed');
+    foreach (bioco_import_divi_cache_owners() as $owner) {
+        ET_Core_PageResource::remove_static_resources($id, $owner, false, 'bioco-keine-datei');
+        if (did_action('et_core_static_resources_removed') > $before) break;
+    }
+    $confirmed = did_action('et_core_static_resources_removed') > $before;
+    foreach (bioco_import_divi_cache_files($id) as $path) {
+        if (!ET_Core_PageResource::is_file_stale($path)) @touch($path . '.stale');
+    }
+    foreach (bioco_import_divi_cache_files($id) as $path) {
+        if (!ET_Core_PageResource::is_file_stale($path)) throw new RuntimeException('Altes CSS der Seite ist noch gültig: ' . basename($path) . '.');
+    }
+    if (!$confirmed) throw new RuntimeException('Divi hat das Leeren des CSS-Caches nicht bestätigt.');
 }
