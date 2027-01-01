@@ -56,8 +56,17 @@
     }
     return found;
   }
+  /** An outcome row counts only if it says something: its text may be switched off or removed in Divi. */
   function visibleRow(scope, selector) {
-    return own(scope, selector).filter(function (row) {return !hiddenBy(scope, row);})[0];
+    return own(scope, selector).filter(function (row) {
+      if (hiddenBy(scope, row)) return false;
+      var texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        var parent = texts.currentNode.parentElement;
+        if (texts.currentNode.textContent.trim() && !parent.closest('script, style') && !hiddenBy(scope, parent)) return true;
+      }
+      return false;
+    })[0];
   }
   function syncValues(form) {
     var scope = scopeFor(form);
@@ -145,7 +154,8 @@
     stateFor(form, 'idle');
     // A connection saved in a hidden row, or in an outcome row that starts hidden, would hide the CAPTCHA and every message.
     var hidden = hiddenBy(scope, form.parentNode);
-    if (hidden) hidden.before(form.parentNode);
+    // A closed group around the whole form opens as one.
+    if (hidden && !hidden.contains(buttons[0])) hidden.before(form.parentNode);
     // The fields disappear after success. The status area must not go with them.
     own(scope, '.bioco-form-fields').forEach(function (row) {if (status && row.contains(status)) row.before(status);});
     window.BiocoForms.mount({
@@ -161,13 +171,14 @@
       // The visitor is at the submit button, the status area above the first field.
       onOutcome: function (target, json) {
         // The membership wizard already leads to the step with the first wrong field.
-        if (type === 'membership' && json && Object.keys(json.fieldErrors || {}).length) return;
-        var shown = status && !status.hidden ? status : visibleRow(scope, '.bioco-form-state-success');
+        if (type === 'membership' && json && fields.some(function (input) {return (json.fieldErrors || {})[input.name.replace(/\[\]$/, '')];})) return;
+        var shown = status && !status.hidden ? status : visibleRow(scope, '.bioco-form-state-success, .bioco-form-state-error');
         if (!shown) return;
         if (!shown.hasAttribute('tabindex')) shown.tabIndex = -1;
         shown.focus({preventScroll: true});
-        // Not `nearest`: that leaves a message where the sticky site header covers it. style.css keeps the distance.
-        shown.scrollIntoView({block: 'start'});
+        // `nearest` alone leaves a message where the sticky site header covers it. style.css sets the distance.
+        var covered = shown.getBoundingClientRect().top < parseFloat(window.getComputedStyle(shown).scrollMarginTop);
+        shown.scrollIntoView({block: covered ? 'start' : 'nearest'});
       },
       onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {

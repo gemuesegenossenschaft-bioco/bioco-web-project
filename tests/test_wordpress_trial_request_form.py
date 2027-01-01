@@ -398,6 +398,59 @@ def test_outcome_is_scrolled_into_view_and_focused(browser, rendered, width, row
         context.close()
 
 
+@pytest.mark.parametrize('width,height', [(390, 500), (1000, 500)])
+@pytest.mark.parametrize('place', ['below', 'above'])
+@pytest.mark.parametrize('kind', ['rejected', 'network', 'captcha', 'transport'])
+def test_error_row_is_scrolled_into_view_and_focused(browser, rendered, width, height, place, kind):
+    move = '<script>document.querySelector(".bioco-form-fields").before(document.querySelector(".bioco-form-state-error"))</script>'
+    hung = '<script>delete window.turnstile;BIOCO_FORMS_TURNSTILE_TIMEOUT_MS=100;document.head.appendChild=(node)=>node;</script>' if kind == 'transport' else ''
+    page, context = open_page(browser, HEADER + hung + rendered['public'] + (move if place == 'above' else ''), width)
+    try:
+        page.set_viewport_size({'width': width, 'height': height})
+        fill(page)
+        text = {'rejected': 'Bitte prüfen', 'network': 'Es ist ein Fehler aufgetreten', 'captcha': 'kein Roboter', 'transport': 'konnte nicht geladen werden'}[kind]
+        page.evaluate('window.answers.push({status:400,body:{success:false,error:"Bitte prüfen",fieldErrors:{depot:"Depot fehlt"}}})')
+        if kind == 'network':
+            page.evaluate('()=>{window.fetch=()=>Promise.reject(new Error());}')
+        if kind == 'transport':
+            page.wait_for_function('document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
+        if kind == 'captcha':
+            page.evaluate('window.captcha["expired-callback"]()')
+        # The button sits at the lower edge, as after scrolling through the fields.
+        page.evaluate('document.querySelector("[type=submit]").scrollIntoView({block:"end"})')
+        page.evaluate('document.querySelector("[type=submit]").click()')
+        page.wait_for_function('document.activeElement.classList.contains("bioco-form-state-error")')
+        assert on_screen(page, text)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('content', ['<div style="display:none">Text</div>', '<div style="opacity:0">Text</div>', '<div style="visibility:hidden">Text</div>', ' <style>p{}</style>', ''])
+@pytest.mark.parametrize('answer,state,text', [('{status:502,body:{success:false,error:"Störung"}}', 'error', 'Störung'), (SUCCESS, 'success', 'Danke für deine Anfrage')])
+def test_outcome_row_without_visible_text_leaves_the_message_to_the_status_area(browser, rendered, content, answer, state, text):
+    page, context = open_page(browser, rendered['public'])
+    try:
+        page.evaluate('(html)=>document.querySelectorAll(".bioco-form-state-error,.bioco-form-state-success").forEach((row)=>{row.innerHTML=html;})', content)
+        fill(page)
+        page.evaluate('window.answers.push(' + answer + ')')
+        send(page, 1, state)
+        assert page.get_by_role('status').is_visible() and text in page.get_by_role('status').inner_text()
+    finally:
+        context.close()
+
+
+def test_closed_group_around_the_whole_form_keeps_the_connection(browser, rendered):
+    group = '<script>{const scope=document.querySelector(".bioco-form-scope"),group=document.createElement("div");group.id="group";group.style.display="none";group.append(...scope.childNodes);scope.append(group);}</script>'
+    page, context = open_page(browser, rendered['public'] + group)
+    try:
+        assert page.locator('#group .bioco-native-controller').count() == 1
+        page.evaluate('document.getElementById("group").style.display=""')
+        fill(page)
+        send(page, 1, 'success')
+    finally:
+        context.close()
+
+
 def test_failed_captcha_script_on_load_neither_scrolls_nor_takes_focus(browser, rendered):
     page, context = open_page(browser, HEADER + '<script>delete window.turnstile;BIOCO_FORMS_TURNSTILE_TIMEOUT_MS=100;document.head.appendChild=(node)=>node;</script>' + rendered['public'])
     try:

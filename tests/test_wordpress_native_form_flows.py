@@ -174,6 +174,8 @@ def test_added_native_membership_step_back_prefill_summary_error_retry(browser,r
         page.locator('[type="submit"]').click()
         page.wait_for_function('window.traffic.length===1 && document.querySelector("[type=submit]").disabled===false')
         assert page.locator('[data-wizard-progress]').inner_text()=='Step 3 of 7'
+        # The wizard leads to the wrong field; the message must not take the focus back.
+        assert page.evaluate('!document.activeElement.closest(".form-message,.bioco-form-state-error")')
         original=page.evaluate('window.traffic[0]')
         assert original['membershipType']=='abo' and original['aboType']=='standard'
         assert original['additionalShares']=='2' and original['sharesOnly']=='0'
@@ -182,10 +184,12 @@ def test_added_native_membership_step_back_prefill_summary_error_retry(browser,r
         assert original['zip']=='001' and len(original['submissionId'])==32
         for _ in range(4): page.locator('[data-wizard-next]').click()
         # Verify retry identity before the terminal response navigates away.
-        page.evaluate('window.answers.push({status:503,body:{success:false,error:"Safe retry"}})')
+        page.evaluate('window.answers.push({status:503,body:{success:false,error:"Safe retry",fieldErrors:{submissionId:"Rejected"}}})')
         page.locator('[type="submit"]').click()
         page.wait_for_function('window.traffic.length===2 && document.querySelector("[type=submit]").disabled===false')
         assert page.evaluate('window.traffic[1].submissionId')==original['submissionId']
+        # No visible field to lead to, so the message itself is shown.
+        assert 'Safe retry' in page.evaluate('document.activeElement.textContent') and page.evaluate('document.activeElement!==document.body')
         page.locator('[type="submit"]').click()
         page.wait_for_url(ORIGIN+'/custom-thanks/')
         assert page.locator('h1').inner_text()=='Captured thank-you page'
