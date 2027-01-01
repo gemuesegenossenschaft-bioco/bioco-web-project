@@ -75,6 +75,11 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
   read its directory.
 - The front controller is copied by hand and is not part of a code release. A change to it must
   be copied again.
+- A rollback of production, by hand or automatic (ADR 0006), to code without the own host closes
+  docs.bioco.ch with 503, because the front controller stays and finds no `host.php`. With the
+  next release that has it, the host opens again.
+- The import (ADR 0012) stays on the main site. Its screen, its lock and unfinished versions are
+  out of reach on the own host.
 - If the name led to the document root of bioco.ch, WordPress would refuse it, but files, other
   applications and page caches there (`advanced-cache.php`, LiteSpeed) would answer first. It must therefore never be an alias of that directory.
 - The files for certificate checks under `/.well-known/` stay reachable, also while closed.

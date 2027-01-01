@@ -83,7 +83,7 @@ function bioco_docs_former_address(string $slug): ?string {
     if ($plain === '') return bioco_docs_url();
     // One row for each former address, written by the import (#357).
     $pages = get_posts(['post_type' => BIOCO_DOCS_TYPE, 'post_status' => 'private', 'numberposts' => -1, 'orderby' => 'ID', 'order' => 'ASC',
-        'meta_key' => '_bioco_doc_old_path', 'meta_value' => '/' . $plain . '/']);
+        'meta_key' => BIOCO_DOCS_OLD_PATH, 'meta_value' => '/' . $plain . '/']);
     usort($pages, static fn($a, $b) => (bioco_docs_archived($a) !== '') <=> (bioco_docs_archived($b) !== ''));
     $page = $pages[0] ?? ($plain !== $slug ? bioco_docs_find($plain) : null);
     return $page ? bioco_docs_page_url($page) : null;

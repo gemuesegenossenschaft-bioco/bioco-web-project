@@ -67,3 +67,5 @@ Der Pfad ist das Verzeichnis mit `wp-load.php`. Die Textdatei lässt sich im Dat
 2. Die Zeile `BIOCO_DOCS_HOST` aus `wp-config.php` entfernen. Der Link verschwindet. Gespeicherte Seiten ändern sich nicht.
 3. Den DNS-Eintrag auf den alten Wert stellen.
 4. Verzeichnis und Domain geschlossen stehen lassen, bis die TTL abgelaufen ist. Bis dahin kommen noch Anfragen an, die sonst eine andere Site des Servers beantworten könnte.
+
+Setzt ein Produktions-Release den Code auf einen Stand ohne docs.bioco.ch zurück, von Hand oder automatisch, antwortet die Adresse von selbst mit 503. Ist der neuere Code wieder installiert, öffnet sie wieder.

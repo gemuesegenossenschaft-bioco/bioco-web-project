@@ -18,7 +18,7 @@ $sections = bioco_docs_by_section($pages);
 <style><?php readfile(__DIR__ . '/assets/docs.css'); ?></style>
 </head>
 <body>
-<a class="skip" href="#inhalt">Zum Inhalt</a>
+<a class="skip" href="#seitenanfang">Zum Inhalt</a>
 <header>
     <a class="home" href="<?php echo esc_url(bioco_docs_url()); ?>">bioco Dokumentation</a>
     <a class="to-nav" href="#seiten">Alle Seiten</a>
@@ -31,7 +31,7 @@ $sections = bioco_docs_by_section($pages);
     <?php bioco_docs_account_links(); ?>
 </header>
 <div class="layout">
-<main id="inhalt">
+<main id="seitenanfang">
     <h1><?php echo esc_html($title); ?></h1>
 <?php if ($page) : ?>
     <?php $archived = bioco_docs_archived($page); $version = bioco_docs_latest_version($page->ID); ?>
@@ -44,7 +44,7 @@ $sections = bioco_docs_by_section($pages);
         <?php if ($version) : ?><a href="<?php echo esc_url(admin_url('revision.php?revision=' . $version->ID)); ?>">Versionen</a><?php endif; ?>
     </p>
     <?php if ($page->post_status !== 'private') : ?><p class="notice">Entwurf. Diese Seite steht noch nicht in der Navigation.</p><?php endif; ?>
-    <?php if ($archived !== '') : ?><p class="notice">Archiviert am <?php echo esc_html(bioco_docs_format_date($archived)); ?>. Der Inhalt kann veraltet sein.</p><?php endif; ?>
+    <?php if ($archived !== '') : ?><p class="notice">Archiviert am <?php echo esc_html(bioco_docs_format_date($archived)); ?>. Der Inhalt kann veraltet sein.<?php if ($successor = bioco_docs_successor($page)) : ?> <?php echo bioco_docs_archived($successor) === '' ? 'Aktuell ist' : 'Die Nachfolgeseite ist ebenfalls archiviert'; ?>: <a href="<?php echo esc_url(bioco_docs_page_url($successor)); ?>"><?php echo esc_html(bioco_docs_title($successor)); ?></a>.<?php endif; ?></p><?php endif; ?>
     <?php if (count($headings) > 1) : ?>
     <nav class="toc" aria-label="Auf dieser Seite"><strong>Auf dieser Seite</strong><ul>
         <?php foreach ($headings as $anchor => $heading) : ?><li><a href="#<?php echo esc_attr($anchor); ?>"><?php echo esc_html($heading); ?></a></li><?php endforeach; ?>

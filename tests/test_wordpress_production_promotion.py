@@ -104,7 +104,10 @@ def fixture(tmp_path):
     for name in ['release-wordpress-preflight.sh', 'deploy-wp-code.sh', 'flush-wordpress-web-opcache.sh']:
         path = script.parent / name
         path.write_text('#!/bin/sh\n'
-            'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
+            # Like the real tool: without --apply nothing is written.
+            + ('case "$*" in *--apply*) ;; *) echo rollback-check >> "$BIOCO_TEST_EVENTS"; exit 0;; esac\n' if name == 'deploy-wp-code.sh' else '')
+            + ('[ -z "${BIOCO_TEST_HOOK:-}" ] || "$BIOCO_TEST_HOOK" web-cache || exit 1\n' if name.startswith('flush') else '')
+            + 'echo ' + name + ' >> "$BIOCO_TEST_EVENTS"\n'
             + ('if [ "${BIOCO_TEST_STUBBORN_LEADER:-0}" = 1 ]; then exec bash "$BIOCO_TEST_STUBBORN_WRITER"; fi\n'
                'if [ "${BIOCO_TEST_LOSE_LEASE:-0}" = 1 ]; then if [ -n "${BIOCO_TEST_STUBBORN_WRITER:-}" ]; then bash "$BIOCO_TEST_STUBBORN_WRITER" & while [ ! -s "${BIOCO_TEST_STUBBORN_WRITER%sh}beats" ] && kill -0 $!; do sleep 0.02; done; fi; : > "$BIOCO_TEST_EVENTS.sync-started"; sleep 5; echo sync-finished >> "$BIOCO_TEST_EVENTS"; fi\n'
                'if [ "${BIOCO_TEST_INVALID_STDERR:-0}" = 1 ]; then printf "rsync: \\377\\n"; printf "rsync: \\377\\n" >&2; fi\n'
@@ -116,7 +119,7 @@ def fixture(tmp_path):
     (script.parent / 'build-divi-design-system.py').write_text('')
     smoke = repo / 'tests/wordpress-staging-render-gate.sh'
     smoke.parent.mkdir(parents=True)
-    smoke.write_text('#!/bin/sh\necho smoke >> "$BIOCO_TEST_EVENTS"\n')
+    smoke.write_text('#!/bin/sh\n[ -z "${BIOCO_TEST_HOOK:-}" ] || "$BIOCO_TEST_HOOK" smoke || exit 1\necho smoke >> "$BIOCO_TEST_EVENTS"\n')
     smoke.chmod(0o755)
     command(['git', 'add', '.'], repo)
     command(['git', 'commit', '-qm', 'baseline'], repo)
@@ -167,8 +170,11 @@ if 'wp option get siteurl' in cmd:
  if os.getenv('BIOCO_TEST_WRONG_IDENTITY')=='1' and 'prod.test' in target:url='https://staging.bioco.ch'
  print(url+'\\n'+url)
 elif 'wp option get bioco_release_marker' in cmd:
- print(Path(os.environ['BIOCO_TEST_STAGE_MARKER' if 'stage.test' in target else 'BIOCO_TEST_PROD_MARKER']).read_text())
-elif '-type l' in cmd:
+ marker=Path(os.environ['BIOCO_TEST_STAGE_MARKER' if 'stage.test' in target else 'BIOCO_TEST_PROD_MARKER'])
+ if marker.exists():print(marker.read_text())
+ elif 'option list' in cmd:print('absent')
+ else:sys.exit(1)
+elif cmd.endswith('! -type f ! -type d -print'):
  link=os.getenv('BIOCO_TEST_SYMLINK','')
  if link and link in target:print('themes/bioco/linked.php')
 elif 'sha256sum' in cmd:
@@ -242,21 +248,24 @@ def test_code_only_rollback_restores_baseline_without_database_restore(tmp_path)
     assert 'wp db export' not in rollback_events and 'wp db import' not in rollback_events
 
 
-def test_rollback_at_accepted_baseline_preserves_marker_without_remote_write(tmp_path):
+def test_rollback_at_accepted_baseline_only_repeats_the_checks(tmp_path):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
     before = marker.read_text()
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
     assert result.returncode == 0, result.stderr + result.stdout
-    assert 'rollback-already-baseline remote-mutations=0' in result.stdout
+    assert 'rollback-already-baseline checks=passed' in result.stdout
     assert marker.read_text() == before
-    assert 'flock -n' not in events.read_text()
+    # The checks that an earlier rollback may have missed, under the lease.
+    text = events.read_text()
+    assert text.index('flock -n') < text.index('wp cache flush') < text.index('flush-wordpress-web-opcache.sh') \
+        < text.index('wp bioco verify --runtime') < text.index('smoke')
     assert 'wp option update' not in events.read_text()
     assert 'deploy-wp-code.sh' not in events.read_text()
 
 
 def test_first_unmarked_promotion_requires_explicit_bootstrap_and_exact_baseline(tmp_path):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
-    marker.write_text('null')
+    marker.unlink()
     assert promote(script, env, candidate, baseline, review).returncode != 0
     review.write_text(json.dumps(json.loads(review.read_text()) | {'bootstrap_baseline': True}))
     assert promote(script, env, candidate, baseline, review).returncode != 0
@@ -297,7 +306,7 @@ def test_symlink_in_installed_code_stops_before_production_lease(tmp_path, host,
     env['BIOCO_TEST_SYMLINK'] = host
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
     assert result.returncode == 1, result.stdout
-    assert 'Symlink in installed owned code' in result.stderr
+    assert 'Symlink or special file in installed owned code' in result.stderr
     assert 'flock -n' not in events.read_text() and 'deploy-wp-code.sh' not in events.read_text()
     assert marker.read_text() == before
 
@@ -351,7 +360,7 @@ def test_lease_lost_during_the_grace_period_ends_the_worker_at_once(tmp_path):
         finally:
             process.kill()
             process.wait()
-        assert process.returncode != 0 and 'KeyboardInterrupt' in stderr
+        assert process.returncode == 1 and 'Interrupted by SIGINT.' in stderr
         assert beats.stat().st_mtime - lose_lease.stat().st_mtime < 1
         assert marker.read_text() == before
 
@@ -439,6 +448,7 @@ exec {sys.executable} {bins}/host.py ssh "$last"
     (tmp_path / 'prod/marker.json').write_text(json.dumps({'commit': baseline}))
     command(['git', 'rm', '-q', *(CORE + name for name in (*UNSYNCED, 'accepted.sql', 'tool.sh'))], repo)
     (repo / CORE / 'owned.txt').write_text('next candidate\n')
+    (repo / 'wordpress/web/app/themes/bioco/owned.txt').write_text('next candidate\n')
     command(['git', 'commit', '-qam', 'candidate'], repo)
     candidate = command(['git', 'rev-parse', 'HEAD'], repo)
     command(['git', 'update-ref', 'refs/remotes/origin/wordpress', candidate], repo)
@@ -607,7 +617,8 @@ def test_marker_is_published_through_the_locked_session(tmp_path, rollback):
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=rollback)
     assert result.returncode == 0, result.stderr + result.stdout
     updates = [line for line in events.read_text().splitlines() if 'wp option update' in line]
-    assert len(updates) == 2 and all(line.startswith('lease:') for line in updates)
+    # A failed promotion also tries to record its automatic rollback.
+    assert len(updates) == (2 if rollback else 3) and all(line.startswith('lease:') for line in updates)
     assert json.loads(marker.read_text())['commit'] == (baseline if rollback else candidate)
 
 
@@ -647,13 +658,14 @@ def test_checkout_change_hidden_from_git_status_is_never_deployed(tmp_path, flag
     assert not events.exists()
 
 
-@pytest.mark.parametrize('stored', ['null', '{"note": "no commit"}'])
+@pytest.mark.parametrize('stored', [None, '{"note": "no commit"}'])
 def test_bootstrap_rollback_accepts_a_marker_without_commit(tmp_path, stored):
     script, env, candidate, baseline, review, events, marker = fixture(tmp_path)
-    marker.write_text(stored)
+    if stored: marker.write_text(stored)
+    else: marker.unlink()
     review.write_text(json.dumps(json.loads(review.read_text()) | {'bootstrap_baseline': True}))
     refused = promote(script, env, candidate, baseline, review, apply=True, rollback=True)
-    assert refused.returncode == 1 and marker.read_text() == stored
+    assert refused.returncode == 1 and (marker.read_text() == stored if stored else not marker.exists())
     result = promote(script, env, candidate, baseline, review, apply=True, rollback=True, bootstrap=True)
     assert result.returncode == 0, result.stderr + result.stdout
     assert json.loads(marker.read_text())['commit'] == baseline

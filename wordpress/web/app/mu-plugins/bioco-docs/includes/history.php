@@ -115,6 +115,23 @@ function bioco_docs_complete_restore($page_id): void {
     wp_save_revisioned_meta_fields($version_id, $page_id);
 }
 
+/**
+ * WordPress sorts versions by local time, which runs backwards for an hour in autumn. Its
+ * own functions switch these filters off, so they are switched on for this query.
+ */
+add_action('pre_get_posts', 'bioco_docs_sort_versions');
+function bioco_docs_sort_versions($query): void {
+    if ($query instanceof WP_Query && $query->get('post_type') === 'revision' && bioco_docs_page_id((int) $query->get('post_parent'))) {
+        $query->set('bioco_docs_utc', true);
+        $query->set('suppress_filters', false);
+    }
+}
+add_filter('posts_orderby', 'bioco_docs_order_by_utc', PHP_INT_MAX, 2);
+function bioco_docs_order_by_utc($order, $query = null) {
+    global $wpdb;
+    return $query instanceof WP_Query && $query->get('bioco_docs_utc') ? str_replace("{$wpdb->posts}.post_date ", "{$wpdb->posts}.post_date_gmt ", $order) : $order;
+}
+
 /** Autosaves carry no version status and are therefore skipped. */
 function bioco_docs_latest_version(int $page_id): ?WP_Post {
     return get_posts([

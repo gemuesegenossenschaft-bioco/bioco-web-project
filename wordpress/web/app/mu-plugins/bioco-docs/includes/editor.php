@@ -40,11 +40,13 @@ function bioco_docs_editor_panel(): void {
     $script = dirname(__DIR__) . '/assets/editor.js';
     wp_enqueue_script('bioco-docs-editor', plugins_url('assets/editor.js', __DIR__),
         ['wp-components', 'wp-core-data', 'wp-data', 'wp-editor', 'wp-element', 'wp-plugins'], (string) filemtime($script), true);
+    $pages = array_filter(bioco_docs_pages(), static fn($page) => bioco_docs_archived($page) === '');
     $sections = array_diff(array_keys(bioco_docs_by_section(bioco_docs_pages())), ['Allgemein', 'Archiv']);
     wp_add_inline_script('bioco-docs-editor', 'window.biocoDocs = ' . wp_json_encode([
         'type' => BIOCO_DOCS_TYPE,
         'today' => wp_date('Y-m-d'),
         'sections' => array_values(array_unique(array_merge(['Redaktion', 'Administration'], $sections))),
+        'pages' => array_values(array_map(static fn($page) => ['id' => $page->ID, 'value' => $page->post_name, 'label' => bioco_docs_title($page)], $pages)),
         'readUrl' => bioco_docs_url('', ['seite' => '']),
     ], JSON_HEX_TAG | JSON_HEX_AMP) . ';', 'before');
 }

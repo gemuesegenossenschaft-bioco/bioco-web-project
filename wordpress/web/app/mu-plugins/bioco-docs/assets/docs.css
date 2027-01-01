@@ -18,6 +18,9 @@ main h1, main h2, main h3 { line-height: 1.25; scroll-margin-top: 1rem; }
 .actions { display: flex; gap: 1.25rem; }
 .actions .edit { font-weight: 700; }
 .notice { background: #fff4e0; border-left: 4px solid #ff8c00; padding: .5rem .75rem; }
+.hinweis { border-left: 4px solid var(--green); background: #f1f6f1; padding: .5rem .75rem; margin: 1rem 0; }
+.hinweis > * { margin: .5rem 0; }
+.hinweis-warning, .hinweis-danger { border-color: #ff8c00; background: #fff4e0; }
 .toc { border: 1px solid var(--line); padding: .75rem 1rem; }
 .toc ul { margin: .25rem 0 0; padding-left: 1.25rem; }
 article { overflow-wrap: break-word; }

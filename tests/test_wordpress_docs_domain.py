@@ -396,6 +396,21 @@ def test_the_docs_host_is_closed_until_everything_is_in_place(site, pages):
         loader.write_text(text.replace("    'bioco-docs/bioco-docs.php',\n", ''))
         assert all_closed()
         loader.write_text(text)
+        # A release before the own host, and the moments of a rollback to it.
+        plugin = site.content / 'mu-plugins/bioco-docs'
+        main = (plugin / 'bioco-docs.php').read_text()
+        older = re.sub(r".*includes/(host|handoff)\.php.*\n", '', main)
+        assert older.count('require_once') == main.count('require_once') - 2
+        assert site.php_errors() == []
+        for text, files in ((older, ('host.php', 'handoff.php')), (older, ()), (main, ('host.php',)), (main, ('handoff.php',))):
+            (plugin / 'bioco-docs.php').write_text(text)
+            for name in files:
+                (plugin / 'includes' / name).rename(site.root.parent / name)
+            assert all_closed(), (text == older, files)
+            for name in files:
+                (site.root.parent / name).rename(plugin / 'includes' / name)
+        (plugin / 'bioco-docs.php').write_text(main)
+        (site.root.parent / 'debug.log').unlink()  # names the missing file
         broken = site.content / 'mu-plugins/kaputt.php'
         broken.write_text('<?php gibt_es_nicht();')
         assert all_closed()
