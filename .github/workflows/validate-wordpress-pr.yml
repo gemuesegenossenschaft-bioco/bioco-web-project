@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Mehr Teile: nur diese Liste verlängern.
+        # Einzige Stelle für die Anzahl Teile.
         part: [1, 2, 3, 4]
     env:
       BIOCO_APACHE_TESTS: "1"
@@ -76,11 +76,12 @@ jobs:
             --deselect=tests/test_wordpress_forms_lifecycle.py::test_wordpress_real_page_mounts_runtime_and_adapters \
             --deselect=tests/test_wordpress_forms_lifecycle.py::test_wordpress_hung_turnstile_blocks_native_get_and_api_submit \
             --junitxml=output/pr-gates/forms.xml 2>&1 | tee output/pr-gates/forms.log
+      # Mit Versuch im Namen: ein neu gestarteter Teil darf nicht mit dem alten Bericht zählen.
       - name: Upload test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: wordpress-test-report-${{ strategy.job-index }}
+          name: wordpress-test-report-${{ strategy.job-index }}-${{ github.run_attempt }}
           path: output/pr-gates/*.xml
           retention-days: 14
           if-no-files-found: error
@@ -122,11 +123,13 @@ jobs:
         with:
           pattern: wordpress-test-report-*
           path: output/reports
-      - name: Reject skipped required coverage
+      # Der Matrix-Erfolg allein genügt nicht: geprüft wird, was die Teile wirklich gemeldet haben.
+      - name: Reject missing parts and skipped required coverage
         if: ${{ !cancelled() }}
         run: |
-          python3 .github/workflows/check-required-tests.py \
-            output/reports/*/pytest.xml output/reports/wordpress-test-report-0/forms.xml
+          python3 .github/workflows/check-test-parts.py output/reports > output/reports.txt
+          mapfile -t reports < output/reports.txt
+          python3 .github/workflows/check-required-tests.py "${reports[@]}"
 
   lint:
     name: WordPress PHP and shell lint

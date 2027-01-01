@@ -21,7 +21,10 @@ forks. There is no path filter. Every change requires all three job results:
 `tests/conftest.py` assigns each test by a hash of its name, so new tests join a part
 without a list to maintain. Files are split too: `test_wordpress_automatic_rollback.py` alone takes
 about ten minutes. To add a part, extend the matrix list. The summary job is green only when every
-part succeeded and the required-coverage check passes over all reports together. Require only
+part succeeded, `check-test-parts.py` accepts the reports and the required-coverage check passes
+over all of them together. `check-test-parts.py` takes the newest attempt of each part and rejects
+a missing, empty or red report, parts that collected different suites, and a test that is
+reported twice or not at all. Require only
 `WordPress tests` in protection settings, not the parts.
 
 `Verify WordPress documentation` adds the check `WordPress documentation` for the internal

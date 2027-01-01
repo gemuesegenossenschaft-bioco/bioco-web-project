@@ -81,7 +81,7 @@ def test_pr_tests_install_release_dependencies_and_keep_failure_evidence():
     assert report["if"] == "${{ !cancelled() }}"
     assert report["with"]["path"] == "output/pr-gates/*.xml"
     assert report["with"]["if-no-files-found"] == "error"
-    assert report["with"]["name"] == "wordpress-test-report-${{ strategy.job-index }}"
+    assert report["with"]["name"] == "wordpress-test-report-${{ strategy.job-index }}-${{ github.run_attempt }}"
     assert upload["if"] == "${{ failure() }}"
     assert upload["with"]["path"] == "output/"
     assert upload["with"]["retention-days"] == "14"
@@ -103,25 +103,153 @@ def test_required_check_needs_every_part_and_the_combined_reports():
     assert download["with"] == {"pattern": "wordpress-test-report-*", "path": "output/reports"}
     guard = job["steps"][-1]
     assert guard["if"] == "${{ !cancelled() }}"
-    assert "output/reports/*/pytest.xml output/reports/wordpress-test-report-0/forms.xml" in guard["run"]
+    assert "check-test-parts.py output/reports > output/reports.txt" in guard["run"]
+    assert 'check-required-tests.py "${reports[@]}"' in guard["run"]
 
 
-def collect(*args):
+def collect(root, *args):
     result = subprocess.run([sys.executable, "-B", "-m", "pytest", "tests", "--collect-only", "-q",
-                             "-p", "no:cacheprovider", *args], cwd=ROOT, capture_output=True, text=True)
+                             "-p", "no:cacheprovider", *args], cwd=root, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return [line for line in result.stdout.splitlines() if "::" in line]
 
 
-def test_parts_together_are_exactly_the_full_suite():
-    total = len(workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]["strategy"]["matrix"]["part"])
+def assert_parts_are_the_suite(root, total):
     # Separate processes, as on the runners: a test whose name changes between runs would show up here.
-    parts = [collect(f"--part={index}/{total}") for index in range(total)]
-    suite = collect()
+    parts = [collect(root, f"--part={index}/{total}") for index in range(total)]
+    suite = collect(root)
     assert len(set(suite)) == len(suite)
     assert sorted(sum(parts, [])) == sorted(suite)
-    assert {node.split("::")[0] for node in suite} == {
-        str(path.relative_to(ROOT)) for path in (ROOT / "tests").glob("test_*.py")}
+    return suite
+
+
+def test_parts_together_are_exactly_the_full_suite():
+    matrix = workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]["strategy"]["matrix"]
+    assert_parts_are_the_suite(ROOT, len(matrix["part"]))
+
+
+def small_suite(root):
+    (root / "tests/nested").mkdir(parents=True)
+    shutil.copy2(ROOT / "tests/conftest.py", root / "tests")
+    for name in ("test_plain.py", "nested/test_deep.py", "suffix_test.py"):
+        (root / "tests" / name).write_text(
+            "import pytest\n@pytest.mark.parametrize('n', range(8))\ndef test_case(n):\n    assert n < 8\n")
+
+
+def test_every_file_pytest_finds_joins_a_part(tmp_path):
+    small_suite(tmp_path)
+    assert {node.split("::")[0] for node in assert_parts_are_the_suite(tmp_path, 2)} == {
+        "tests/test_plain.py", "tests/nested/test_deep.py", "tests/suffix_test.py"}
+
+
+@pytest.fixture
+def part_reports(tmp_path):
+    """The reports of a real two-part run, laid out as the summary job downloads them."""
+    small_suite(tmp_path)
+    for index in range(2):
+        folder = tmp_path / f"reports/wordpress-test-report-{index}-1"
+        folder.mkdir(parents=True)
+        subprocess.run([sys.executable, "-B", "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider",
+                        f"--part={index}/2", f"--junitxml={folder / 'pytest.xml'}"],
+                       cwd=tmp_path, check=True, capture_output=True)
+    write_report(tmp_path / "reports/wordpress-test-report-0-1/forms.xml", [("test_forms", "test_ok", "passed")])
+    return tmp_path / "reports"
+
+
+def check_parts(reports):
+    return subprocess.run([sys.executable, str(WORKFLOWS / "check-test-parts.py"), str(reports)],
+                          capture_output=True, text=True)
+
+
+def edit_report(path, change):
+    tree = ET.parse(path)
+    change(next(tree.iter("testsuite")))
+    tree.write(path)
+
+
+def set_property(name, value):
+    return lambda suite: suite.find(f"properties/property[@name='{name}']").set("value", value)
+
+
+def fail_first(kind):
+    return lambda suite: ET.SubElement(suite.find("testcase"), kind)
+
+
+def drop_cases(count):
+    def change(suite):
+        for case in suite.findall("testcase")[:count]:
+            suite.remove(case)
+    return change
+
+
+def rename_to_second(suite):
+    cases = suite.findall("testcase")
+    cases[0].attrib.update(cases[1].attrib)
+
+
+def test_complete_parts_are_accepted_and_listed(part_reports):
+    result = check_parts(part_reports)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [str(part_reports / name) for name in (
+        "wordpress-test-report-0-1/pytest.xml", "wordpress-test-report-0-1/forms.xml",
+        "wordpress-test-report-1-1/pytest.xml")]
+
+
+def test_newest_attempt_of_each_part_decides(part_reports):
+    first = part_reports / "wordpress-test-report-1-1"
+    for attempt in (2, 10):
+        shutil.copytree(first, part_reports / f"wordpress-test-report-1-{attempt}")
+    edit_report(first / "pytest.xml", fail_first("failure"))
+    edit_report(part_reports / "wordpress-test-report-1-2/pytest.xml", fail_first("failure"))
+    result = check_parts(part_reports)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "wordpress-test-report-1-10/pytest.xml" in result.stdout
+    assert "report-1-1/" not in result.stdout and "report-1-2/" not in result.stdout
+    edit_report(part_reports / "wordpress-test-report-1-10/pytest.xml", fail_first("error"))
+    assert check_parts(part_reports).returncode == 1
+
+
+@pytest.mark.parametrize("change,reason", [
+    (fail_first("failure"), "failed test"),
+    (fail_first("error"), "failed test"),
+    (drop_cases(None), "no test cases"),
+    (drop_cases(1), "reported"),
+    (rename_to_second, "more than once"),
+    (set_property("collection", "0" * 64), "different"),
+    (set_property("collected", "25"), "different"),
+    (set_property("part", "0/2"), "names itself"),
+    (set_property("part", "1/3"), "different"),
+    (lambda suite: suite.remove(suite.find("properties")), "no part record"),
+])
+def test_incomplete_or_contradicting_part_fails(part_reports, change, reason):
+    edit_report(part_reports / "wordpress-test-report-1-1/pytest.xml", change)
+    result = check_parts(part_reports)
+    assert result.returncode == 1
+    assert reason in result.stderr
+
+
+@pytest.mark.parametrize("name", [
+    "wordpress-test-report-0-1", "wordpress-test-report-1-1",
+    "wordpress-test-report-1-1/pytest.xml", "wordpress-test-report-0-1/forms.xml",
+])
+def test_missing_part_or_report_fails(part_reports, name):
+    path = part_reports / name
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    result = check_parts(part_reports)
+    assert result.returncode == 1
+    assert "missing" in result.stderr
+
+
+def test_failed_or_empty_forms_report_fails(part_reports):
+    forms = part_reports / "wordpress-test-report-0-1/forms.xml"
+    for status, rows in (("failed test", [("test_forms", "test_ok", "failure")]), ("no test cases", [])):
+        write_report(forms, rows)
+        result = check_parts(part_reports)
+        assert result.returncode == 1 and status in result.stderr
+
+
+def test_no_reports_at_all_fail(tmp_path):
+    assert check_parts(tmp_path).returncode == 1
 
 
 @pytest.mark.parametrize("part", ["4/4", "1", "x/4", "-1/4", "0/0", ""])
