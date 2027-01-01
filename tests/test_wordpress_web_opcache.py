@@ -235,8 +235,10 @@ def test_helper_names_the_source_of_an_html_answer(tmp_path):
     (f'<html><body>{PRIVATE}</body></html>', 'title=none '),
     (f'<html><title> </title>{PRIVATE}</html>', 'title=none '),
     (f'<html><title>{PRIVATE}<p>never closed</p></html>', 'title=none '),
+    (f'<html><title>{PRIVATE}</title', 'title=none '),
+    (f'<html><title>{PRIVATE}</title ', 'title=none '),
     (f'Notice: <title>{PRIVATE}</title>', ''),
-], ids=['missing', 'blank', 'unclosed', 'not-html'])
+], ids=['missing', 'blank', 'unclosed', 'cut-off', 'cut-off-after-space', 'not-html'])
 def test_helper_reports_headers_without_a_title(tmp_path, body, title):
     assert origin(tmp_path, body, http('Server: nginx')) == title + 'server="nginx"'
 
@@ -278,13 +280,13 @@ def test_helper_disarms_malicious_headers(tmp_path):
 
 def test_helper_hides_cookie_values_that_the_answer_repeats(tmp_path):
     headers = http('Set-Cookie: early=interim-id', status=100) + http(
-        'Server: x-plain-id-y', 'X-LiteSpeed-Cache: a%20b%2Bc%3A%3Ad', 'X-LiteSpeed-Cache-Control: no-cache abc12',
+        'Server: x-plain-id-y', 'X-LiteSpeed-Cache: a%20b%2Bc%3A%3Ad', 'X-LiteSpeed-Cache-Control: no-cache abcd abc',
         'Content-Type: bare-secret "quoted-id"', 'Set-Cookie: one=plain-id; Path=/no-cache', 'set-cookie: two=a%20b%2Bc%3A%3Ad',
-        'Set-Cookie: three=abc12', 'Set-Cookie: bare-secret', 'Set-Cookie: four="quoted-id"; Secure', 'Set-Cookie: five=plain-id-long')
+        'Set-Cookie: three=abcd', 'Set-Cookie: short=abc', 'Set-Cookie: bare-secret', 'Set-Cookie: four="quoted-id"; Secure', 'Set-Cookie: five=plain-id-long')
     title = 'interim-id plain-id-long a  b+c::d end'
     assert origin(tmp_path, f'<html><title>{title}</title></html>', headers) == (
         'title="*** *** *** end" server="x-***-y" content-type="*** \'***\'" x-litespeed-cache="***" '
-        'x-litespeed-cache-control="no-cache abc12"')
+        'x-litespeed-cache-control="no-cache *** abc"')
 
 
 HIDDEN = f'<title>{PRIVATE}</title>'
@@ -295,16 +297,25 @@ HIDDEN = f'<title>{PRIVATE}</title>'
     (f'<!-- <script> {HIDDEN} -->', '"Echt"'),
     ('<!--><meta name=a>', '"Echt"'),
     *((f'<{tag} a="b">{HIDDEN}</{tag.upper()} >', '"Echt"')
-      for tag in ('script', 'style', 'template', 'noscript', 'textarea', 'svg')),
+      for tag in ('script', 'style', 'template', 'noscript')),
+    ('<meta charset=utf-8><link rel=icon href="/a>b"/><base href=/>', '"Echt"'),
+    *((f'<{tag}>{HIDDEN}</{tag}>', 'none') for tag in ('iframe', 'svg', 'textarea', 'xmp', 'unknown')),
+    ('<body>', 'none'),
+    ('</head>', 'none'),
+    (f'<template><!-- </template> -->{HIDDEN}</template>', '"Echt"'),
+    (f'<script><!-- <script></script>{HIDDEN}--></script>', 'none'),
+    (f'<meta a=b"><!-- " >{HIDDEN} -->', 'none'),
+    (f'<style></style a="{HIDDEN}">', '"Echt"'),
     (f'<script>"<!--"; {HIDDEN}</script>', '"Echt"'),
     (f'<template><template></template>{HIDDEN}</template>', '"Echt"'),
     (f'<meta content="{HIDDEN}"><meta content=\'>{HIDDEN}\'>', '"Echt"'),
-    (f'<title-bar>{PRIVATE}</title-bar>', '"Echt"'),
+    (f'<title-bar>{PRIVATE}</title-bar>', 'none'),
     (f'<!-- {HIDDEN}', 'none'),
     (f'<script>{HIDDEN}', 'none'),
     (f'<meta content="{HIDDEN}', 'none'),
-], ids=['comment', 'script-in-comment', 'empty-comment', 'script', 'style', 'template', 'noscript', 'textarea', 'svg',
-        'comment-in-script', 'nested-template', 'attribute', 'other-element', 'open-comment', 'open-script', 'open-attribute'])
+], ids=['comment', 'script-in-comment', 'empty-comment', 'script', 'style', 'template', 'noscript',
+        'head-elements', 'iframe', 'svg', 'textarea', 'xmp', 'unknown', 'body', 'end-of-head', 'comment-in-template',
+        'script-in-script', 'stray-quote', 'attribute-of-end-tag', 'comment-in-script', 'nested-template', 'attribute', 'other-element', 'open-comment', 'open-script', 'open-attribute'])
 def test_helper_finds_only_the_real_title(tmp_path, before, title):
     body = f'<html><head>{before}<title>Echt</title></head></html>'
     assert origin(tmp_path, body, http()) == f'title={title}'
@@ -331,8 +342,8 @@ def test_helper_reports_only_the_final_response_of_an_attempt(tmp_path):
 @pytest.mark.parametrize('body,title', [
     ('<title>Gross</title>' + '<title>' * 300_000, '"Gross"'),
     ('<!--' + '<!-- ' * 12_000 + '--><title>Gross</title>' + 'x' * 2_000_000, '"Gross"'),
-    ('<p ' + 'a="b" ' * 10_000 + '><title>Gross</title>', '"Gross"'),
-    ('<b>' * 20_000 + '<title>Gross</title>', '"Gross"'),
+    ('<meta ' + 'a="b" ' * 10_000 + '><title>Gross</title>', '"Gross"'),
+    ('<meta>' * 10_000 + '<title>Gross</title>', '"Gross"'),
     ('<title>' + 'x' * 60_000 + '</title>', '"' + 'x' * 100 + '..."'),
     ('<a' * 500_000, 'none'),
     ('<!--' * 300_000, 'none'),

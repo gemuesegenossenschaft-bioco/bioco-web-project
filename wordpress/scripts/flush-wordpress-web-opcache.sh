@@ -42,29 +42,29 @@ function clean($s, $cookies) {
   $s = preg_replace(["/[0-9a-f]{16,}/i", "/::+/", "/#+\[/", "/\"/"], ["***", ":", "[", "\x27"], $s);
   return preg_match("/^.{100}(?=.)/u", $s, $m) ? $m[0] . "..." : $s;
 }
-// Walks from tag to tag, past comments, attributes and elements whose content is no title.
-// Anything left open ends the search.
+// Only a doctype, comments and complete head elements may precede the title. Any other
+// or malformed tag ends the search, so that no other content can pass as the title.
 function title($html) {
-  for ($at = 0; preg_match("~<(?:!--|[!?]|/?[a-z][^\s/>]*+)~i", $html, $m, PREG_OFFSET_CAPTURE, $at);) {
-    [$tag, $at] = $m[0];
-    $tag = strtolower(substr($tag, 1));
-    if ($tag === "!--") {
-      // `<!-->` is a complete comment.
-      if (($end = strpos($html, "-->", $at + 2)) === false) return "";
-      $at = $end + 3;
-      continue;
-    }
-    if (!preg_match("~\G(?:[^>\"\x27]++|\"[^\"]*+\"|\x27[^\x27]*+\x27)*+>~", $html, $m, 0, $at)) return "";
-    $at += strlen($m[0]);
-    if (in_array($tag, ["template", "svg"], true)) {
-      // These can be nested: continue after the last one.
-      $end = strripos($html, "</$tag", $at);
-    } elseif (in_array($tag, ["title", "script", "style", "noscript", "textarea"], true)) {
-      $end = preg_match("~</{$tag}[\s/>]~i", $html, $m, PREG_OFFSET_CAPTURE, $at) ? $m[0][1] : false;
-    } else continue;
-    if ($end === false) return "";
-    if ($tag === "title") return html_entity_decode(substr($html, $at, $end - $at), ENT_QUOTES | ENT_HTML5, "UTF-8");
-    $at = $end;
+  $rest = "(?:[\s/]++|[^\s/>=<\"\x27]++(?:\s*+=\s*+(?:\"[^\"]*+\"|\x27[^\x27]*+\x27|[^\s>=<\"\x27]++))?+)*+>";
+  for ($at = 0; preg_match("~<(!--|!doctype|[!?/]|[a-z][^\s/>]*+)~i", $html, $m, PREG_OFFSET_CAPTURE, $at);) {
+    $tag = strtolower($m[1][0]);
+    $at = $m[0][1] + strlen($m[0][0]);
+    // `<!-->` is a complete comment.
+    if ($tag === "!--") $end = "~(?<=--)>~";
+    elseif ($tag === "!doctype") $end = "~>~";
+    elseif (in_array($tag, ["html", "head", "meta", "link", "base", "title", "script", "style", "noscript", "template"], true)) $end = "~\G$rest~";
+    else return "";
+    if (!preg_match($end, $html, $m, PREG_OFFSET_CAPTURE, $at)) return "";
+    $at = $m[0][1] + strlen($m[0][0]);
+    if (!in_array($tag, ["title", "script", "style", "noscript", "template"], true)) continue;
+    // Templates can be nested: continue after the last one.
+    $from = $tag === "template" ? (strripos($html, "</template") ?: $at) : $at;
+    if (!preg_match("~</$tag(?=[\s/>])$rest~i", $html, $m, PREG_OFFSET_CAPTURE, max($at, $from))) return "";
+    $text = substr($html, $at, $m[0][1] - $at);
+    if ($tag === "title") return html_entity_decode($text, ENT_QUOTES | ENT_HTML5, "UTF-8");
+    // Inside `<!--` a second script tag postpones the end of the first.
+    if ($tag === "script" && stripos(strstr($text, "<!--"), "<script") !== false) return "";
+    $at = $m[0][1] + strlen($m[0][0]);
   }
   return "";
 }
@@ -76,7 +76,7 @@ foreach (preg_split("/[\r\n]+/", file_get_contents($argv[2])) as $line) {
     foreach ([$m[1], rawurldecode($m[1]), urldecode($m[1])] as $value) {
       $value = trim(plain($value), "\" ");
       // Shorter values such as "1" or "yes" would only garble the log.
-      if (strlen($value) >= 6) $cookies[$value] = "***";
+      if (strlen($value) >= 4) $cookies[$value] = "***";
     }
   } elseif (preg_match("/^([a-z-]+):(.*)/i", $line, $m)) $found[strtolower($m[1])] ??= $m[2];
 }
