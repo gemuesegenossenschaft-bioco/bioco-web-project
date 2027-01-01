@@ -501,13 +501,16 @@ def test_page_caches_get_no_say(site, pages):
 def test_both_entries_see_the_same_installation(site, pages):
     """The file storage (#356) is named after these two values."""
     probe = site.content / 'mu-plugins/probe.php'
-    probe.write_text("<?php header('X-Installation: ' . md5(ABSPATH . get_option('siteurl') . WP_CONTENT_DIR));")
+    seen = site.root.parent / 'installation'  # the own host lets no header of others through
+    probe.write_text(f"<?php file_put_contents('{seen}', (defined('BIOCO_DOCS_ENTRY') ? 'docs ' : 'main ') . md5(ABSPATH . get_option('siteurl') . WP_CONTENT_DIR) . PHP_EOL, FILE_APPEND);")
     link = site.root.parent / 'verweis'
     try:
         link.symlink_to(site.root)
         site.open_entry(link)
-        values = {answer.headers['X-Installation'] for answer in (site.client().get('/'), site.client().docs('/'))}
-        assert len(values) == 1 and None not in values
+        site.client().get('/')
+        site.client().docs('/')
+        entries, values = zip(*(line.split() for line in seen.read_text().splitlines()))
+        assert set(entries) == {'main', 'docs'} and len(set(values)) == 1
     finally:
         link.unlink()
         probe.unlink()

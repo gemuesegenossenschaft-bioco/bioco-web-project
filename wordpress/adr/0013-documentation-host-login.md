@@ -18,6 +18,10 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
   maintenance, database error, fatal error, another plugin. Until the documentation takes over,
   the front controller drops all output, and a shutdown function turns such an end into the same
   503 without any header of WordPress.
+- **One way out.** Every answer of the own host, from pages and files to redirects and errors,
+  starts in `bioco_docs_open()` of the front controller. It drops the output and the headers that
+  others have queued, then the documentation sets its own. If headers were sent before, only the
+  closed page follows, and neither content nor a cookie goes out.
 - **Way in and name belong together.** The front controller sets `BIOCO_DOCS_ENTRY`,
   `BIOCO_DOCS_HOST` in `wp-config.php` names the host. A request for that name through the main
   document root gets 404 from WordPress. A request for another name through the front controller

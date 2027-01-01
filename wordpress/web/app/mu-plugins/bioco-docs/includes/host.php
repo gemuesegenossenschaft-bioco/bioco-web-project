@@ -97,6 +97,7 @@ function bioco_docs_host_https(string $uri, bool $form): void {
     if ($form || isset($_GET['sicher'])) {
         bioco_docs_message(400, 'Keine sichere Verbindung', 'Der Server meldet keine verschlüsselte Verbindung. Die Dokumentation ist nur über https erreichbar.');
     }
+    bioco_docs_headers(); // Drops what others have queued, so it comes before our own header.
     header('Location: https://' . bioco_docs_host() . '/' . ltrim($uri, '/') . (str_contains($uri, '?') ? '&' : '?') . 'sicher=1');
     bioco_docs_host_text(302, '');
 }

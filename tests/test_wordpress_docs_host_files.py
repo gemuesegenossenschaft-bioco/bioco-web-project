@@ -1,13 +1,15 @@
-"""Protected files (#356) on the own host of the documentation (#358)."""
+"""Protected files (#356) on the own host of the documentation (#358), and its one way out for every response."""
+from contextlib import contextmanager
 import html
 import re
 from urllib.parse import urlsplit
 
 import pytest
 
+from test_wordpress_docs_domain import closed
 from test_wordpress_docs_history import restore
-from wordpress_docs_hosts import DOCS, MAIN, SESSION, two_hosts
-from wordpress_docs_site import PASSWORD, create, pdf, png, unavailable, upload
+from wordpress_docs_hosts import DOCS, MAIN, SESSION, STATE, two_hosts
+from wordpress_docs_site import PASSWORD, Client, create, pdf, png, unavailable, upload
 
 site = pytest.fixture(scope='module')(two_hosts)
 SECURITY = ('Cache-Control', 'Content-Security-Policy', 'X-Robots-Tag', 'X-Content-Type-Options', 'X-Frame-Options', 'X-LiteSpeed-Cache-Control',
@@ -161,3 +163,91 @@ def test_the_browser_shows_the_picture(site, files):
         widths = page.evaluate("[...document.querySelectorAll('article img')].map(image => image.naturalWidth)")
         assert widths == [1600, 1024]
         browser.close()
+
+
+@contextmanager
+def foreign_code(site, code, hook):
+    """Code of another plugin, while it loads or at a hook before the documentation answers."""
+    plugin = site.content / 'mu-plugins/fremd.php'
+    plugin.write_text('<?php ' + (code if hook == 'load' else f"add_action('{hook}', function () {{ {code} }});"))
+    try:
+        yield
+    finally:
+        plugin.unlink()
+
+
+def every_answer(site, files):
+    """One request for each kind of answer, each in a browser of its own."""
+    site.php(f"update_post_meta({files['page']['id']}, '_bioco_doc_old_path', '/alt/pfad/');")
+    def browser():
+        reader = site.client('subscriber')
+        reader.open_docs()
+        return reader
+    readers = {name: browser() for name in ('page', 'file', 'range', 'beyond', 'former', 'missing', 'logout')}
+    new = site.client('subscriber')
+    code = new.code('/mit-dateien/')
+    token = re.search(r'name="token" value="([a-f0-9]{64})"', readers['logout'].docs('/').text)[1]
+    plain = Client(f'http://127.0.0.1:{site.docs_port}')
+    return {
+        'page': lambda: readers['page'].docs('/mit-dateien/'),
+        'file': lambda: readers['file'].docs(files['picture']),
+        'range': lambda: readers['range'].docs(files['picture'], Range='bytes=0-3'),
+        'beyond': lambda: readers['beyond'].docs(files['picture'], Range='bytes=99999999-'),
+        'former': lambda: readers['former'].docs('/alt/pfad/'),
+        'missing': lambda: readers['missing'].docs('/gibt-es-nicht/'),
+        'logout': lambda: readers['logout'].request('POST', site.docs + '/konto/abmelden/', {'token': token}),
+        'handover': lambda: new.redeem(code),
+        'login': lambda: site.client().docs('/mit-dateien/'),
+        'no handover': lambda: site.client().redeem('a' * 64),
+        'foreign path': lambda: site.client().docs('/wp-login.php'),
+        'robots': lambda: site.client().docs('/robots.txt'),
+        'method': lambda: site.client().request('PUT', site.docs + '/'),
+        'https': lambda: plain.get('/mit-dateien/', Host=DOCS),
+    }, readers, new
+
+
+QUEUED = """header('HTTP/1.1 418 Fremd'); setcookie('fremd', '1'); setcookie('__Host-bioco-docs', 'fremd', ['path' => '/', 'secure' => true]); header('X-Fremd: 1');
+    header('Location: https://bioco.test/fremd'); header('Cache-Control: public, max-age=600'); header('Content-Range: bytes 0-1/2'); header('Last-Modified: Thu, 01 Jan 2026 00:00:00 GMT'); echo 'Fremd';"""
+
+
+@pytest.mark.parametrize('hook', ['load', 'init', 'wp_loaded'])
+def test_headers_of_others_never_leave_with_an_answer(site, files, hook):
+    requests, _, _ = every_answer(site, files)
+    with foreign_code(site, QUEUED, hook):
+        answers = {name: send() for name, send in requests.items()}
+        assert site.client().get('/').headers['X-Fremd'] == '1', 'the main site keeps them'
+    assert {name: answer.status for name, answer in answers.items()} == {
+        'page': 200, 'file': 200, 'range': 206, 'beyond': 416, 'former': 302, 'missing': 404, 'logout': 302, 'handover': 302, 'login': 302,
+        'no handover': 400, 'foreign path': 404, 'robots': 200, 'method': 405, 'https': 302}
+    locations = {name: answer.location for name, answer in answers.items() if answer.location}
+    assert locations.pop('login').startswith(site.base + '/dokumentation/konto/anmelden/?') and locations.pop('logout').startswith(site.base + '/wp-login.php?')
+    page = site.docs + '/mit-dateien/'
+    assert locations == {'former': page, 'handover': page, 'https': page + '?sicher=1'}
+    for name, answer in answers.items():
+        assert answer.headers.get('X-Fremd') is None and not answer.headers.get('Last-Modified') and b'Fremd' not in answer.body, name
+        assert 'public' not in answer.headers['Cache-Control'] and 'no-store' in answer.headers['Cache-Control'], name
+        assert bool(answer.headers.get('Content-Range')) == (name in ('range', 'beyond')), name
+        cookies = [cookie.split('=')[0] for cookie in answer.headers.get_all('Set-Cookie') or []]
+        own = {'handover': 2, 'login': 1, 'logout': 1}.get(name, 0)
+        assert len(cookies) == own and all(cookie == SESSION or cookie.startswith(STATE) for cookie in cookies), (name, cookies)
+    assert answers['file'].body == png(1600, 900) and answers['range'].body == png(1600, 900)[:4]
+
+
+@pytest.mark.parametrize('hook', ['load', 'init', 'wp_loaded'])
+@pytest.mark.parametrize('end', ['', 'exit;'], ids=['continue', 'exit'])
+def test_headers_sent_too_early_close_the_host(site, files, hook, end):
+    requests, readers, new = every_answer(site, files)
+    # What the gate answers itself comes before these hooks.
+    early = {'foreign path', 'robots', 'method', 'https'} if hook != 'load' else set()
+    with foreign_code(site, QUEUED + ' flush(); ' + end, hook):
+        for name, send in requests.items():
+            answer = send()
+            if name in early:
+                assert answer.status != 503, name
+                continue
+            assert closed(answer) and answer.headers.get('X-Fremd') is None, name
+            assert answer.text.count('<html') == 1 and answer.text.endswith('geschlossen.</p></html>') and 'Fremd' not in answer.text, name
+            assert not answer.headers.get('Content-Range') and not answer.headers.get('Content-Disposition'), name
+    # Nothing has happened behind the closed page.
+    assert readers['logout'].docs('/mit-dateien/').status == 200
+    assert new.cookie(SESSION) is None and new.open_docs('/mit-dateien/').status == 200

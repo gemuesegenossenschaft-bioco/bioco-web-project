@@ -12,12 +12,24 @@
 ini_set('display_errors', '0');
 $GLOBALS['bioco_docs_open'] = false;
 
-/** The documentation or the closed page answers now. What came before is gone. */
+/**
+ * The one way out: every answer of this host starts here, called by bioco_docs_headers(). What
+ * others have queued until now is dropped, headers as well as output. If headers are gone
+ * already, only the closed page may follow. Later calls change nothing, so an answer keeps its own.
+ */
 function bioco_docs_open(): void {
-    $GLOBALS['bioco_docs_open'] = true;
+    if ($GLOBALS['bioco_docs_open']) return;
+    bioco_docs_release();
+    if (headers_sent()) bioco_docs_closed();
+    header_remove();
+    header('HTTP/1.1 200 OK', true, 200);
+}
+
+function bioco_docs_release(): void {
     // All buffers except the one below, which nobody can remove.
     while (ob_get_level() > 1 && ob_end_clean());
     if (function_exists('remove_action')) remove_action('shutdown', 'wp_ob_end_flush_all', 1);
+    $GLOBALS['bioco_docs_open'] = true;
 }
 
 function bioco_docs_closed_headers(): void {
@@ -31,7 +43,7 @@ function bioco_docs_closed_headers(): void {
 }
 
 function bioco_docs_closed(): void {
-    bioco_docs_open();
+    bioco_docs_release();
     if (!headers_sent()) bioco_docs_closed_headers();
     exit('<!DOCTYPE html><html lang="de-CH"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<title>Nicht verfügbar</title><h1>Nicht verfügbar</h1><p>Diese Adresse ist zurzeit geschlossen.</p></html>');
