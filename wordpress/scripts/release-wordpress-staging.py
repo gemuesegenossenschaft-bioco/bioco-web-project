@@ -95,13 +95,14 @@ class Staging(Installation):
                     != (commit, self.args.expected_baseline, SITE, 'apply', self.args.expected_baseline)):
                 continue
             status, recorded = receipt.get('status'), receipt.get('installed_manifest')
-            if status == 'failed' and 'installed_manifest_error' not in receipt:
-                # Observed after the failure.
-                started = receipt.get('step') in INSTALLING and recorded == installed
+            if status == 'running':
+                # Never updated after the lease was acquired: still the code from before the installation.
+                started = recorded != installed
             else:
-                # Without that observation the receipt still holds the code from before the
-                # installation. A 'running' one was never updated after the lease was acquired.
-                started = (status == 'running' or receipt.get('step') in INSTALLING) and recorded != installed
+                # Without the look at the code after the failure, `recorded` may be from before or after
+                # the installation. The caller has already matched the installed code to this commit.
+                started = (receipt.get('step') in INSTALLING
+                           and ('installed_manifest_error' in receipt or recorded == installed))
             if status == 'success' or status in ('failed', 'running') and isinstance(recorded, dict) and started:
                 statuses.add(status)
         if not statuses or 'success' in statuses:

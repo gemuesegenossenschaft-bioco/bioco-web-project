@@ -526,6 +526,17 @@ def test_resume_accepts_a_receipt_without_final_update(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_resume_accepts_a_failed_marker_whose_last_code_check_failed_too(tmp_path):
+    # final-verification already stored the installed code; only the repeated look at it is missing.
+    repo, baseline, candidate, env, host, receipt = interrupted(
+        tmp_path, BIOCO_RELEASE_WEB_OPCACHE_COMMAND=shutil.which('true'), TEST_FAIL_MARKER='1')
+    data = json.loads(receipt.read_text())
+    assert (data['status'], data['step']) == ('failed', 'release-marker')
+    receipt.write_text(json.dumps(data | {'installed_manifest_error': 'unreachable'}))
+    result = command(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_coordinator_killed_after_the_sync_can_be_resumed(tmp_path):
     repo, baseline, candidate, env = fixture(tmp_path)
     host = Path(env['BIOCO_TEST_HOST'])
@@ -551,7 +562,8 @@ def test_coordinator_killed_after_the_sync_can_be_resumed(tmp_path):
 
 @pytest.mark.parametrize('change', [
     None, {'status': 'success'}, {'commit': 'c' * 40}, {'previous': 'c' * 40}, {'mode': 'dry-run'},
-    {'status': 'running', 'installed_manifest': None}, {'step': 'lease'}, {'site': 'https://bioco.ch'}, {'installed_manifest': {}}, {'status': 'running'},
+    {'status': 'running', 'installed_manifest': None}, {'step': 'lease'},
+    {'step': 'lease', 'installed_manifest_error': 'unreachable'}, {'site': 'https://bioco.ch'}, {'installed_manifest': {}}, {'status': 'running'},
     {'previous_marker': {'commit': 'c' * 40}}, 'damaged', 'later-success', 'success-after-truncated'])
 def test_resume_requires_a_failed_attempt_of_this_commit_and_baseline(tmp_path, change):
     repo, baseline, candidate, env, host, receipt = interrupted(tmp_path)
