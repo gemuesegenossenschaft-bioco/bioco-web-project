@@ -6,6 +6,7 @@ the security decision and skipped-test decision execute their real CI code.
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,13 +33,14 @@ def test_pr_workflow_runs_on_every_wordpress_pr_without_credentials():
     assert "github.event.pull_request.number" in config["concurrency"]["group"]
     assert config["concurrency"]["cancel-in-progress"] == "true"
     assert {job["name"] for job in config["jobs"].values()} == {
-        "WordPress tests", "WordPress PHP and shell lint",
+        "WordPress tests", "WordPress test part ${{ matrix.part }}", "WordPress PHP and shell lint",
         "WordPress generation and conformance",
     }
-    for job in config["jobs"].values():
+    for name, job in config["jobs"].items():
         assert "environment" not in job
         assert "permissions" not in job
-        assert "if" not in job
+        assert "continue-on-error" not in job
+        assert job.get("if") == ("${{ always() }}" if name == "tests" else None)
         for step in job["steps"]:
             assert step.get("continue-on-error", "false") == "false"
             if "uses" in step:
@@ -53,32 +55,80 @@ def test_pr_workflow_runs_on_every_wordpress_pr_without_credentials():
 
 
 def test_pr_tests_install_release_dependencies_and_keep_failure_evidence():
-    job = workflow("validate-wordpress-pr.yml")["jobs"]["tests"]
+    job = workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]
     steps = job["steps"]
     commands = "\n".join(step.get("run", "") for step in steps)
     assert "--require-hashes -r .github/workflows/requirements-ci.txt" in commands
     assert "playwright install --with-deps chromium" in commands
     assert "apt-get install -y apache2" in commands
-    assert "python3 -m pytest tests -q --junitxml=output/pr-gates/pytest.xml" in commands
+    suite = next(step for step in steps if step.get("name") == "Run this part of the full suite")
+    assert 'python3 -m pytest tests -q --part="$PART" ' in suite["run"]
+    assert "--junitxml=output/pr-gates/pytest.xml" in suite["run"]
+    assert suite["env"] == {"PART": "${{ strategy.job-index }}/${{ strategy.job-total }}"}
+    assert job["strategy"]["fail-fast"] == "false"
+    assert set(job["strategy"]["matrix"]) == {"part"}
     assert job["env"]["BIOCO_APACHE_TESTS"] == "1"
     assert job["env"]["BIOCO_BUTTON_BROWSER_TESTS"] == "1"
     assert any(step.get("with", {}).get("php-version") == "8.2" for step in steps)
     assert any(step.get("with", {}).get("extensions") == "dom" for step in steps)
     forms = next(step for step in steps if step.get("name") == "Run isolated form browsers")
     assert forms["env"]["BIOCO_FORMS_BROWSER_TESTS"] == "1"
-    assert forms["if"] == "${{ !cancelled() }}"
+    assert forms["if"] == "${{ !cancelled() && strategy.job-index == 0 }}"
     policy = json.loads((WORKFLOWS / "wordpress-required-tests.json").read_text())
     for node in policy["operator_only_nodes"]:
         assert f"--deselect={node}" in forms["run"]
-    guard = next(step for step in steps if step.get("name") == "Reject skipped required coverage")
-    assert guard["if"] == "${{ !cancelled() }}"
-    assert "check-required-tests.py" in guard["run"]
-    assert "pytest.xml" in guard["run"] and "forms.xml" in guard["run"]
-    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    report, upload = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert report["if"] == "${{ !cancelled() }}"
+    assert report["with"]["path"] == "output/pr-gates/*.xml"
+    assert report["with"]["if-no-files-found"] == "error"
+    assert report["with"]["name"] == "wordpress-test-report-${{ strategy.job-index }}"
     assert upload["if"] == "${{ failure() }}"
     assert upload["with"]["path"] == "output/"
     assert upload["with"]["retention-days"] == "14"
     assert "github.event.pull_request.head.sha" in upload["with"]["name"]
+
+
+def test_required_check_needs_every_part_and_the_combined_reports():
+    jobs = workflow("validate-wordpress-pr.yml")["jobs"]
+    job = jobs["tests"]
+    assert job["needs"] == "test-parts"
+    gate = job["steps"][0]
+    assert gate["env"] == {"RESULT": "${{ needs.test-parts.result }}"}
+    assert "if" not in gate
+    for result in ("success", "failure", "cancelled", "skipped", ""):
+        run = subprocess.run(["bash", "-eo", "pipefail", "-c", gate["run"]],
+                             env=os.environ | {"RESULT": result}, capture_output=True)
+        assert (run.returncode == 0) == (result == "success"), result
+    download = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
+    assert download["with"] == {"pattern": "wordpress-test-report-*", "path": "output/reports"}
+    guard = job["steps"][-1]
+    assert guard["if"] == "${{ !cancelled() }}"
+    assert "output/reports/*/pytest.xml output/reports/wordpress-test-report-0/forms.xml" in guard["run"]
+
+
+def collect(*args):
+    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "tests", "--collect-only", "-q",
+                             "-p", "no:cacheprovider", *args], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [line for line in result.stdout.splitlines() if "::" in line]
+
+
+def test_parts_together_are_exactly_the_full_suite():
+    total = len(workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]["strategy"]["matrix"]["part"])
+    # Separate processes, as on the runners: a test whose name changes between runs would show up here.
+    parts = [collect(f"--part={index}/{total}") for index in range(total)]
+    suite = collect()
+    assert len(set(suite)) == len(suite)
+    assert sorted(sum(parts, [])) == sorted(suite)
+    assert {node.split("::")[0] for node in suite} == {
+        str(path.relative_to(ROOT)) for path in (ROOT / "tests").glob("test_*.py")}
+
+
+@pytest.mark.parametrize("part", ["4/4", "1", "x/4", "-1/4", "0/0", ""])
+def test_invalid_part_stops_instead_of_running_nothing(part):
+    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "tests/test_wordpress_catalog.py", "--collect-only",
+                             "-p", "no:cacheprovider", f"--part={part}"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
 
 
 def test_workflow_lint_steps_parse_as_bash_and_fail_on_bad_php(tmp_path):
@@ -435,7 +485,7 @@ def test_case_removed_from_a_parameter_list_is_missing_in_the_gate(tmp_path):
 
 def test_pull_request_checkout_contains_the_base_commit():
     """The guard compares its exception list with the first parent of the merge commit."""
-    steps = workflow("validate-wordpress-pr.yml")["jobs"]["tests"]["steps"]
+    steps = workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]["steps"]
     assert int(steps[0]["with"]["fetch-depth"]) == 2
 
 

@@ -17,11 +17,18 @@ defaults:
     shell: bash
 
 jobs:
-  tests:
-    name: WordPress tests
+  test-parts:
+    # Nicht «WordPress tests»: so heisst nur der Sammel-Job, den das Ruleset und
+    # release-wordpress-production.py verlangen (#375).
+    name: WordPress test part ${{ matrix.part }}
     # Playwright 1.58.0 unterstützt Ubuntu 26.04 nicht; Pin aufheben, sobald Playwright angehoben ist.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Mehr Teile: nur diese Liste verlängern.
+        part: [1, 2, 3, 4]
     env:
       BIOCO_APACHE_TESTS: "1"
       BIOCO_BUTTON_BROWSER_TESTS: "1"
@@ -50,12 +57,14 @@ jobs:
         run: python3 -m playwright install --with-deps chromium
       - name: Install Apache routing test runtime
         run: sudo apt-get update && sudo apt-get install -y apache2
-      - name: Run full suite
+      - name: Run this part of the full suite
+        env:
+          PART: ${{ strategy.job-index }}/${{ strategy.job-total }}
         run: |
           mkdir -p output/pr-gates
-          python3 -m pytest tests -q --junitxml=output/pr-gates/pytest.xml 2>&1 | tee output/pr-gates/pytest.log
+          python3 -m pytest tests -q --part="$PART" --durations=25 --junitxml=output/pr-gates/pytest.xml 2>&1 | tee output/pr-gates/pytest.log
       - name: Run isolated form browsers
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && strategy.job-index == 0 }}
         env:
           BIOCO_FORMS_BROWSER_TESTS: "1"
         # These three proofs need a separately provisioned WordPress/Divi runtime.
@@ -67,19 +76,57 @@ jobs:
             --deselect=tests/test_wordpress_forms_lifecycle.py::test_wordpress_real_page_mounts_runtime_and_adapters \
             --deselect=tests/test_wordpress_forms_lifecycle.py::test_wordpress_hung_turnstile_blocks_native_get_and_api_submit \
             --junitxml=output/pr-gates/forms.xml 2>&1 | tee output/pr-gates/forms.log
-      - name: Reject skipped required coverage
+      - name: Upload test reports
         if: ${{ !cancelled() }}
-        run: |
-          python3 .github/workflows/check-required-tests.py \
-            output/pr-gates/pytest.xml output/pr-gates/forms.xml 2>&1 | tee output/pr-gates/required-tests.log
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wordpress-test-report-${{ strategy.job-index }}
+          path: output/pr-gates/*.xml
+          retention-days: 14
+          if-no-files-found: error
       - name: Upload test failure evidence
         if: ${{ failure() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: wordpress-tests-${{ github.event.pull_request.head.sha }}
+          name: wordpress-tests-${{ github.event.pull_request.head.sha }}-${{ matrix.part }}
           path: output/
           retention-days: 14
           if-no-files-found: warn
+
+  tests:
+    name: WordPress tests
+    needs: test-parts
+    # Ohne always() würde ein gescheiterter Teil diesen Pflicht-Check überspringen,
+    # und GitHub wertet «skipped» als bestanden.
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every part to succeed
+        env:
+          RESULT: ${{ needs.test-parts.result }}
+        run: |
+          echo "test parts: $RESULT"
+          [[ "$RESULT" == success ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: ${{ !cancelled() }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+      - name: Download the reports of all parts
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: wordpress-test-report-*
+          path: output/reports
+      - name: Reject skipped required coverage
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .github/workflows/check-required-tests.py \
+            output/reports/*/pytest.xml output/reports/wordpress-test-report-0/forms.xml
 
   lint:
     name: WordPress PHP and shell lint

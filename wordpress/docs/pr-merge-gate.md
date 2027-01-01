@@ -16,6 +16,14 @@ forks. There is no path filter. Every change requires all three job results:
 | `WordPress PHP and shell lint` | PHP 8.2 syntax for all mu-plugins and `bioco-divi`; `bash -n` for shell scripts under `wordpress/` and `tests/` |
 | `WordPress generation and conformance` | Design-system bundle drift, Divi manifest contract, hardcoded-content baseline, seed plan, seed mirror equality |
 
+`WordPress tests` is a summary job. The suite itself runs in the jobs `WordPress test part 1` to
+`4`, each on its own runner, because one runner needed up to 30 minutes (#375). `--part` in
+`tests/conftest.py` assigns each test by a hash of its name, so new tests join a part
+without a list to maintain. Files are split too: `test_wordpress_automatic_rollback.py` alone takes
+about ten minutes. To add a part, extend the matrix list. The summary job is green only when every
+part succeeded and the required-coverage check passes over all reports together. Require only
+`WordPress tests` in protection settings, not the parts.
+
 `Verify WordPress documentation` adds the check `WordPress documentation` for the internal
 documentation (ADR 0011). Production promotion requires it for every commit that contains
 `bioco-docs`.
@@ -58,7 +66,7 @@ adding or replacing coverage; removing a required module requires review.
 `BIOCO_APACHE_TESTS=1` and `BIOCO_BUTTON_BROWSER_TESTS=1` make missing runtimes
 fail. The full suite runs with the form module's default opt-out, then a second
 run sets `BIOCO_FORMS_BROWSER_TESTS=1` and executes its isolated fixtures.
-`check-required-tests.py` combines both JUnit reports. A required module with
+Part 1 does the second run. `check-required-tests.py` combines the JUnit reports of all parts. A required module with
 no executed passing test fails. Any required test left skipped fails too;
 a skip in the first run is accepted only if that exact test passes in the
 second. Missing/malformed reports and failed required tests fail closed.
