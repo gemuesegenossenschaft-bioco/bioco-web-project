@@ -552,14 +552,17 @@ def test_coordinator_killed_after_the_sync_can_be_resumed(tmp_path):
 @pytest.mark.parametrize('change', [
     None, {'status': 'success'}, {'commit': 'c' * 40}, {'previous': 'c' * 40}, {'mode': 'dry-run'},
     {'status': 'running', 'installed_manifest': None}, {'step': 'lease'}, {'site': 'https://bioco.ch'}, {'installed_manifest': {}}, {'status': 'running'},
-    {'previous_marker': {'commit': 'c' * 40}}, 'damaged', 'later-success'])
+    {'previous_marker': {'commit': 'c' * 40}}, 'damaged', 'later-success', 'success-after-truncated'])
 def test_resume_requires_a_failed_attempt_of_this_commit_and_baseline(tmp_path, change):
     repo, baseline, candidate, env, host, receipt = interrupted(tmp_path)
     if change is None:
         receipt.unlink()
     elif change == 'damaged':
         receipt.write_text('{"private-content')
-    elif change == 'later-success':
+    elif change in ('later-success', 'success-after-truncated'):
+        if change == 'success-after-truncated':
+            # Without a line end the next receipt would continue the damaged line.
+            receipt.with_name('20990101T000000Z-' + candidate + '-00000000.json').write_text('{"private-content')
         later = receipt.with_name('20991231T000000Z-' + candidate + '-00000000.json')
         later.write_text(json.dumps(json.loads(receipt.read_text()) | {'status': 'success'}))
     else:

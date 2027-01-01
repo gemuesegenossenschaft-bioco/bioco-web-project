@@ -44,16 +44,17 @@ Der nächste Lauf vergleicht Marker und installierte Dateien mit dem akzeptierte
 
 `--resume-installed` nennt den Commit, dessen Code nach dem Abbruch vollständig installiert ist. Danach läuft der ganze Release der aktuellen Spitze von `wordpress`, mit allen Schritten und Prüfungen. Die Spitze darf derselbe oder ein neuerer Commit sein.
 
-Lokal, zuerst als Probelauf ohne `--apply`:
+Lokal, zuerst als Probelauf:
 
 ```bash
 wordpress/scripts/release-wordpress-staging.sh \
   --commit=<SPITZE-VON-WORDPRESS> \
   --expected-baseline=<COMMIT-IM-STAGING-MARKER> \
   --package-run-id=<PAKET-LAUF-DER-SPITZE> \
-  --resume-installed=<INSTALLIERTER-COMMIT> \
-  --apply
+  --resume-installed=<INSTALLIERTER-COMMIT>
 ```
+
+Das ist der Probelauf, er schreibt nichts. Mit angehängtem `--apply` führt derselbe Befehl den Release aus.
 
 Oder in GitHub. Dieser Aufruf schreibt sofort, einen Probelauf gibt es dort nicht:
 

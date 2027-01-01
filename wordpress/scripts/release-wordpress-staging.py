@@ -81,7 +81,7 @@ class Staging(Installation):
         # Receipts are private: never let a failing read print them into the log.
         text = run_guarded(self.ssh + ['set -eu; cd ' + shlex.quote(self.backup_dir() + '/receipts')
                                        + ' 2>/dev/null || exit 0; for file in *-' + commit + '-*.json; do '
-                                       'if [ -f "$file" ]; then cat "$file"; fi; done'],
+                                       'if [ -f "$file" ]; then cat "$file"; echo; fi; done'],
                            env=self.env, cwd=ROOT, lease=self.lease, private_label='read attempt receipts')
         statuses = set()
         for line in text.splitlines():
