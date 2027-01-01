@@ -51,6 +51,8 @@ function bioco_import_native_content(string $content): array {
     return [$count ? serialize_blocks($blocks) : $content, $count];
 }
 
+const BIOCO_IMPORT_NOT_WRITTEN = 409;
+
 /** SQL that counts 1 while the revision holds this content and the page's own title and excerpt. */
 function bioco_import_native_kept(int $revision, int $page, string $content): string {
     global $wpdb;
@@ -89,7 +91,8 @@ function bioco_import_native_update($page, string $content, array $options = [],
         $content, current_time('mysql'), current_time('mysql', true), $page->ID, $page->post_content, $page->post_type, $page->post_status, $page->post_modified
     ) . $unchanged);
     if ($updated === false) throw new RuntimeException('Cannot save migrated page: ' . $page->post_name);
-    if ($updated !== 1) throw new RuntimeException('Concurrent edit: ' . $page->post_name);
+    // Only this code proves that no row was written; after any other error the write may have worked.
+    if ($updated !== 1) throw new RuntimeException('Concurrent edit: ' . $page->post_name, $updated === 0 ? BIOCO_IMPORT_NOT_WRITTEN : 0);
 }
 
 function bioco_import_native_save($page, string $content): void {
@@ -185,14 +188,18 @@ function bioco_import_divi_cache_files(int $id): array {
  */
 function bioco_import_divi_cache_clear(int $id): void {
     $before = did_action('et_core_static_resources_removed');
-    foreach (bioco_import_divi_cache_owners() as $owner) {
-        ET_Core_PageResource::remove_static_resources($id, $owner, false, 'bioco-keine-datei');
-        if (did_action('et_core_static_resources_removed') > $before) break;
+    try {
+        foreach (bioco_import_divi_cache_owners() as $owner) {
+            ET_Core_PageResource::remove_static_resources($id, $owner, false, 'bioco-keine-datei');
+            if (did_action('et_core_static_resources_removed') > $before) break;
+        }
+    } finally {
+        // A failing hook of another plugin must not keep the old CSS valid.
+        foreach (bioco_import_divi_cache_files($id) as $path) {
+            if (!ET_Core_PageResource::is_file_stale($path)) @touch($path . '.stale');
+        }
     }
     $confirmed = did_action('et_core_static_resources_removed') > $before;
-    foreach (bioco_import_divi_cache_files($id) as $path) {
-        if (!ET_Core_PageResource::is_file_stale($path)) @touch($path . '.stale');
-    }
     foreach (bioco_import_divi_cache_files($id) as $path) {
         if (!ET_Core_PageResource::is_file_stale($path)) throw new RuntimeException('Altes CSS der Seite ist noch gültig: ' . basename($path) . '.');
     }

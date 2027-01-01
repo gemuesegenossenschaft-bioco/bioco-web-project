@@ -272,10 +272,17 @@ final class Bioco_Divi_Foundation {
                 $variables[$id] = ['type' => $type, 'value' => $item['value'] ?? null, 'status' => $item['status'] ?? null];
             }
         }
+        // Theme tokens such as --wp--preset--font-family--body take their value from a
+        // variable too, see bioco_divi_token_css(). Colors are left out as above.
+        $tokens = [];
+        foreach (array_diff_key(bioco_divi_design_manifest()['tokens'], ['colors' => true]) as $category => $items) {
+            foreach ($items as $token) $tokens[$token['cssVar']] = bioco_divi_token_id($token, $category);
+        }
         // A variable may itself refer to another one.
         $source = bioco_import_timeline_json([$section, $state]);
-        while (preg_match_all('/gvid-[\w-]+/', $source, $matches)) {
-            $new = array_diff(array_unique($matches[0]), array_keys($state['variables']));
+        while (preg_match_all('/gvid-[\w-]+|--[\w-]+/', $source, $matches)) {
+            $ids = array_filter(array_map(static fn(string $name): ?string => str_starts_with($name, 'gvid-') ? $name : $tokens[$name] ?? null, $matches[0]));
+            $new = array_diff(array_unique($ids), array_keys($state['variables']));
             foreach ($new as $id) $state['variables'][$id] = $variables[$id] ?? 'missing';
             $source = bioco_import_timeline_json(array_intersect_key($state['variables'], array_flip($new)));
         }

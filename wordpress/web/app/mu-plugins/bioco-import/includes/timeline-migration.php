@@ -130,9 +130,9 @@ function bioco_import_timeline_fingerprints(): array {
         // Test fixture: tests/fixtures/timeline-saved-2026-10.json.
         'seed-wir-2026-10' => [
             'section' => 'c9019b2d80394a26cc4c124c494073df98cbb0f32cf4c36a8e73e545afd112e8',
-            'presets' => '82748908931fd38866f764be5f1f6dfd9acddb2007b68b90686d692687741f58',
+            'presets' => '9692b61148536e3e8a2a135bcc30ff65965488f0790dd6292684554daafaf022',
             'result' => '33fe3eb177dd181e92b260941dd33320582e767452c3cb4f5ec55fd503789288',
-            'result-presets' => '82748908931fd38866f764be5f1f6dfd9acddb2007b68b90686d692687741f58',
+            'result-presets' => '9692b61148536e3e8a2a135bcc30ff65965488f0790dd6292684554daafaf022',
         ],
     ];
 }

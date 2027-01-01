@@ -311,8 +311,13 @@ class Bioco_Import_CLI_Command {
                 catch (Throwable $error) {
                     // A hook can fail after the database has already saved the page.
                     $saved = bioco_import_native_written((int) $post->ID, $content);
-                    if ($saved === null) throw new RuntimeException($error->getMessage() . ' Ob die Seite ' . $done . ' ist, liess sich nicht feststellen.');
-                    if (!$saved) throw new RuntimeException($error->getMessage() . ($restore ? '' : bioco_import_native_revision_discard($revision)));
+                    if ($saved === null) throw new RuntimeException($error->getMessage() . ' Ob die Seite ' . $done . ' ist, liess sich nicht feststellen. Die Revision ' . $revision . ' bleibt erhalten.');
+                    if (!$saved) {
+                        // Drop the backup only if no row was written and the page still holds its content.
+                        $spare = !$restore && $error->getCode() === BIOCO_IMPORT_NOT_WRITTEN && bioco_import_native_written((int) $post->ID, $former) === true;
+                        $note = $spare ? bioco_import_native_revision_discard($revision) : ($restore ? '' : ' Die Revision ' . $revision . ' bleibt erhalten.');
+                        throw new RuntimeException($error->getMessage() . $note);
+                    }
                     $problems[] = $error->getMessage();
                 }
             }

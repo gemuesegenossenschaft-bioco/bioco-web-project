@@ -54,7 +54,11 @@ def divi():
     """Preset and variable storage from the checked-in Divi export."""
     tokens = {t['title']: t['cssVar'] for group in MANIFEST['tokens'].values() for t in group}
     variables = {'gvid-bioco-' + hashlib.sha256(tokens[v['label']].encode()).hexdigest()[:16]: v for v in EXPORT['global_variables']}
-    return copy.deepcopy({'presets': EXPORT['presets'], 'variables': {'numbers': variables}})
+    # Divi exports only variables in its own syntax. The presets name the body font as a theme token;
+    # the design-system command creates its variable from the manifest.
+    font = next(t for t in MANIFEST['tokens']['fonts'] if t['cssVar'] == '--wp--preset--font-family--body')
+    fonts = {'gvid-bioco-' + hashlib.sha256(font['cssVar'].encode()).hexdigest()[:16]: {'label': font['title'], 'value': font['value'], 'status': 'active'}}
+    return copy.deepcopy({'presets': EXPORT['presets'], 'variables': {'numbers': variables, 'fonts': fonts}})
 
 
 # The real command and the real save path. Only WordPress, Divi's storage and MySQL are
@@ -137,6 +141,7 @@ PY;
         global $input;
         if ($input['race']) $this->run($input['race']);
         $changed = $this->run($sql)[0];
+        if ($input['after'] ?? '') $this->run($input['after']);
         if ($input['late'] ?? false) throw new RuntimeException('Query hook failed.');
         return $changed;
     }
@@ -221,7 +226,7 @@ $error = null;
 try { (new Bioco_Import_CLI_Command())->timeline_layout([], $input['flags']); } catch (Throwable $e) { $error = $e->getMessage(); }
 $after = get_post(34);
 $revisions = array_column($wpdb->run('SELECT post_content FROM posts WHERE ID = 35')[1], 0);
-echo json_encode(['cleared' => $cleared, 'log' => $log, 'error' => $error, 'content' => $after->post_content, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
+echo json_encode(['cleared' => $cleared, 'log' => $log, 'error' => $error, 'content' => $after->post_content, 'content_changed' => $after->post_content !== $before, 'saved' => $after->post_content === $before ? [] : [parse_blocks($after->post_content)],
     'status' => $after->post_status, 'revision' => $revisions === [] ? null : $revisions === [$before]]);
 """
 
@@ -261,6 +266,16 @@ def edited_variable(css, **change):
     return storage
 
 
+def body_font(missing=False, **change):
+    """The presets name this variable only by its theme token."""
+    storage = divi()
+    if missing:
+        storage['variables']['fonts'] = {}
+    for variable in storage['variables']['fonts'].values():
+        variable.update(change)
+    return storage
+
+
 def decoration(device='desktop', **groups):
     return {'module': {'decoration': {k: {device: {'value': v}} for k, v in groups.items()}}}
 
@@ -274,9 +289,9 @@ def missing_preset(which):
 
 def command(flags, blocks=(SAVED,), type='page', status='draft', race='', early='', storage=None, **more):
     result = php(CLI, {**more, 'flags': flags, 'blocks': list(blocks), 'type': type, 'status': status, 'race': race, 'early': early, 'divi': storage or divi()})
-    left = more.get('veto') and result['revision'] is not None
-    # A page the command changed has its former content as the only revision, any other has none.
-    assert left or 'restore' in flags or result['revision'] == (True if result['saved'] and 'post_content' not in race else None)
+    left = (more.get('veto') or more.get('kept')) and result['revision'] is not None
+    # A page the command changed or whose content someone else replaced has its former content as the only revision.
+    assert left or 'restore' in flags or result['revision'] == (True if result['content_changed'] else None)
     return {key: result[key] for key in ('log', 'error', 'saved', 'content', 'cleared')}
 
 
@@ -408,7 +423,7 @@ def test_every_single_changed_or_removed_value_is_refused(state, current):
 
 
 @pytest.mark.parametrize('state', ['former', 'current'])
-def test_every_changed_value_in_inherited_presets_and_variables_is_refused(state, current):
+def test_every_changed_value_in_inherited_presets_is_refused(state, current):
     script = MUTATE + """
     $original = $input['divi'];
     foreach ($input['inherited'] as [$type, $key, $id]) {
@@ -422,6 +437,34 @@ def test_every_changed_value_in_inherited_presets_and_variables_is_refused(state
     presets = [(kind, key, saved_preset(divi(), kind, key, name)['id']) for kind, key, name in INHERITED]
     total, accepted = php(script, {'section': SAVED if state == 'former' else current, 'divi': divi(), 'inherited': presets, 'keep': ['created', 'updated']})
     assert total > 80 and accepted == []
+
+
+@pytest.mark.parametrize('state', ['former', 'current'])
+def test_every_changed_value_in_inherited_variables_is_refused(state, current):
+    """All of Divi's variable storage: used ones stop the page, by ID or by theme token; others do not."""
+    script = MUTATE + """
+    $original = $input['divi'];
+    $original['variables']['numbers']['gvid-fremd'] = ['label' => 'Fremd', 'value' => '9px', 'status' => 'active'];
+    $stops = [];
+    foreach ($original['variables'] as $type => $items) {
+        foreach ($items as $id => $item) {
+            $all = iterator_to_array($variants($item));
+            $all['deleted'] = null;
+            foreach ($all as $name => $variant) {
+                $input['divi'] = $original;
+                if ($variant === null) unset($input['divi']['variables'][$type][$id]);
+                else $input['divi']['variables'][$type][$id] = $variant;
+                $stops[$item['label']][$name] = $state($input['section']);
+            }
+        }
+    }
+    echo json_encode($stops);"""
+    stops = php(script, {'section': SAVED if state == 'former' else current, 'divi': divi(), 'keep': ['label', 'order', 'type']})
+    used = {'BIOCO Body Font', 'BIOCO Content Width', 'BIOCO Spacing 48px', 'BIOCO Text Base', 'BIOCO Text 3XL'}
+    variants = {'value changed', 'value removed', 'status changed', 'status removed', 'deleted'}
+    assert used < stops.keys() and 'Fremd' in stops
+    for label, results in stops.items():
+        assert results == dict.fromkeys(variants, 'unknown' if label in used else state), label
 
 
 def edited(change, base=SAVED):
@@ -725,6 +768,9 @@ def test_only_key_order_and_empty_leftovers_are_ignored():
     edited_variable('BIOCO Spacing 48px', value='72px'),
     edited_variable('BIOCO Spacing 48px', status='archived'),
     edited_variable('BIOCO Content Width', value='1200px'),
+    body_font(value='Georgia, serif'),
+    body_font(status='archived'),
+    body_font(missing=True),
     *[default_preset('module', 'divi/' + name, decoration(sizing={'minWidth': '600px'})) for name in ('section', 'row', 'column', 'heading', 'text')],
     default_preset('module', 'divi/text', {'css': {'phone': {'value': {'mainElement': 'min-width:600px'}}}}),
     default_preset('module', 'divi/column', decoration(attributes={'attributes': [{'name': 'style', 'value': 'margin-bottom:40px'}]})),
@@ -762,13 +808,13 @@ def test_presets_the_timeline_does_not_inherit_do_not_stop_it(storage):
     "UPDATE posts SET post_status = 'publish'",
     "UPDATE posts SET post_type = 'post'",
     "UPDATE posts SET post_modified = '2026-12-02 10:00:00'",
-    "UPDATE posts SET post_content = REPLACE(post_content, 'Zeitleiste', 'zeitleiste')",
+    "UPDATE posts SET post_content = REPLACE(post_content, 'Zeitleiste', 'zeitleiste') WHERE ID = 34",
 ])
 def test_any_save_between_reading_and_writing_wins(race):
     result = command(APPLY, race=race)
-    assert result['error'] == 'wir: Concurrent edit: wir' and 'converted 34.' not in result['log']
-    if 'post_content' not in race:
-        assert result['saved'] == []
+    edited = 'post_content' in race
+    assert result['error'] == 'wir: Concurrent edit: wir' + (' Die Revision 35 bleibt erhalten.' if edited else '') and 'converted 34.' not in result['log']
+    assert edited or result['saved'] == []
 
 
 @pytest.mark.parametrize('race', [
@@ -879,6 +925,15 @@ def test_a_newer_date_and_a_linked_folder_hide_no_valid_css(linked, tmp_path):
     assert path.name in result['error'] and 'umgestellt, aber' in result['error']
 
 
+@pytest.mark.parametrize('later', ['Später', raw(SAVED)])
+def test_the_backup_stays_if_someone_saved_after_an_unclear_write(later):
+    """The write worked, a hook failed and another editor saved before the command looked again."""
+    former = raw(SAVED)
+    other = "UPDATE posts SET post_content = '" + later.replace("\\", "\\\\" if os.environ.get('BIOCO_TEST_MYSQL_SOCKET') else "\\").replace("'", "''") + "' WHERE ID = 34"
+    result = command(APPLY, content=former, late=True, after=other, kept=True)
+    assert 'Query hook failed. Die Revision 35 bleibt erhalten.' in result['error'] and result['content'] == later
+
+
 def test_a_revision_that_cannot_be_removed_is_named():
     page = (text_section('<p>Vorher</p>'), SAVED)
     assert 'Die Revision 35 ist noch vorhanden.' in command(APPLY, page, revision='filtered', veto=True)['error']
@@ -920,6 +975,15 @@ def test_only_files_of_exactly_this_page_are_cleared(tmp_path):
     result = command(APPLY, folder=str(tmp_path), unknown=['monarch'])
     assert result['error'] is None and len(result['cleared']) == 1
     assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*.stale')) == sorted(name + '.stale' for name in own)
+
+
+@pytest.mark.parametrize('cache', ['broken', 'silent'])
+def test_the_files_are_cleared_even_if_divi_or_a_hook_fails(cache, tmp_path):
+    path = tmp_path / '34/et-core-unified-34.min.css'
+    path.parent.mkdir()
+    path.write_text('alt')
+    result = command(APPLY, folder=str(tmp_path), cache=cache)
+    assert 'umgestellt, aber' in result['error'] and path.with_name(path.name + '.stale').exists()
 
 
 def test_loose_files_of_every_owner_stop_the_command_before_it_writes(tmp_path):
