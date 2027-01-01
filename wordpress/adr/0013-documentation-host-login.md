@@ -21,7 +21,11 @@ Status: accepted for #358 (parent #354). Extends ADR 0011. Going live is #361, s
 - **One way out.** Every answer of the own host, from pages and files to redirects and errors,
   starts in `bioco_docs_open()` of the front controller. It drops the output and the headers that
   others have queued, then the documentation sets its own. If headers were sent before, only the
-  closed page follows, and neither content nor a cookie goes out.
+  closed page follows, and neither content nor a cookie of the documentation goes out. The
+  guarantee starts when the front controller runs and ends when it opens the answer. Code that
+  runs earlier, such as a PHP prepend script that sets a cookie and flushes, can leave the closed
+  page with status 200 and its own cookie. Code called while the documentation renders can still
+  queue a header.
 - **Way in and name belong together.** The front controller sets `BIOCO_DOCS_ENTRY`,
   `BIOCO_DOCS_HOST` in `wp-config.php` names the host. A request for that name through the main
   document root gets 404 from WordPress. A request for another name through the front controller
