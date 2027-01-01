@@ -76,7 +76,7 @@ Alle Commits als vollständige ID angeben. Der Befehl bricht vor dem ersten Schr
 
 Bei den letzten beiden Meldungen muss jemand den Stand prüfen. Einen Befehl, der auf Staging den bisherigen Code wiederherstellt, gibt es noch nicht ([#284](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/284)).
 
-Erst ein Erfolg schreibt den Marker; als vorheriger Stand steht darin weiterhin der akzeptierte. Scheitert der Lauf wieder, ist eine weitere Fortsetzung möglich. War die Spitze neuer und ist ihr Code schon installiert, nennt `--resume-installed` dann diesen neueren Commit. Der Push-Lauf setzt nie von selbst fort. Redaktionelle Inhalte bleiben unberührt; in der Datenbank schreibt die Fortsetzung bei Erfolg den Release-Marker.
+Der Marker wird erst geschrieben, wenn alle Prüfungen bestanden sind; als vorheriger Stand steht darin weiterhin der akzeptierte. Scheitert der Lauf vorher, ist eine weitere Fortsetzung möglich. Scheitert nur noch der Abschlussbeleg, nennt der Marker schon den neuen Commit und es gibt nichts fortzusetzen: Dann denselben Commit mit unveränderter `--expected-baseline` ohne `--resume-installed` nochmals starten; der Lauf prüft den installierten Stand, ohne neu zu installieren. War die Spitze neuer und ist ihr Code schon installiert, nennt `--resume-installed` dann diesen neueren Commit. Der Push-Lauf setzt nie von selbst fort. Redaktionelle Inhalte bleiben unberührt; in der Datenbank schreibt die Fortsetzung nur den Release-Marker.
 
 ## Produktion
 
