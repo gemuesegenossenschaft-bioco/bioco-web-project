@@ -52,18 +52,17 @@ function title($html) {
     // `<!-->` is a complete comment.
     if ($tag === "!--") $end = "~(?<=--)>~";
     elseif ($tag === "!doctype") $end = "~>~";
-    elseif (in_array($tag, ["html", "head", "meta", "link", "base", "title", "script", "style", "noscript", "template"], true)) $end = "~\G$rest~";
+    elseif (in_array($tag, ["html", "head", "meta", "link", "base", "title", "script", "style", "noscript"], true)) $end = "~\G$rest~";
     else return "";
     if (!preg_match($end, $html, $m, PREG_OFFSET_CAPTURE, $at)) return "";
     $at = $m[0][1] + strlen($m[0][0]);
-    if (!in_array($tag, ["title", "script", "style", "noscript", "template"], true)) continue;
-    // Templates can be nested: continue after the last one.
-    $from = $tag === "template" ? (strripos($html, "</template") ?: $at) : $at;
-    if (!preg_match("~</$tag(?=[\s/>])$rest~i", $html, $m, PREG_OFFSET_CAPTURE, max($at, $from))) return "";
+    if (!in_array($tag, ["title", "script", "style", "noscript"], true)) continue;
+    if (!preg_match("~</$tag(?=[\s/>])$rest~i", $html, $m, PREG_OFFSET_CAPTURE, $at)) return "";
     $text = substr($html, $at, $m[0][1] - $at);
     if ($tag === "title") return html_entity_decode($text, ENT_QUOTES | ENT_HTML5, "UTF-8");
-    // Inside `<!--` a second script tag postpones the end of the first.
-    if ($tag === "script" && stripos(strstr($text, "<!--"), "<script") !== false) return "";
+    // An end tag inside an open `<!--` need not be the real end.
+    $open = strrpos($text, "<!--");
+    if ($open !== false && strpos($text, "-->", $open) === false) return "";
     $at = $m[0][1] + strlen($m[0][0]);
   }
   return "";
@@ -81,7 +80,7 @@ foreach (preg_split("/[\r\n]+/", file_get_contents($argv[2])) as $line) {
   } elseif (preg_match("/^([a-z-]+):(.*)/i", $line, $m)) $found[strtolower($m[1])] ??= $m[2];
 }
 if ($argv[1] === "html") {
-  $title = clean(title(stream_get_contents(STDIN)), $cookies);
+  $title = clean(title(stream_get_contents(STDIN, 65536)), $cookies);
   echo " title=", $title === "" ? "none" : "\"$title\"";
 }
 // Other x-litespeed headers can carry cookie names or values.

@@ -297,28 +297,35 @@ HIDDEN = f'<title>{PRIVATE}</title>'
     (f'<!-- <script> {HIDDEN} -->', '"Echt"'),
     ('<!--><meta name=a>', '"Echt"'),
     *((f'<{tag} a="b">{HIDDEN}</{tag.upper()} >', '"Echt"')
-      for tag in ('script', 'style', 'template', 'noscript')),
+      for tag in ('script', 'style', 'noscript')),
+    *((f'<{tag}></{tag}><!-- </{tag}>{HIDDEN} -->', '"Echt"') for tag in ('script', 'style', 'noscript')),
+    (f'<template></template><!-- </template>{HIDDEN} -->', 'none'),
+    ('<template></template>', 'none'),
     ('<meta charset=utf-8><link rel=icon href="/a>b"/><base href=/>', '"Echt"'),
     *((f'<{tag}>{HIDDEN}</{tag}>', 'none') for tag in ('iframe', 'svg', 'textarea', 'xmp', 'unknown')),
     ('<body>', 'none'),
     ('</head>', 'none'),
-    (f'<template><!-- </template> -->{HIDDEN}</template>', '"Echt"'),
     (f'<script><!-- <script></script>{HIDDEN}--></script>', 'none'),
+    (f'<noscript><!-- </noscript>{HIDDEN} --></noscript>', 'none'),
     (f'<meta a=b"><!-- " >{HIDDEN} -->', 'none'),
     (f'<style></style a="{HIDDEN}">', '"Echt"'),
-    (f'<script>"<!--"; {HIDDEN}</script>', '"Echt"'),
-    (f'<template><template></template>{HIDDEN}</template>', '"Echt"'),
+    (f'<script><!--\n{HIDDEN}\n//--></script>', '"Echt"'),
     (f'<meta content="{HIDDEN}"><meta content=\'>{HIDDEN}\'>', '"Echt"'),
     (f'<title-bar>{PRIVATE}</title-bar>', 'none'),
     (f'<!-- {HIDDEN}', 'none'),
     (f'<script>{HIDDEN}', 'none'),
     (f'<meta content="{HIDDEN}', 'none'),
-], ids=['comment', 'script-in-comment', 'empty-comment', 'script', 'style', 'template', 'noscript',
-        'head-elements', 'iframe', 'svg', 'textarea', 'xmp', 'unknown', 'body', 'end-of-head', 'comment-in-template',
-        'script-in-script', 'stray-quote', 'attribute-of-end-tag', 'comment-in-script', 'nested-template', 'attribute', 'other-element', 'open-comment', 'open-script', 'open-attribute'])
+], ids=['comment', 'script-in-comment', 'empty-comment', 'script', 'style', 'noscript', 'script-then-comment', 'style-then-comment', 'noscript-then-comment',
+        'template-then-comment', 'template', 'head-elements', 'iframe', 'svg', 'textarea', 'xmp', 'unknown', 'body', 'end-of-head',
+        'script-in-script', 'comment-across-noscript', 'stray-quote', 'attribute-of-end-tag', 'comment-in-script', 'attribute', 'other-element', 'open-comment', 'open-script', 'open-attribute'])
 def test_helper_finds_only_the_real_title(tmp_path, before, title):
     body = f'<html><head>{before}<title>Echt</title></head></html>'
     assert origin(tmp_path, body, http()) == f'title={title}'
+
+
+def test_helper_searches_the_title_in_the_first_64_kib(tmp_path):
+    body = '<html><!--' + 'ü' * 40_000 + '--><title>Spät</title></html>'
+    assert origin(tmp_path, body, http(), LC_ALL='C.UTF-8', PYTHONIOENCODING='utf-8') == 'title=none'
 
 
 def test_helper_recognizes_html_after_a_byte_order_mark(tmp_path):
