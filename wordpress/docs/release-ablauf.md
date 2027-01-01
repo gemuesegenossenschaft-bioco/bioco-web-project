@@ -23,7 +23,7 @@ Der Schritt leert den WordPress-Cache und ruft danach über HTTP eine kurzlebige
 | `timeout` | Keine vollständige Antwort innert 30 Sekunden |
 | `transport-error` | Verbindung gescheitert, mit dem Exit-Code von curl |
 
-Hat der Server geantwortet, folgt die Herkunft der Antwort: bei HTML der Seitentitel (`title=none`, wenn er fehlt), dazu die Header `server`, `content-type` und `x-litespeed-*`, soweit vorhanden. Die Werte stammen aus der Antwort, sind gekürzt und entschärft. So lässt sich zum Beispiel eine Bot-Prüfung des Hostings erkennen.
+Hat der Server geantwortet, folgt die Herkunft der Antwort: bei HTML der Seitentitel (`title=none`, wenn in den ersten 64 KiB keiner steht), dazu die Header `server`, `content-type`, `x-litespeed-cache` und `x-litespeed-cache-control`, soweit vorhanden. Die Werte stammen aus der Antwort, sind gekürzt und entschärft. So lässt sich zum Beispiel eine Bot-Prüfung des Hostings erkennen.
 
 Token, Pfad der Sonde, Cookies und der übrige Inhalt der Antwort stehen nie im Log.
 

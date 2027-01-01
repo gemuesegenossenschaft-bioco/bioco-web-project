@@ -208,9 +208,9 @@ def http(*lines, status=200):
     return '\r\n'.join([f'HTTP/1.1 {status} OK', *lines, '', ''])
 
 
-def origin(tmp_path, body, headers, *, status=200):
+def origin(tmp_path, body, headers, *, status=200, **extra):
     """What the log adds about the source of one unusable answer, always on a single line."""
-    run, log, _, _ = flush(tmp_path, [(0, status, body, headers), SUCCESS])
+    run, log, _, _ = flush(tmp_path, [(0, status, body, headers), SUCCESS], **extra)
     retried = status == 200
     assert run.returncode == (0 if retried else 1), log
     line, end, rest = run.stderr.partition('\n')
@@ -268,27 +268,77 @@ def test_helper_disarms_a_malicious_title(tmp_path, text, logged):
 def test_helper_disarms_malicious_headers(tmp_path):
     headers = http(
         'Server: ::error::x\x1b[31m ##[error]\xfcy\rSet-Cookie: session=' + PRIVATE,
-        f' folded={PRIVATE}', 'content-type: {token}', 'x-litespeed-tag: /wp-content/{probe}',
-        'x-litespeed-::error::: a', 'x-litespeed-{token}: b', 'server: second',
-        *(f'x-litespeed-{letter}: {"v" * 300}' for letter in 'abcdefghijkl'))
-    logged = origin(tmp_path, '<html></html>', headers)
-    assert logged.startswith('title=none server=":error:x[31m [error]?y" content-type="***" x-litespeed-tag="***" x-litespeed-a="vvv')
-    assert 'second' not in logged
-    assert logged.count('x-litespeed-') == 6
-    assert len(logged) < 1000
+        f' folded={PRIVATE}', 'content-type: {token}', 'x-litespeed-cache: /wp-content/{probe}',
+        f'x-litespeed-tag: {PRIVATE}', f'x-litespeed-vary: {PRIVATE}', f'x-litespeed-cache-controls: {PRIVATE}',
+        'server: second', f'x-litespeed-cache-control: {"v" * 300}')
+    assert origin(tmp_path, '<html></html>', headers) == (
+        'title=none server=":error:x[31m [error]?y" content-type="***" x-litespeed-cache="***" '
+        f'x-litespeed-cache-control="{"v" * 100}..."')
+
+
+def test_helper_hides_cookie_values_that_the_answer_repeats(tmp_path):
+    headers = http('Set-Cookie: early=interim-id', status=100) + http(
+        'Server: x-plain-id-y', 'X-LiteSpeed-Cache: a%20b%2Bc%3A%3Ad', 'X-LiteSpeed-Cache-Control: no-cache abc12',
+        'Content-Type: bare-secret "quoted-id"', 'Set-Cookie: one=plain-id; Path=/no-cache', 'set-cookie: two=a%20b%2Bc%3A%3Ad',
+        'Set-Cookie: three=abc12', 'Set-Cookie: bare-secret', 'Set-Cookie: four="quoted-id"; Secure', 'Set-Cookie: five=plain-id-long')
+    title = 'interim-id plain-id-long a  b+c::d end'
+    assert origin(tmp_path, f'<html><title>{title}</title></html>', headers) == (
+        'title="*** *** *** end" server="x-***-y" content-type="*** \'***\'" x-litespeed-cache="***" '
+        'x-litespeed-cache-control="no-cache abc12"')
+
+
+HIDDEN = f'<title>{PRIVATE}</title>'
+
+
+@pytest.mark.parametrize('before,title', [
+    (f'<!-- {HIDDEN} -->', '"Echt"'),
+    (f'<!-- <script> {HIDDEN} -->', '"Echt"'),
+    ('<!--><meta name=a>', '"Echt"'),
+    *((f'<{tag} a="b">{HIDDEN}</{tag.upper()} >', '"Echt"')
+      for tag in ('script', 'style', 'template', 'noscript', 'textarea', 'svg')),
+    (f'<script>"<!--"; {HIDDEN}</script>', '"Echt"'),
+    (f'<template><template></template>{HIDDEN}</template>', '"Echt"'),
+    (f'<meta content="{HIDDEN}"><meta content=\'>{HIDDEN}\'>', '"Echt"'),
+    (f'<title-bar>{PRIVATE}</title-bar>', '"Echt"'),
+    (f'<!-- {HIDDEN}', 'none'),
+    (f'<script>{HIDDEN}', 'none'),
+    (f'<meta content="{HIDDEN}', 'none'),
+], ids=['comment', 'script-in-comment', 'empty-comment', 'script', 'style', 'template', 'noscript', 'textarea', 'svg',
+        'comment-in-script', 'nested-template', 'attribute', 'other-element', 'open-comment', 'open-script', 'open-attribute'])
+def test_helper_finds_only_the_real_title(tmp_path, before, title):
+    body = f'<html><head>{before}<title>Echt</title></head></html>'
+    assert origin(tmp_path, body, http()) == f'title={title}'
+
+
+def test_helper_recognizes_html_after_a_byte_order_mark(tmp_path):
+    run, *_ = flush(tmp_path, [(0, 200, '\ufeff<html><title>Echt</title></html>', http()), SUCCESS])
+    assert 'response=html title="Echt"; retrying' in run.stderr
+
+
+def test_helper_logs_backslashes_literally(tmp_path):
+    body = r'<html><title>a\n::error::b\c</title></html>'
+    assert origin(tmp_path, body, http(), BASHOPTS='xpg_echo') == r'title="a\n:error:b\c"'
 
 
 def test_helper_reports_only_the_final_response_of_an_attempt(tmp_path):
-    headers = http('Server: interim', 'X-LiteSpeed-Tag: old', status=100) + http('Server: final')
+    headers = http('Server: interim', 'X-LiteSpeed-Cache: old', status=100) + http('Server: final')
     run, *_ = flush(tmp_path, [(0, 200, '<html></html>', headers), (7, 0, '')])
     first, second = run.stderr.splitlines()
     assert 'title=none server="final"; retrying' in first and 'interim' not in first and 'old' not in first
     assert second == 'ERROR: web OPcache probe failed attempt=2/2 http-status=none response=transport-error curl-exit=7'
 
 
-def test_helper_handles_a_large_html_answer(tmp_path):
-    body = '<html><title>Gross</title>' + '<title>' * 300_000
-    assert origin(tmp_path, body, http('Server: nginx')) == 'title="Gross" server="nginx"'
+@pytest.mark.parametrize('body,title', [
+    ('<title>Gross</title>' + '<title>' * 300_000, '"Gross"'),
+    ('<!--' + '<!-- ' * 12_000 + '--><title>Gross</title>' + 'x' * 2_000_000, '"Gross"'),
+    ('<p ' + 'a="b" ' * 10_000 + '><title>Gross</title>', '"Gross"'),
+    ('<b>' * 20_000 + '<title>Gross</title>', '"Gross"'),
+    ('<title>' + 'x' * 60_000 + '</title>', '"' + 'x' * 100 + '..."'),
+    ('<a' * 500_000, 'none'),
+    ('<!--' * 300_000, 'none'),
+], ids=['many-titles', 'comment', 'attributes', 'tags', 'title', 'open-tags', 'open-comments'])
+def test_helper_handles_a_large_html_answer(tmp_path, body, title):
+    assert origin(tmp_path, '<html>' + body, http('Server: nginx')) == f'title={title} server="nginx"'
 
 
 def test_helper_does_not_retry_an_open_users_endpoint(tmp_path):

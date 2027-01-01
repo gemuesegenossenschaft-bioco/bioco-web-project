@@ -23,34 +23,70 @@ cleanup() {
 # Only the title and the headers chosen below are quoted, see describe_origin.
 classify='$body = stream_get_contents(STDIN); $v = json_decode($body, true);
 if (trim($body) === "") echo "empty";
-elseif (json_last_error() !== JSON_ERROR_NONE) echo str_starts_with(ltrim($body), "<") ? "html" : "not-json";
+elseif (json_last_error() !== JSON_ERROR_NONE) echo str_starts_with(ltrim($body, " \n\r\t\v\0\xEF\xBB\xBF"), "<") ? "html" : "not-json";
 elseif (!is_array($v) || ($v["ok"] ?? false) !== true) echo "ok-missing";
 elseif (!is_int($v["invalidated"] ?? null)) echo "invalidated-missing";
 else echo "web-opcache invalidated=", $v["invalidated"], " security-hook=", (int) ($v["security_hook"] ?? false);'
 
 # Says who sent an unusable answer (#372). The release log is public and the answer is not
-# trusted. Long hex strings cover the token and the probe name; GitHub commands are
-# disarmed last, so that no earlier replacement can form one.
-describe_origin='function clean($s) {
+# trusted. Cookie values are hidden wherever they are repeated. Long hex strings cover the
+# token and the probe name. GitHub commands are disarmed last, so that no earlier
+# replacement can form one.
+describe_origin='function plain($s) {
   if (!preg_match("//u", $s)) $s = preg_replace("/[\x80-\xff]+/", "?", $s);
-  $s = trim(preg_replace(["/[\s\p{Z}]+/u", "/\p{C}+/u"], [" ", ""], $s));
-  $s = preg_replace(["/\S*bioco-opcache-\S*/i", "/[0-9a-f]{16,}/i"], "***", $s);
-  $s = preg_replace(["/::+/", "/#+\[/", "/\"/"], [":", "[", "\x27"], $s);
+  return trim(preg_replace(["/[\s\p{Z}]+/u", "/\p{C}+/u"], [" ", ""], $s));
+}
+function clean($s, $cookies) {
+  $s = strtr(plain($s), $cookies);
+  $s = preg_replace_callback("/\S++/", fn($m) => stripos($m[0], "bioco-opcache-") === false ? $m[0] : "***", $s);
+  $s = preg_replace(["/[0-9a-f]{16,}/i", "/::+/", "/#+\[/", "/\"/"], ["***", ":", "[", "\x27"], $s);
   return preg_match("/^.{100}(?=.)/u", $s, $m) ? $m[0] . "..." : $s;
 }
-$found = [];
+// Walks from tag to tag, past comments, attributes and elements whose content is no title.
+// Anything left open ends the search.
+function title($html) {
+  for ($at = 0; preg_match("~<(?:!--|[!?]|/?[a-z][^\s/>]*+)~i", $html, $m, PREG_OFFSET_CAPTURE, $at);) {
+    [$tag, $at] = $m[0];
+    $tag = strtolower(substr($tag, 1));
+    if ($tag === "!--") {
+      // `<!-->` is a complete comment.
+      if (($end = strpos($html, "-->", $at + 2)) === false) return "";
+      $at = $end + 3;
+      continue;
+    }
+    if (!preg_match("~\G(?:[^>\"\x27]++|\"[^\"]*+\"|\x27[^\x27]*+\x27)*+>~", $html, $m, 0, $at)) return "";
+    $at += strlen($m[0]);
+    if (in_array($tag, ["template", "svg"], true)) {
+      // These can be nested: continue after the last one.
+      $end = strripos($html, "</$tag", $at);
+    } elseif (in_array($tag, ["title", "script", "style", "noscript", "textarea"], true)) {
+      $end = preg_match("~</{$tag}[\s/>]~i", $html, $m, PREG_OFFSET_CAPTURE, $at) ? $m[0][1] : false;
+    } else continue;
+    if ($end === false) return "";
+    if ($tag === "title") return html_entity_decode(substr($html, $at, $end - $at), ENT_QUOTES | ENT_HTML5, "UTF-8");
+    $at = $end;
+  }
+  return "";
+}
+$found = $cookies = [];
 foreach (preg_split("/[\r\n]+/", file_get_contents($argv[2])) as $line) {
-  // An interim answer comes first; only the last one counts.
+  // An interim answer comes first; only the headers of the last one count.
   if (str_starts_with($line, "HTTP/")) $found = [];
-  elseif (preg_match("/^(server|content-type|x-litespeed-[a-z-]{1,30}):(.*)/i", $line, $m)) $found[strtolower($m[1])] ??= clean($m[2]);
+  elseif (preg_match("/^set-cookie:(?:[^=;]*=)?([^;]*)/i", $line, $m)) {
+    foreach ([$m[1], rawurldecode($m[1]), urldecode($m[1])] as $value) {
+      $value = trim(plain($value), "\" ");
+      // Shorter values such as "1" or "yes" would only garble the log.
+      if (strlen($value) >= 6) $cookies[$value] = "***";
+    }
+  } elseif (preg_match("/^([a-z-]+):(.*)/i", $line, $m)) $found[strtolower($m[1])] ??= $m[2];
 }
 if ($argv[1] === "html") {
-  $title = preg_match("/<title(?:\s[^>]*)?>(.*?)<\/title/is", stream_get_contents(STDIN), $m)
-    ? clean(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, "UTF-8")) : "";
+  $title = clean(title(stream_get_contents(STDIN)), $cookies);
   echo " title=", $title === "" ? "none" : "\"$title\"";
 }
-$main = array_intersect_key(array_replace(["server" => null, "content-type" => null], $found), $found);
-foreach (array_slice($main, 0, 8) as $name => $value) echo " $name=\"$value\"";'
+// Other x-litespeed headers can carry cookie names or values.
+foreach (["server", "content-type", "x-litespeed-cache", "x-litespeed-cache-control"] as $name)
+  if (isset($found[$name])) echo " $name=\"", clean($found[$name], $cookies), "\"";'
 
 # A killed run cannot clean up. After a lost lease this command can still run late on the
 # server, so it spares every probe whose token (5 minutes) can still be valid.
@@ -111,10 +147,10 @@ for ((attempt = 1; ; attempt++)); do
     case "${curl_exit}" in 0 | 6 | 7 | 18 | 28 | 52 | 55 | 56 | 92) retry=1 ;; esac
   fi
   if ((retry == 0 || attempt == max_attempts)); then
-    echo "ERROR: ${failure}" >&2
+    printf '%s\n' "ERROR: ${failure}" >&2
     exit 1
   fi
-  echo "WARNING: ${failure}; retrying with a new probe." >&2
+  printf '%s\n' "WARNING: ${failure}; retrying with a new probe." >&2
   # A probe that cannot be removed ends the step; no second one is installed.
   cleanup
   sleep 10
