@@ -430,6 +430,8 @@ EARLY_ENDS = {
     'maintenance': ('.maintenance', '<?php $upgrading = time();'),
     'fatal error': ('wp-content/mu-plugins/ende.php', "<?php echo 'Fremd'; ini_set('memory_limit', '64M'); str_repeat('x', 1 << 30);"),
     'exit': ('wp-content/mu-plugins/ende.php', "<?php header('Location: https://bioco.test/'); setcookie('fremd', '1'); echo 'Fremd'; while (ob_get_level()) if (!@ob_end_flush()) break; exit;"),
+    'headers sent early': ('wp-content/mu-plugins/ende.php', "<?php header('Location: https://bioco.test/'); setcookie('fremd', '1'); flush(); exit;"),
+    'buffers ended early': ('wp-content/mu-plugins/ende.php', "<?php for ($i = ob_get_level(); $i > 0; $i--) @ob_end_flush(); echo 'Fremd'; flush(); exit;"),
     'exit of a later plugin': ('wp-content/mu-plugins/ende.php', "<?php add_action('init', function () { header('X-Fremd: 1'); wp_redirect('https://bioco.test/'); exit('Fremd'); });"),
 }
 

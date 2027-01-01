@@ -45,7 +45,7 @@ Der Pfad ist das Verzeichnis mit `wp-load.php`. Die Textdatei lässt sich im Dat
    | Dabei die Entwicklerwerkzeuge offen, Reiter «Konsole» | Keine Meldung zu `Content-Security-Policy`. Siehe unten |
    | Zwei Seiten in zwei Tabs, dann anmelden | Beide Tabs landen auf ihrer Seite |
    | Seite mit Bild, Datei öffnen | Bild sichtbar, Datei öffnet |
-   | Adresse der Datei in einem neuen privaten Fenster | Anmeldung, keine Datei |
+   | Adresse der Datei in einem anderen Browser oder Browserprofil ohne Anmeldung | Anmeldung, keine Datei |
    | «Bearbeiten» | Editor auf bioco.ch |
    | «Abmelden» auf docs.bioco.ch, danach auf bioco.ch | Jedes Mal beide Seiten abgemeldet |
    | `/wp-login.php`, `/wp-json/`, `/bioco-docs-wordpress.txt`, `/wp-includes/css/dashicons.css` | 404 |

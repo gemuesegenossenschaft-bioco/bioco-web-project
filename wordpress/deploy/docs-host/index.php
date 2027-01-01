@@ -12,25 +12,27 @@
 ini_set('display_errors', '0');
 $GLOBALS['bioco_docs_open'] = false;
 
-/** Until the documentation answers, output is dropped, whoever flushes it. */
+/** The documentation or the closed page answers now. What came before is gone. */
 function bioco_docs_open(): void {
-    if ($GLOBALS['bioco_docs_open']) return;
-    while (ob_get_level() && ob_end_clean());
     $GLOBALS['bioco_docs_open'] = true;
+    // All buffers except the one below, which nobody can remove.
+    while (ob_get_level() > 1 && ob_end_clean());
+    if (function_exists('remove_action')) remove_action('shutdown', 'wp_ob_end_flush_all', 1);
+}
+
+function bioco_docs_closed_headers(): void {
+    header_remove();
+    // Replaces a status line that WordPress has set. http_response_code() does not.
+    header('HTTP/1.1 503 Service Unavailable', true, 503);
+    header('Content-Type: text/html; charset=UTF-8');
+    header('Cache-Control: private, no-store');
+    header('X-Robots-Tag: noindex, nofollow, noarchive');
+    header('Retry-After: 600');
 }
 
 function bioco_docs_closed(): void {
-    $GLOBALS['bioco_docs_open'] = false;
     bioco_docs_open();
-    if (!headers_sent()) {
-        header_remove();
-        // Replaces a status line that WordPress has set. http_response_code() does not.
-        header('HTTP/1.1 503 Service Unavailable', true, 503);
-        header('Content-Type: text/html; charset=UTF-8');
-        header('Cache-Control: private, no-store');
-        header('X-Robots-Tag: noindex, nofollow, noarchive');
-        header('Retry-After: 600');
-    }
+    if (!headers_sent()) bioco_docs_closed_headers();
     exit('<!DOCTYPE html><html lang="de-CH"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<title>Nicht verfügbar</title><h1>Nicht verfügbar</h1><p>Diese Adresse ist zurzeit geschlossen.</p></html>');
 }
@@ -39,7 +41,13 @@ function bioco_docs_closed(): void {
 register_shutdown_function(static function (): void {
     if (!$GLOBALS['bioco_docs_open']) bioco_docs_closed();
 });
-ob_start(static fn(string $output): string => $GLOBALS['bioco_docs_open'] ? $output : '');
+// Until then headers sent early are those of the closed page, and output is dropped piece by piece,
+// whoever flushes it.
+header_register_callback(static function (): void {
+    if (!$GLOBALS['bioco_docs_open']) bioco_docs_closed_headers();
+});
+while (ob_get_level() && ob_end_clean());
+ob_start(static fn(string $output): string => $GLOBALS['bioco_docs_open'] ? $output : '', 1, 0);
 
 try {
     // Read as text, never run or shown.
