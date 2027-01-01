@@ -9,6 +9,10 @@ Code deployment adds these parts. It does not replace saved pages. The fixed mod
 5. Add one submission Formular-Button. Its normal and pending labels and decoration are saved in Divi.
 6. Mark field and action rows `bioco-form-fields`. Native rows marked `bioco-form-state-success`, `bioco-form-state-error` or `bioco-form-state-pending` own the outcome layout. A saved error row takes precedence over the controller's plain message. An optional `error-details` action shows backend error detail inside that layout. Field errors still identify and describe the affected input.
 
+Do not hide the row that holds the Formular-Verbindung (`bioco-form-controller`), not even for single devices. It carries the CAPTCHA and the status messages of every form type. A row that is hidden on load is worked around; one that is hidden later, for example after rotating the device, hides both.
+
+In forms with several steps, such as `membership`, place the Formular-Verbindung in the last step. In an earlier step, a CAPTCHA that has expired is not visible when the visitor submits from the last one.
+
 Each section owns its configuration. The runtime associates its independently arranged controls with one HTML form. Missing or wrong identities, duplicate scalar fields, missing actions and ambiguous controllers keep the section disabled. Fields are enabled only after the existing submission listener mounts. The endpoint, CAPTCHA, validation, storage and integrations stay in the existing plugins.
 
 ## Membership
