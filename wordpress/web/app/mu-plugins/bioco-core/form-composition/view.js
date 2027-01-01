@@ -43,13 +43,17 @@
     return storedText(form, json) || (json && json.error) || configFor(form).fallbackError || '';
   }
   /**
-   * The outermost element inside the form that hides this one, for example a row switched off in Divi.
+   * The outermost element that hides this one but not the submit button, for example a row switched off in Divi.
+   * Whatever also hides the button, such as a closed group around the whole form, opens for all of them together.
    * Elements waiting for their Divi animation are only transparent for a moment.
    */
   function hiddenBy(scope, element) {
-    var invisible = window.getComputedStyle(scope).visibility === 'visible' && window.getComputedStyle(element).visibility !== 'visible';
+    var button = own(scope, '[data-native-form-control][type="submit"]')[0];
+    var shared = element;
+    while (shared !== scope && !shared.contains(button)) shared = shared.parentElement;
+    var invisible = window.getComputedStyle(shared).visibility === 'visible' && window.getComputedStyle(element).visibility !== 'visible';
     var found = null;
-    for (var node = element; node && node !== scope; node = node.parentElement) {
+    for (var node = element; node !== shared; node = node.parentElement) {
       var style = window.getComputedStyle(node);
       if (style.display === 'none' || (invisible && style.visibility !== 'visible')
         || (Number(style.opacity) === 0 && !node.matches('.et_animated, .et-waypoint'))) found = node;
@@ -63,7 +67,7 @@
       var texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
       while (texts.nextNode()) {
         var parent = texts.currentNode.parentElement;
-        if (texts.currentNode.textContent.trim() && !parent.closest('script, style') && !hiddenBy(scope, parent)) return true;
+        if (texts.currentNode.textContent.trim() && !parent.closest('script, style, noscript, title') && !hiddenBy(scope, parent)) return true;
       }
       return false;
     })[0];
@@ -154,8 +158,7 @@
     stateFor(form, 'idle');
     // A connection saved in a hidden row, or in an outcome row that starts hidden, would hide the CAPTCHA and every message.
     var hidden = hiddenBy(scope, form.parentNode);
-    // A closed group around the whole form opens as one.
-    if (hidden && !hidden.contains(buttons[0])) hidden.before(form.parentNode);
+    if (hidden) hidden.before(form.parentNode);
     // The fields disappear after success. The status area must not go with them.
     own(scope, '.bioco-form-fields').forEach(function (row) {if (status && row.contains(status)) row.before(status);});
     window.BiocoForms.mount({

@@ -425,7 +425,7 @@ def test_error_row_is_scrolled_into_view_and_focused(browser, rendered, width, h
         context.close()
 
 
-@pytest.mark.parametrize('content', ['<div style="display:none">Text</div>', '<div style="opacity:0">Text</div>', '<div style="visibility:hidden">Text</div>', ' <style>p{}</style>', ''])
+@pytest.mark.parametrize('content', ['<div style="display:none">Text</div>', '<div style="opacity:0">Text</div>', '<div style="visibility:hidden">Text</div>', ' <style>p{}</style>', '<noscript>Text</noscript>', '<svg><title>Text</title></svg>', ''])
 @pytest.mark.parametrize('answer,state,text', [('{status:502,body:{success:false,error:"Störung"}}', 'error', 'Störung'), (SUCCESS, 'success', 'Danke für deine Anfrage')])
 def test_outcome_row_without_visible_text_leaves_the_message_to_the_status_area(browser, rendered, content, answer, state, text):
     page, context = open_page(browser, rendered['public'])
@@ -439,14 +439,45 @@ def test_outcome_row_without_visible_text_leaves_the_message_to_the_status_area(
         context.close()
 
 
-def test_closed_group_around_the_whole_form_keeps_the_connection(browser, rendered):
-    group = '<script>{const scope=document.querySelector(".bioco-form-scope"),group=document.createElement("div");group.id="group";group.style.display="none";group.append(...scope.childNodes);scope.append(group);}</script>'
+# Limit: inside a group with visibility:hidden, a row with visibility:hidden of its own looks the same as its neighbours.
+@pytest.mark.parametrize('closed,place', [(closed, place) for closed in ('display:none', 'visibility:hidden', 'opacity:0')
+    for place in ('own row', 'state-success', 'state-error', 'display:none', 'visibility:hidden', 'opacity:0')
+    if (closed, place) != ('visibility:hidden', 'visibility:hidden')])
+@pytest.mark.parametrize('answer,state', [(CONFLICT, 'error'), (DUPLICATE, 'success')])
+def test_opened_group_around_the_whole_form_shows_captcha_and_message(browser, rendered, closed, place, answer, state):
+    group = '''<script>{const scope=document.querySelector('.bioco-form-scope'),group=document.createElement('div'),place='%s',
+        box=document.querySelector('.bioco-native-controller'); group.id='group'; group.style.cssText='%s';
+        if (place.startsWith('state')) document.querySelector('.bioco-form-'+place).prepend(box);
+        else if (place.includes(':')) document.querySelector('.bioco-form-controller').style.cssText=place;
+        group.append(...scope.childNodes); scope.append(group);
+        document.querySelector('[data-form-captcha]').textContent='Sicherheitsprüfung';}</script>''' % (place, closed)
     page, context = open_page(browser, rendered['public'] + group)
     try:
+        # It opens together with the fields, not before them.
         assert page.locator('#group .bioco-native-controller').count() == 1
-        page.evaluate('document.getElementById("group").style.display=""')
+        page.evaluate('document.getElementById("group").style.cssText=""')
+        opaque = '(node)=>{for(;node;node=node.parentElement)if(getComputedStyle(node).opacity==="0")return false;return true;}'
+        captcha = page.get_by_text('Sicherheitsprüfung')
+        assert captcha.is_visible() and captcha.evaluate(opaque)
         fill(page)
-        send(page, 1, 'success')
+        page.evaluate('window.answers.push(' + answer + ')')
+        send(page, 1, state)
+        status = page.get_by_role('status')
+        assert status.is_visible() and status.evaluate(opaque) and 'bereits erhalten' in status.inner_text()
+        assert status.evaluate('(node)=>node===document.activeElement')
+    finally:
+        context.close()
+
+
+def test_error_from_loading_shows_once_after_the_group_opens(browser, rendered):
+    group = '''<script>delete window.turnstile;BIOCO_FORMS_TURNSTILE_TIMEOUT_MS=100;document.head.appendChild=(node)=>node;
+        {const scope=document.querySelector('.bioco-form-scope'),group=document.createElement('div');group.id='group';
+        group.style.display='none';group.append(...scope.childNodes);scope.append(group);}</script>'''
+    page, context = open_page(browser, rendered['public'] + group)
+    try:
+        page.wait_for_function('document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
+        page.evaluate('document.getElementById("group").style.display=""')
+        assert page.get_by_text('konnte nicht geladen werden').filter(visible=True).count() == 1
     finally:
         context.close()
 
