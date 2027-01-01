@@ -42,6 +42,23 @@
   function errorText(form, json) {
     return storedText(form, json) || (json && json.error) || configFor(form).fallbackError || '';
   }
+  /**
+   * The outermost element inside the form that hides this one, for example a row switched off in Divi.
+   * Elements waiting for their Divi animation are only transparent for a moment.
+   */
+  function hiddenBy(scope, element) {
+    var invisible = window.getComputedStyle(scope).visibility === 'visible' && window.getComputedStyle(element).visibility !== 'visible';
+    var found = null;
+    for (var node = element; node && node !== scope; node = node.parentElement) {
+      var style = window.getComputedStyle(node);
+      if (style.display === 'none' || (invisible && style.visibility !== 'visible')
+        || (Number(style.opacity) === 0 && !node.matches('.et_animated, .et-waypoint'))) found = node;
+    }
+    return found;
+  }
+  function visibleRow(scope, selector) {
+    return own(scope, selector).filter(function (row) {return !hiddenBy(scope, row);})[0];
+  }
   function syncValues(form) {
     var scope = scopeFor(form);
     var type = form.getAttribute('data-form');
@@ -124,13 +141,13 @@
     controls.forEach(function (input) {input.setAttribute('form', id);});
     form.biocoFormScope = scope;
     scope.addEventListener('input', function (event) {if (event.target.form === form) syncValues(form);});
-    // Rows are hidden by state. A connection saved inside one of them must not take the status area along,
-    // and the state rows start hidden, which would also hide the CAPTCHA.
     var status = form.parentNode.querySelector('.form-message');
-    own(scope, '.bioco-form-fields, .bioco-form-state-success, .bioco-form-state-error, .bioco-form-state-pending').forEach(function (row) {
-      if (status && row.contains(status)) row.before(row.matches('.bioco-form-fields') ? status : form.parentNode);
-    });
     stateFor(form, 'idle');
+    // A connection saved in a hidden row, or in an outcome row that starts hidden, would hide the CAPTCHA and every message.
+    var hidden = hiddenBy(scope, form.parentNode);
+    if (hidden) hidden.before(form.parentNode);
+    // The fields disappear after success. The status area must not go with them.
+    own(scope, '.bioco-form-fields').forEach(function (row) {if (status && row.contains(status)) row.before(status);});
     window.BiocoForms.mount({
       scope: '.bioco-form-scope', form: '#' + id,
       configFor: configFor,
@@ -139,7 +156,18 @@
       onState: stateFor,
       errorText: function (json) {return errorText(form, json);},
       messageText: function (target, text, error) {
-        return error && own(scope, '.bioco-form-state-error').some(function (row) {return !row.hidden;}) ? '' : text;
+        return error && visibleRow(scope, '.bioco-form-state-error') ? '' : text;
+      },
+      // The visitor is at the submit button, the status area above the first field.
+      onOutcome: function (target, json) {
+        // The membership wizard already leads to the step with the first wrong field.
+        if (type === 'membership' && json && Object.keys(json.fieldErrors || {}).length) return;
+        var shown = status && !status.hidden ? status : visibleRow(scope, '.bioco-form-state-success');
+        if (!shown) return;
+        if (!shown.hasAttribute('tabindex')) shown.tabIndex = -1;
+        shown.focus({preventScroll: true});
+        // Not `nearest`: that leaves a message where the sticky site header covers it. style.css keeps the distance.
+        shown.scrollIntoView({block: 'start'});
       },
       onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {
@@ -160,7 +188,7 @@
         }
         target.hidden = true;
         var stored = storedText(target, json);
-        if ((stored || own(scope, '.bioco-form-state-success').length === 0) && message) {
+        if ((stored || !visibleRow(scope, '.bioco-form-state-success')) && message) {
           message.textContent = stored || configFor(target).successMessage;
           message.className = 'form-message bento-card form-success';
           message.hidden = !message.textContent;

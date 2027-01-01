@@ -33,7 +33,6 @@ function bioco_forms_trial_request_validate(array $body): array {
     return ['data' => $data, 'errors' => $errors];
 }
 
-/** Shared by the notification and the private review page. */
 /** Same person, same wishes: ignores case in the address, spacing, and separators in the phone number. */
 function bioco_forms_trial_request_content(array $data): string {
     $line = static fn(string $value): string => trim((string) preg_replace('/[\s\p{Z}]+/u', ' ', $value));
@@ -43,6 +42,7 @@ function bioco_forms_trial_request_content(array $data): string {
     ]), wp_salt('auth'));
 }
 
+/** Shared by the notification and the private review page. */
 function bioco_forms_trial_request_lines(array $record): string {
     $data = $record['data'];
     $lines = [

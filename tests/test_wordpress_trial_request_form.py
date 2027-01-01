@@ -361,6 +361,113 @@ def test_captcha_is_reachable_wherever_the_connection_is_saved(browser, rendered
         context.close()
 
 
+HEADER = '<style>body{padding:0 0 1200px}#head{position:sticky;top:0;height:110px;z-index:100;background:#fff}</style><div id="head">Kopf</div><div style="height:700px"></div>'
+CONFLICT = '{status:400,body:{success:false,error:"Allgemein",conflict:true}}'
+DUPLICATE = '{status:200,body:{success:true,receipt:"x",duplicate:true}}'
+SUCCESS = '{status:200,body:{success:true,receipt:"x"}}'
+
+
+def on_screen(page, text):
+    """Whole text inside the viewport and not covered by anything, such as the sticky header."""
+    return page.get_by_text(text).filter(visible=True).first.evaluate('''(node)=>{const r=node.getBoundingClientRect();
+        return r.height>0 && r.top>=0 && r.bottom<=innerHeight && [r.top+1,r.bottom-1].every((y)=>{
+            const hit=document.elementFromPoint(r.left+r.width/2,y); return node.contains(hit)||hit.contains(node)&&hit!==document.body;});}''')
+
+
+@pytest.mark.parametrize('width', [390, 1280])
+@pytest.mark.parametrize('rows', ['starter', 'no rows'])
+@pytest.mark.parametrize('answer,state,text', [(CONFLICT, 'error', 'bereits erhalten'), (DUPLICATE, 'success', 'bereits erhalten'),
+                                               (SUCCESS, 'success', 'Danke für deine Anfrage')])
+def test_outcome_is_scrolled_into_view_and_focused(browser, rendered, width, rows, answer, state, text):
+    markup = rendered['public'] if rows == 'starter' else re.sub('bioco-form-state-(error|success)', 'removed', rendered['public'])
+    if rows == 'no rows':
+        markup += '<style>.removed{display:none}</style>'
+    page, context = open_page(browser, HEADER + markup, width)
+    try:
+        page.set_viewport_size({'width': width, 'height': 500})
+        assert page.evaluate('scrollY') == 0  # Loading alone never moves the page or the focus.
+        fill(page)
+        page.evaluate('window.answers.push(' + answer + ')')
+        send(page, 1, state)
+        page.wait_for_function('document.activeElement.tabIndex===-1 && document.activeElement!==document.body')
+        assert on_screen(page, text)
+        assert text in page.evaluate('document.activeElement.textContent')
+        status = page.locator('.form-message')
+        assert [status.get_attribute(name) for name in ("role", "aria-live")] == ['status', 'polite']
+    finally:
+        context.close()
+
+
+def test_failed_captcha_script_on_load_neither_scrolls_nor_takes_focus(browser, rendered):
+    page, context = open_page(browser, HEADER + '<script>delete window.turnstile;BIOCO_FORMS_TURNSTILE_TIMEOUT_MS=100;document.head.appendChild=(node)=>node;</script>' + rendered['public'])
+    try:
+        page.wait_for_function('document.querySelector(".bioco-form-scope").dataset.biocoFormState==="error"')
+        assert page.evaluate('scrollY') == 0 and page.evaluate('document.activeElement===document.body')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('style', ['display:none!important', 'visibility:hidden', 'opacity:0'])
+@pytest.mark.parametrize('hidden', ['.bioco-form-controller', '.bioco-form-controller > .c'])
+@pytest.mark.parametrize('answer,state,text', [(CONFLICT, 'error', 'bereits erhalten'), (DUPLICATE, 'success', 'bereits erhalten')])
+def test_hidden_connection_row_hides_neither_captcha_nor_message(browser, rendered, style, hidden, answer, state, text):
+    extra = '<style>%s{%s}</style><script>document.querySelector("[data-form-captcha]").textContent="Sicherheitsprüfung";</script>' % (hidden, style)
+    page, context = open_page(browser, rendered['public'] + extra)
+    try:
+        opaque = '(node)=>{for(;node;node=node.parentElement)if(getComputedStyle(node).opacity==="0")return false;return true;}'
+        captcha = page.get_by_text('Sicherheitsprüfung')
+        assert captcha.is_visible() and captcha.evaluate(opaque)
+        fill(page)
+        page.evaluate('window.answers.push(' + answer + ')')
+        send(page, 1, state)
+        message = page.get_by_role('status')
+        assert message.is_visible() and message.evaluate(opaque) and text in message.inner_text()
+    finally:
+        context.close()
+
+
+def test_row_waiting_for_its_divi_animation_keeps_the_connection(browser, rendered):
+    page, context = open_page(browser, rendered['public'].replace('bioco-form-controller', 'bioco-form-controller et_animated')
+                              + '<style>.et_animated{opacity:0}</style>')
+    try:
+        assert page.locator('.bioco-form-controller .bioco-native-controller').count() == 1
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('outer,inner', [('fields', 'state-success'), ('fields', 'state-error'), ('state-error', 'state-success'), ('fields', 'fields')])
+def test_captcha_and_message_survive_nested_rows(browser, rendered, outer, inner):
+    nest = '''<script>{const outer=document.querySelector('.bioco-form-%s'),row=document.createElement('div'),box=document.querySelector('.bioco-native-controller');
+        row.className='bioco-form-%s'; row.append(box); outer.prepend(row);
+        document.querySelector('[data-form-captcha]').textContent='Sicherheitsprüfung';}</script>''' % (outer, inner)
+    page, context = open_page(browser, rendered['public'] + nest)
+    try:
+        assert page.get_by_text('Sicherheitsprüfung').is_visible()
+        fill(page)
+        page.evaluate('window.answers.push(' + DUPLICATE + ')')
+        send(page, 1, 'success')
+        assert page.get_by_role('status').is_visible() and 'bereits erhalten' in page.get_by_role('status').inner_text()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('style', ['display:none!important', 'visibility:hidden', 'opacity:0'])
+def test_emptied_conflict_text_and_hidden_outcome_rows_still_show_a_message(browser, rendered, style):
+    extra = '''<style>.bioco-form-state-error,.bioco-form-state-success{%s}</style><script>{const form=document.querySelector('form[data-native-controller]'),
+        config=JSON.parse(form.dataset.biocoInstanceConfig);config.conflictError='';form.dataset.biocoInstanceConfig=JSON.stringify(config);}</script>''' % style
+    page, context = open_page(browser, rendered['public'] + extra)
+    try:
+        fill(page)
+        page.evaluate('window.answers.push(' + CONFLICT + ')')
+        send(page, 1, 'error')
+        assert page.get_by_role('status').inner_text() == 'Allgemein'
+        page.wait_for_function('!document.querySelector("[type=submit]").disabled')
+        send(page, 2, 'success')
+        assert 'Danke für deine Anfrage' in page.get_by_role('status').inner_text()
+    finally:
+        context.close()
+
+
 def test_two_copies_use_separate_identities_and_past_dates_are_refused(browser, rendered):
     page, context = open_page(browser, rendered['public'] + run()['public'].replace('bioco-native-', 'second-native-'))
     try:

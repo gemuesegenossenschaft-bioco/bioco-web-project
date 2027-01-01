@@ -23,6 +23,13 @@ Das Depot-Feld zeigt die Namen der veröffentlichten, öffentlichen Depot-Eintr�
 aus WordPress in deren Reihenfolge. «Bestätigte Auswahlwerte» im Modul haben hier
 keine Wirkung. Ohne Depot-Einträge bleibt das öffentliche Formular gesperrt.
 
+Die Zeile mit der Formular-Verbindung (`bioco-form-controller`) nicht ausblenden, auch
+nicht für einzelne Geräte: Sie enthält Sicherheitsprüfung und Statusmeldungen. Ist sie
+beim Laden ausgeblendet, zeigt das Formular beides direkt davor an. Wird sie erst danach
+ausgeblendet, etwa beim Drehen des Geräts, bleibt beides unsichtbar. Die Meldungstexte
+im Modul nicht leeren, auch «Anfrage bereits gespeichert» nicht: Sonst erscheint dort
+nur der allgemeine Text oder gar keiner.
+
 ## Verarbeitung
 
 `POST /wp-json/bioco/v1/trial-request` prüft zuerst Turnstile, dann alle Felder.
@@ -52,6 +59,16 @@ einer erkannten Doppelanfrage zeigt das Formular im Statusbereich die Meldung
 nutzt einen geheimen Schlüssel der WordPress-Installation; der gespeicherte Wert lässt
 keinen Rückschluss auf die Angaben zu. Eine Sperre in der Datenbank sorgt dafür, dass
 auch gleichzeitige Anfragen nur einen Eintrag ergeben.
+
+Zu jeder erkannten Doppelanfrage speichert der Server zusätzlich einen Kennungseintrag
+unter demselben Optionsnamen. Er bindet die zweite Kennung an die erste Anfrage,
+damit ein weiterer Versuch mit dieser Kennung keine neue Anfrage anlegt. Er enthält Referenz,
+Zeitpunkt und einen Prüfwert, aber keine Angaben der Person, und fehlt deshalb in der Liste.
+
+Weder Anfragen noch Kennungseinträge werden automatisch gelöscht. Wer eine Anfrage aus
+der Datenbank löscht, löscht alle Optionen `bioco_trial_request_…` mit derselben
+Referenz (`probeabo-…`). Bleibt ein Kennungseintrag zurück, erhält ein
+erneuter Versuch mit dieser Kennung weiter die alte Referenz, obwohl die Anfrage fehlt.
 
 Anders als die Mitgliedschaft hat das Formular keinen Testmodus: Auf Staging
 sendet es über den dort eingerichteten Mailversand.
