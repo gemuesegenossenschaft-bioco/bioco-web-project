@@ -11,3 +11,7 @@ We compared three designs:
 3. Copy depot records into saved Divi rows. This makes each page editable but duplicates coordinates and links; later catalog edits can leave markers and cards inconsistent.
 
 We chose option 2. The existing PHP address list remains the default until a page editor builds and verifies a native loop on an unpublished copy, then turns that list off. A code release never changes active templates. The loop selects only published, public depot records in WordPress menu order. Public bindings omit private descriptions and reject invalid websites. The map modules expose center, zoom, marker fitting, interaction, height and responsive map/list arrangement. Their default settings preserve the current public view.
+
+## Amendment, 30 December 2026
+
+The owner confirmed the public depot data: name, address with pickup day, map position with route link, and website link. Detailed descriptions and contacts stay private and cannot be read without edit rights. The renderer no longer falls back to rows saved in the module when the catalog is missing. Divi shows a notice with a link to the Depots menu in place of location fields.

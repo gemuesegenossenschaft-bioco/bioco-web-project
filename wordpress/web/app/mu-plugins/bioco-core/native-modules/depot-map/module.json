@@ -35,6 +35,32 @@
         }
       }
     },
+    "recordsNotice": {
+      "type": "object",
+      "selector": "{{selector}}",
+      "settings": {
+        "innerContent": {
+          "groupType": "group-item",
+          "item": {
+            "groupSlug": "contentFields",
+            "attrName": "recordsNotice.innerContent",
+            "label": "Standorte",
+            "priority": 1,
+            "render": true,
+            "features": {
+              "responsive": false,
+              "hover": false,
+              "sticky": false,
+              "preset": "content"
+            },
+            "component": {
+              "name": "bioco/depot-records",
+              "type": "field"
+            }
+          }
+        }
+      }
+    },
     "intro": {
       "type": "object",
       "selector": "{{selector}}",

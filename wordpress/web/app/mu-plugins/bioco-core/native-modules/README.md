@@ -61,28 +61,32 @@ replace this licensed Divi save/reopen proof.
 
 ## Depot maps and cards
 
-Depot records in WordPress own the public name, coordinates, approved address,
-website and website label. The Depot-Karte module reads those records in their
-WordPress menu order. Its old local location rows are no longer offered in Divi
-because edits to them were overridden by the catalog. Geisshof-Karte keeps its
-own editable location rows.
+Depot records in WordPress are the only source of locations. The Depot-Karte
+module reads them in menu order, then by title, and links to the **Depots** menu
+instead of offering location fields. Local rows saved in older modules stay in
+the page content and are ignored. Geisshof-Karte is not a
+depot map and keeps its own editable location rows.
+
+Public output is limited to name, approved address with pickup day, map position
+and website link. Descriptions and contacts stay private on the record. A record without valid
+coordinates, a hidden record and a password-protected record appear neither on
+the map nor in the list. Editor instructions in German:
+`wordpress/docs/depots-pflegen.md`.
 
 Both map modules expose center, zoom, marker fitting, interaction, height and
-map/address arrangement. Existing Depot-Karte address cards stay visible until
-an editor replaces them on a page copy. For a fully editable card layout, turn
-off **Eingebaute Adressliste anzeigen**, add a native Divi Loop with class
+map/address arrangement. The built-in address list stays visible until an editor
+replaces it on a page copy. For a fully editable card layout, turn off
+**Eingebaute Adressliste anzeigen**, add a native Divi Loop with class
 `bioco-depot-loop`, and place ordinary Divi Heading, Text and Button modules
-inside each card. Bind them to `loop_bioco_depot_name`, `_address`, `_website`,
-`_website_label` and `_route_url`. Divi controls the field order, link text,
-card spacing and responsive columns. Only published, public depot records enter
-the loop. Invalid or unapproved website destinations yield no link. Keep the
-website button hidden when its URL binding is empty.
+inside each card. Bind them to `loop_bioco_depot_name`, `_address`,
+`_website`, `_website_label` and `_route_url`. Divi controls the field order, link text, card spacing and
+responsive columns. Invalid website destinations yield no link.
 
 For acceptance, use an unpublished, unassigned page copy and a temporary depot
-record. Change its menu order, approved address and website label, then check
-marker/pop-up order and the native card loop. Save and reopen the copy after
-changing map center, zoom and layout. Remove the temporary record and copy.
-The code tests cannot prove licensed Divi save/reopen.
+record. Change its menu order, address and website label, then check marker/pop-up order
+and the native card loop. Save and reopen the copy after changing map center,
+zoom and layout. Remove the temporary record and copy. The code tests cannot
+prove licensed Divi save/reopen.
 
 ## Existing pages
 

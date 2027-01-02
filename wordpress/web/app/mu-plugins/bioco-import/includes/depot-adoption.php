@@ -13,7 +13,7 @@ function bioco_depot_adoption_source(array $leaf): array {
     $attrs = $leaf['attrs'] ?? [];
     // Existing saved maps retain the pre-catalog local rows even though the
     // current editor schema no longer exposes that field. Keep them intact.
-    $allowed = array_unique([...array_diff(array_keys($metadata['attributes']), ['module']), 'locations']);
+    $allowed = array_unique([...array_diff(array_keys($metadata['attributes']), ['module', 'recordsNotice']), 'locations']);
     if (array_diff(array_keys($attrs), array_merge($allowed, ['module', 'builderVersion']))) throw new RuntimeException('Unknown depot map field.');
     $module = $attrs['module'] ?? [];
     if (!is_array($module) || array_diff(array_keys($module), ['meta', 'advanced', 'decoration'])) throw new RuntimeException('Unknown depot map control group.');

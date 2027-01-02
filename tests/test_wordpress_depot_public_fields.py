@@ -53,16 +53,18 @@ echo json_encode(['html'=>$html,'preserved'=>$before===serialize([$posts,$meta])
 
 
 @pytest.mark.parametrize('legacy', [False, True])
-def test_private_details_never_reach_html_embedded_json_or_links(legacy):
+def test_private_details_and_local_rows_never_reach_html_embedded_json_or_links(legacy):
     out = render(legacy=legacy)
     assert out['preserved']
     assert 'PRIVATE' not in out['html']
     parsed = MapMarkup(out['html'])
+    if legacy:  # Without records there is no fallback to rows saved in the module.
+        assert parsed.points == [] and 'Local depot' not in out['html']
+        return
     assert len(parsed.points) == 1
     assert parsed.points[0]['lat'] == 47.4 and parsed.points[0]['lng'] == 8.3
     assert parsed.points[0]['description'] == parsed.points[0]['website'] == ''
-    if not legacy:
-        assert out['meta']['1']['depot_description'] == 'PRIVATE STORED CONTACT AND DESCRIPTION'
+    assert out['meta']['1']['depot_description'] == 'PRIVATE STORED CONTACT AND DESCRIPTION'
 
 
 def test_approved_public_address_and_website_render_without_private_storage():

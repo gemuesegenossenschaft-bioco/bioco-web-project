@@ -148,6 +148,7 @@
     {"id": "hook:et_theme_builder_template_layouts:bioco_editor_verification_layouts", "kind": "hook", "source": "mu-plugins/bioco-core/includes/editor-verification.php", "owner": "not_visible"},
     {"id": "hook:et_theme_builder_template_layouts:closure(mu-plugins/bioco-core/includes/utility-queries.php)", "kind": "hook", "source": "mu-plugins/bioco-core/includes/utility-queries.php", "fingerprint": "1ffc7d357d05", "owner": "exception", "issue": "#309", "since": "2026-12-30"},
     {"id": "hook:et_theme_builder_template_layouts:closure(themes/bioco-divi/functions.php)", "kind": "hook", "source": "themes/bioco-divi/functions.php", "fingerprint": "56d7e71d1b87", "owner": "exception", "issue": "#309", "since": "2026-12-30"},
+    {"id": "hook:get_post_metadata:bioco_depot_private_meta", "kind": "hook", "source": "mu-plugins/bioco-content/catalog.php", "owner": "record", "reason": "Gibt private Depot-Angaben ohne Bearbeitungsrecht leer aus."},
     {"id": "hook:get_post_metadata:closure(themes/bioco-divi/functions.php)", "kind": "hook", "source": "themes/bioco-divi/functions.php", "fingerprint": "f851450db100", "owner": "not_visible"},
     {"id": "hook:get_the_excerpt:bioco_docs_excerpt", "kind": "hook", "source": "mu-plugins/bioco-docs/includes/site.php", "owner": "not_visible"},
     {"id": "hook:init:bioco_core_register_form_assets", "kind": "hook", "source": "mu-plugins/bioco-core/bioco-core.php", "owner": "not_visible"},

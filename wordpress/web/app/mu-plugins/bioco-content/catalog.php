@@ -19,7 +19,41 @@ add_action('init', function () {
     }
 });
 
-/** null retains module-local data before migration; [] preserves an emptied catalog. */
+/**
+ * Private depot notes read as empty for everyone who cannot edit the depot.
+ * Guarding storage reads covers every output path at once, including Divi's own
+ * custom-field bindings and ACF shortcodes. Stored values are not touched.
+ */
+function bioco_depot_private_meta($value, $id, $key, $single) {
+    static $loading = false;
+    $private = 'depot_description';
+    // WordPress returns all fields for every falsy key, including '0'.
+    $key = $key ? (string) $key : '';
+    if ($loading || ($key !== '' && $key !== $private) || get_post_type((int) $id) !== 'bioco_depot'
+        || (defined('WP_CLI') && WP_CLI) || current_user_can('edit_post', (int) $id)) return $value;
+    if ($key !== '') return $single ? '' : [];
+    $loading = true;
+    try { $all = get_post_meta((int) $id); }
+    finally { $loading = false; }
+    unset($all[$private]);
+    return $single ? [$all] : $all;
+}
+add_filter('get_post_metadata', 'bioco_depot_private_meta', 20, 4);
+
+/** One visibility rule for map, list and Divi loop: named, visible, no password, valid coordinates. */
+function bioco_depot_is_public(int $id): bool {
+    // Not post_password_required(): a visitor's cookie must not change the public list.
+    if ((string) get_post_field('post_password', $id, 'raw') !== '') return false;
+    // The map skips unnamed rows, including "0". Unicode spaces do not count as a name either.
+    $name = (string) get_post_field('post_title', $id);
+    if ($name === '0' || !preg_match('/[^\p{Z}\p{C}]/u', $name)) return false;
+    if (metadata_exists('post', $id, 'depot_public') && !get_post_meta($id, 'depot_public', true)) return false;
+    $lat = get_post_meta($id, 'depot_lat', true);
+    $lng = get_post_meta($id, 'depot_lng', true);
+    return is_numeric($lat) && is_numeric($lng) && abs((float) $lat) <= 90 && abs((float) $lng) <= 180;
+}
+
+/** null means the catalog was never initialized; [] preserves an emptied catalog. */
 function bioco_catalog_rows(string $kind): ?array {
     $type = bioco_catalog_type($kind);
     $posts = get_posts(['post_type' => $type, 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => ['menu_order' => 'ASC', 'title' => 'ASC']]);
@@ -29,15 +63,14 @@ function bioco_catalog_rows(string $kind): ?array {
     }
     $rows = [];
     foreach ($posts as $post) {
-        if ($kind === 'depots' && metadata_exists('post', $post->ID, 'depot_public')
-            && !get_post_meta($post->ID, 'depot_public', true)) continue;
+        if ($kind === 'depots' && !bioco_depot_is_public($post->ID)) continue;
         $row = ['name' => $post->post_title];
         if ($kind === 'vegetables') {
             $months = array_map('intval', (array) get_post_meta($post->ID, 'vegetable_months', true));
             $row['months'] = array_values(array_unique(array_filter($months, static fn($month) => $month >= 1 && $month <= 12)));
         } else {
-            // Recovered descriptions remain private. Anonymous output may use
-            // only fields an editor explicitly maintains as public content.
+            // Public allowlist: name, approved address with pickup day, map position
+            // and link. Private notes and contacts never enter these rows.
             $website = (string) get_post_meta($post->ID, 'depot_website', true);
             if (!filter_var($website, FILTER_VALIDATE_URL) || !in_array(strtolower((string) parse_url($website, PHP_URL_SCHEME)), ['http', 'https'], true)) $website = '';
             $row += ['lat' => (float) get_post_meta($post->ID, 'depot_lat', true),

@@ -2,24 +2,16 @@
 /**
  * Depot-map block render template.
  * ACF renderTemplate scope: $block, $content, $is_preview, $post_id, $context.
- * Public depot records own marker content. The built-in address list remains
- * available until a native Divi depot loop replaces it on an editorial page.
- * Both maps render a static address fallback when Leaflet is unavailable.
+ * The WordPress depot records are the only source of locations. Rows saved in
+ * an older module stay in the page content but are never read here.
+ * The built-in list remains available until a native Divi depot loop replaces
+ * it on an editorial page, and when Leaflet is unavailable.
  */
 
 if (!defined('ABSPATH')) exit;
 
 $intro = bioco_field('intro');
-$locations = bioco_field('locations');
-$catalog_rows = function_exists('bioco_catalog_rows') ? bioco_catalog_rows('depots') : null;
-if ($catalog_rows !== null) $locations = $catalog_rows;
-elseif (is_array($locations)) {
-    // An unmigrated local row is not approval to republish recovered details.
-    $locations = array_map(static function ($row) {
-        if (is_array($row)) $row['description'] = '';
-        return $row;
-    }, $locations);
-}
+$locations = function_exists('bioco_catalog_rows') ? (bioco_catalog_rows('depots') ?? []) : [];
 $locations_heading = bioco_field('locations_heading');
 $route_label = bioco_field('route_label');
 $empty_message = bioco_field('empty_message');
