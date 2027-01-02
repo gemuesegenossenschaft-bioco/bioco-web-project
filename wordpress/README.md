@@ -85,7 +85,7 @@ the explicit baseline input on manual dispatch, and waits for the package for it
 Private logs and JSON receipts are retained under `output/releases/`. Apply also retains unique
 attempt receipts under the private server backup directory, including partial-install evidence.
 CI excludes JSON from public artifacts. Failed installations retain the previous success marker and require reviewed
-recovery. See [ADR 0009](adr/0009-staging-package-lease.md).
+recovery; `--resume-installed=<full-sha>` finishes one whose code is completely installed. See [ADR 0009](adr/0009-staging-package-lease.md).
 
 ### Re-baseline the release marker after a history rewrite
 

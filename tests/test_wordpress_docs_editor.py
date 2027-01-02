@@ -86,17 +86,21 @@ def test_subscriber_writes_classifies_publishes_and_edits(site, page):
     html = client.get('/dokumentation/aus-dem-editor/').text
     assert 'Erster Text' in html and 'Redaktion' in html.split('<nav id="seiten"')[0] and 'von Name subscriber' in html
 
+    create(client, 'Ersatz')
     page.goto(site.base + '/dokumentation/aus-dem-editor/')
     page.get_by_role('link', name='Bearbeiten').click()
     page.wait_for_function("window.wp?.data?.select('core/editor')?.getCurrentPostId()")
     settings(page)
     page.evaluate("wp.data.dispatch('core/editor').editPost({ title: 'Geändert' })")
     page.get_by_label('Im Archiv').check()
+    assert page.get_by_label('Nachfolgeseite').locator('option').all_inner_texts() == ['Keine', 'Ersatz']
+    page.get_by_label('Nachfolgeseite').select_option(label='Ersatz')
     save(page, 'Save')
     page.wait_for_function("!wp.data.select('core/editor').isSavingPost() && !wp.data.select('core/editor').isEditedPostDirty()")
     page.goto(site.base + '/dokumentation/aus-dem-editor/')
     assert page.locator('h1').inner_text() == 'Geändert'
     assert 'Archiviert am' in page.locator('main').inner_text()
+    assert page.locator('.notice a').get_attribute('href') == site.base + '/dokumentation/ersatz/'
     page.get_by_role('link', name='Versionen').click()
     page.wait_for_selector('.revisions-diff .diff')
     assert 'Archiviert seit' in page.locator('.revisions-diff').inner_text()
