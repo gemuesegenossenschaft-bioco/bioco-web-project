@@ -40,7 +40,45 @@ Bricht der Schritt ab, ist Staging in diesem Zustand:
 Der nächste Lauf vergleicht Marker und installierte Dateien mit dem akzeptierten Stand:
 
 - Hat der Release keinen ausgelieferten Code geändert (`"owned_changed": []` im Log), stimmen die Dateien noch überein. Dann genügt es, den Release desselben Commits zu wiederholen; er durchläuft alle Schritte neu. So war es bei den drei Abbrüchen vom 30. und 31. Dezember 2026.
-- Hat er ausgelieferten Code geändert, bricht jeder weitere Lauf vor der Installation ab: `Staging marker or installed bytes differ from the accepted baseline.` Wiederholen hilft dann nicht. Jemand muss den Stand prüfen und den bisherigen Code wiederherstellen; einen Befehl dafür gibt es auf Staging noch nicht ([#284](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/284)).
+- Hat er ausgelieferten Code geändert, bricht jeder weitere Lauf vor der Installation ab: `Staging marker or installed bytes differ from the accepted baseline.` Ist der neue Code vollständig installiert, lässt sich der Release [fortsetzen](#einen-abgebrochenen-staging-release-fortsetzen).
+
+### Einen abgebrochenen Staging-Release fortsetzen
+
+`--resume-installed` nennt den Commit, dessen Code nach dem Abbruch vollständig installiert ist. Danach läuft der ganze Release der aktuellen Spitze von `wordpress`, mit allen Schritten und Prüfungen. Die Spitze darf derselbe oder ein neuerer Commit sein.
+
+Lokal, zuerst als Probelauf:
+
+```bash
+wordpress/scripts/release-wordpress-staging.sh \
+  --commit=<SPITZE-VON-WORDPRESS> \
+  --expected-baseline=<COMMIT-IM-STAGING-MARKER> \
+  --package-run-id=<PAKET-LAUF-DER-SPITZE> \
+  --resume-installed=<INSTALLIERTER-COMMIT>
+```
+
+Das ist der Probelauf, er schreibt nichts. Mit angehängtem `--apply` führt derselbe Befehl den Release aus.
+
+Oder in GitHub. Dieser Aufruf schreibt sofort, einen Probelauf gibt es dort nicht:
+
+```bash
+gh workflow run deploy-wordpress-staging.yml --ref wordpress \
+  -f expected_baseline=<COMMIT-IM-STAGING-MARKER> \
+  -f package_run_id=<PAKET-LAUF-DER-SPITZE> \
+  -f resume_installed=<INSTALLIERTER-COMMIT>
+```
+
+Alle Commits als vollständige ID angeben. Der Befehl bricht vor dem ersten Schreibzugriff ab, wenn eine Bedingung nicht stimmt:
+
+| Meldung | Bedeutung |
+| --- | --- |
+| `The commit to resume must come after the accepted baseline …` | Der Commit liegt nicht zwischen akzeptiertem Stand und Spitze |
+| `Cannot resume: the staging marker does not name the accepted baseline.` | Der Marker nennt einen anderen Stand, zum Beispiel weil ein Release inzwischen gelungen ist |
+| `Installed staging code is not exactly the commit to resume …` | Der Code ist nur teilweise installiert oder unbekannt |
+| `No receipt of an unsuccessful staging attempt …` | Kein privater Beleg auf dem Server zeigt einen passenden gescheiterten Versuch |
+
+Bei den letzten beiden Meldungen muss jemand den Stand prüfen. Einen Befehl, der auf Staging den bisherigen Code wiederherstellt, gibt es noch nicht ([#284](https://github.com/gemuesegenossenschaft-bioco/bioco-web-project/issues/284)).
+
+Der Marker wird erst geschrieben, wenn alle Prüfungen bestanden sind; als vorheriger Stand steht darin weiterhin der akzeptierte. Scheitert der Lauf vorher, ist eine weitere Fortsetzung möglich. Scheitert nur noch der Abschlussbeleg, nennt der Marker schon den neuen Commit und es gibt nichts fortzusetzen: Dann denselben Commit mit unveränderter `--expected-baseline` ohne `--resume-installed` nochmals starten; der Lauf prüft den installierten Stand, ohne neu zu installieren. War die Spitze neuer und ist ihr Code schon installiert, nennt `--resume-installed` dann diesen neueren Commit. Der Push-Lauf setzt nie von selbst fort. Redaktionelle Inhalte bleiben unberührt; in der Datenbank schreibt die Fortsetzung nur den Release-Marker.
 
 ## Produktion
 
