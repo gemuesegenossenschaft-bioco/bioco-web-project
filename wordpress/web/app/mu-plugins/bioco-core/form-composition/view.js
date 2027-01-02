@@ -35,6 +35,45 @@
       else input.removeAttribute('aria-describedby');
     });
   }
+  /** The server already holds this request, or the original of a changed retry. Its own saved text names the next step. */
+  function storedText(form, json) {
+    return (json && (json.conflict || json.duplicate) && configFor(form).conflictError) || '';
+  }
+  function errorText(form, json) {
+    return storedText(form, json) || (json && json.error) || configFor(form).fallbackError || '';
+  }
+  /**
+   * The outermost element that hides this one but not the submit button, for example a row switched off in Divi.
+   * Whatever also hides the button, such as a closed group around the whole form, opens for all of them together.
+   * Elements waiting for their Divi animation are only transparent for a moment.
+   */
+  function hiddenBy(scope, element) {
+    var button = own(scope, '[data-native-form-control][type="submit"]')[0];
+    var shared = element;
+    while (shared !== scope && !shared.contains(button)) shared = shared.parentElement;
+    var invisible = window.getComputedStyle(shared).visibility === 'visible' && window.getComputedStyle(element).visibility !== 'visible';
+    var found = null;
+    for (var node = element; node !== shared; node = node.parentElement) {
+      var style = window.getComputedStyle(node);
+      if (style.display === 'none' || (invisible && style.visibility !== 'visible')
+        || (Number(style.opacity) === 0 && !node.matches('.et_animated, .et-waypoint'))) found = node;
+    }
+    return found;
+  }
+  /** An outcome row counts only if it says something: its text may be switched off or removed in Divi. */
+  function visibleRow(scope, selector) {
+    return own(scope, selector).filter(function (row) {
+      // The form itself hides the fields after success and the other steps of the wizard, even around the button.
+      var closed = row.closest('[hidden]');
+      if ((closed && closed !== scope && scope.contains(closed)) || hiddenBy(scope, row)) return false;
+      var texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        var parent = texts.currentNode.parentElement;
+        if (texts.currentNode.textContent.trim() && !parent.closest('script, style, noscript, title') && !hiddenBy(scope, parent)) return true;
+      }
+      return false;
+    })[0];
+  }
   function syncValues(form) {
     var scope = scopeFor(form);
     var type = form.getAttribute('data-form');
@@ -54,15 +93,23 @@
     var scope = scopeFor(form);
     scope.setAttribute('data-bioco-form-state', state);
     syncValues(form);
-    own(scope, '.bioco-form-state-success').forEach(function (element) {element.hidden = state !== 'success';});
-    own(scope, '.bioco-form-state-error').forEach(function (element) {element.hidden = state !== 'error';});
+    // That text always appears in the status area, so the rows designed in Divi stay out of the way.
+    var stored = storedText(form, json) !== '';
+    own(scope, '.bioco-form-state-success').forEach(function (element) {element.hidden = state !== 'success' || stored;});
+    own(scope, '.bioco-form-state-error').forEach(function (element) {element.hidden = state !== 'error' || stored;});
     own(scope, '.bioco-form-state-pending').forEach(function (element) {element.hidden = state !== 'pending';});
     own(scope, '.bioco-form-fields').forEach(function (element) {element.hidden = state === 'success';});
-    if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = (json && json.error) || configFor(form).fallbackError || '';});
+    if (state === 'error') own(scope, '[data-bioco-form-error-detail]').forEach(function (detail) {detail.textContent = errorText(form, json);});
     if (state === 'pending') fieldErrors(form, null);
     if (state === 'success') {
       own(scope, '[data-native-form-control]').forEach(function (input) {input.disabled = true;});
     }
+  }
+  /** One identity per page view: a retry repeats it. Requests from different views are compared by the server. */
+  function identify(form) {
+    var identity = form.querySelector('[name="submissionId"]');
+    if (!identity || identity.value) return;
+    identity.value = Array.from(window.crypto.getRandomValues(new Uint8Array(16))).map(function (n) {return n.toString(16).padStart(2, '0');}).join('');
   }
   function connect(scope) {
     var forms = own(scope, 'form[data-native-controller]');
@@ -109,14 +156,36 @@
     controls.forEach(function (input) {input.setAttribute('form', id);});
     form.biocoFormScope = scope;
     scope.addEventListener('input', function (event) {if (event.target.form === form) syncValues(form);});
+    var status = form.parentNode.querySelector('.form-message');
     stateFor(form, 'idle');
+    // A connection saved in a hidden row, or in an outcome row that starts hidden, would hide the CAPTCHA and every message.
+    var hidden = hiddenBy(scope, form.parentNode);
+    if (hidden) hidden.before(form.parentNode);
+    // The fields disappear after success, a wizard step with the next one. The status area must not go with them.
+    own(scope, '.bioco-form-fields, .form-step, .bioco-form-step').forEach(function (row) {if (status && row.contains(status)) row.before(status);});
     window.BiocoForms.mount({
       scope: '.bioco-form-scope', form: '#' + id,
       configFor: configFor,
       submitButtonFor: function () {return buttons[0];},
+      messageBoxFor: function () {return status;},
       onState: stateFor,
-      messageText: function (target, text, error) {return error && own(scope, '.bioco-form-state-error').length ? '' : text;},
-      onPrepare: type === 'membership' ? window.BiocoMembership.prepare : undefined,
+      errorText: function (json) {return errorText(form, json);},
+      messageText: function (target, text, error) {
+        return error && visibleRow(scope, '.bioco-form-state-error') ? '' : text;
+      },
+      // The visitor is at the submit button, the status area above the first field.
+      onOutcome: function (target, json) {
+        // The membership wizard already leads to the step with the first wrong field.
+        if (type === 'membership' && json && fields.some(function (input) {return (json.fieldErrors || {})[input.name.replace(/\[\]$/, '')];})) return;
+        var shown = status && !status.hidden ? status : visibleRow(scope, '.bioco-form-state-success, .bioco-form-state-error');
+        if (!shown) return;
+        if (!shown.hasAttribute('tabindex')) shown.tabIndex = -1;
+        shown.focus({preventScroll: true});
+        // `nearest` alone leaves a message where the sticky site header covers it. style.css sets the distance.
+        var covered = shown.getBoundingClientRect().top < parseFloat(window.getComputedStyle(shown).scrollMarginTop);
+        shown.scrollIntoView({block: covered ? 'start' : 'nearest'});
+      },
+      onPrepare: type === 'membership' ? window.BiocoMembership.prepare : identify,
       onError: function (target, json) {
         fieldErrors(target, json && json.fieldErrors);
         if (target.biocoShowFieldErrors) target.biocoShowFieldErrors(json && json.fieldErrors);
@@ -134,8 +203,10 @@
           }
         }
         target.hidden = true;
-        if (own(scope, '.bioco-form-state-success').length === 0 && message) {
-          message.textContent = configFor(target).successMessage;
+        var stored = storedText(target, json);
+        if ((stored || !visibleRow(scope, '.bioco-form-state-success')) && message) {
+          message.textContent = stored || configFor(target).successMessage;
+          message.className = 'form-message bento-card form-success';
           message.hidden = !message.textContent;
         }
       }

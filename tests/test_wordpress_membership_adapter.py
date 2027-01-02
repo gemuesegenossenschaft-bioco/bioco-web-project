@@ -14,8 +14,8 @@ def valid_data(**extra):
     return dict(firstName='Stage', lastName='Test', email='stage@example.test', address='Testweg 1', zip='5400', city='Baden', phone='0561234567', mobilePhone='0791234567', birthday='1990-01-02', comment='Test', privacyAccept=True, commitmentAccepted=[True]*4, commitmentCount="4", commitmentSignature=hmac.new(b"test-salt", b"membership-commitments:4", hashlib.sha256).hexdigest(), membershipType='abo', aboType='standard', additionalShares=0, sharesOnly=0, submissionId='a'*32, captchaToken='mock', **extra)
 
 
-def requests(items, mode='fake', environment='staging', host='staging.bioco.ch', mail_result='throw', storage_failure=False):
-    scenario = dict(items=items, mode=mode, environment=environment, host=host, mail_result=mail_result, storage_failure=storage_failure)
+def requests(items, mode='fake', environment='staging', host='staging.bioco.ch', mail_result='throw', storage_failure=False, **extra):
+    scenario = dict(items=items, mode=mode, environment=environment, host=host, mail_result=mail_result, storage_failure=storage_failure, **extra)
     php = r'''
     define('ABSPATH', __DIR__);
     $scenario = json_decode($argv[1], true);
@@ -27,8 +27,40 @@ def requests(items, mode='fake', environment='staging', host='staging.bioco.ch',
         if ($key==='bioco_membership_fake_result') $GLOBALS['adapter_calls']++;
         return $GLOBALS['options'][$key] ?? $default;
     }
-    function add_option($key,$value,...$args) {if($GLOBALS['scenario']['storage_failure'])return false; if(array_key_exists($key,$GLOBALS['options']))return false; $GLOBALS['options'][$key]=$value; return true;}
-    function update_option($key,$value,...$args) {$GLOBALS['options'][$key]=$value; return true;}
+    function add_option($key,$value,...$args) {if($GLOBALS['scenario']['storage_failure'])return false; if(array_key_exists($key,$GLOBALS['options']))return false; compete($key,$value); $GLOBALS['options'][$key]=$value; return true;}
+    function wp_cache_get(...$args) {return false;} function wp_cache_set(...$args) {} function wp_cache_delete(...$args) {}
+// Another request stores the same submission between this request's lookup and its insert.
+function compete($key,$record) {
+    if (!isset($GLOBALS['scenario']['race']) || array_key_exists($key,$GLOBALS['options'])) return;
+    foreach ($GLOBALS['scenario']['race'] as $field=>$value) $record['data'][$field]=$value;
+    $record['fingerprint']=hash('sha256',json_encode($record['data'])); $record['created_at']='competitor';
+    $GLOBALS['options'][$key]=$record;
+}
+function maybe_serialize($v) {return serialize($v);}
+    class DB {
+    public $options='prefix_options';
+    function suppress_errors($on) {$was=$this->suppressed; $this->suppressed=$on; return $was;}
+    public $suppressed=false;
+    // The unique option name decides, whatever a cached lookup said before.
+    function insert($table,$row) {
+        if ($table!==$this->options || !in_array($row['autoload'],['off','no'],true)) throw new Exception('Personal data must not autoload');
+        if (!$this->suppressed) throw new Exception('A duplicate would log personal data');
+        if ($GLOBALS['scenario']['storage_failure'] ?? false) return false;
+        compete($row['option_name'],unserialize($row['option_value']));
+        if (array_key_exists($row['option_name'],$GLOBALS['options'])) return false;
+        $GLOBALS['options'][$row['option_name']]=unserialize($row['option_value']);
+        return 1;
+    }
+    }
+    $wpdb=new DB;
+    // Like wpdb: a failed query lands in the PHP error log with all its data, unless errors are suppressed.
+    function update_option($key,$value,...$args) {
+        if ($GLOBALS['scenario']['update_failure'] ?? false) {
+            if (!$GLOBALS['wpdb']->suppressed) fwrite(STDERR,'WordPress database error for query '.serialize($value));
+            return false;
+        }
+        $GLOBALS['options'][$key]=$value; return true;
+    }
     function delete_option($key) {unset($GLOBALS['options'][$key]);}
     function home_url($path='') {return 'https://'.$GLOBALS['scenario']['host'].$path;}
     function wp_get_environment_type() {return $GLOBALS['scenario']['environment'];}
@@ -67,7 +99,7 @@ def requests(items, mode='fake', environment='staging', host='staging.bioco.ch',
     echo json_encode(['responses'=>$responses,'adapter_calls'=>$adapter_calls,'mail'=>$mail,'mail_args'=>$mail_args,'network'=>$network,'mail_record'=>$mail_record,'overlap'=>$overlap,'records'=>array_values(array_filter($options,fn($v)=>is_array($v)&&($v['adapter']??'')==='local')),'payload'=>bioco_forms_build_intranet_payload($scenario['items'][0]['data'])]);
     '''
     result = subprocess.run(['php', '-r', php, json.dumps(scenario)], cwd=ROOT, text=True, capture_output=True, check=True)
-    assert 'Warning' not in result.stderr
+    assert 'Warning' not in result.stderr and 'database error' not in result.stderr
     return json.loads(result.stdout)
 
 
@@ -160,6 +192,12 @@ def test_local_cannot_accept_outside_production_apex(environment, host):
     assert result['records'] == []
 
 
+def test_failed_status_update_keeps_personal_data_out_of_the_error_log():
+    result = requests([{'data': valid_data()}], 'local', 'production', 'bioco.ch', 'sent', update_failure=True)
+    assert result['responses'][0]['status'] == 200 and result['mail'] == 1
+    assert result['records'][0]['notification'] == 'pending'
+
+
 def test_local_storage_failure_never_accepts_or_sends_mail():
     result = requests([{'data': valid_data()}], 'local', 'production', 'bioco.ch', storage_failure=True)
     assert result['responses'][0]['status'] == 502
@@ -243,3 +281,12 @@ def test_actual_browser_transport_field_is_accepted_but_never_persisted():
     assert result['mail'] == 1
     assert 'cf-turnstile-response' not in result['records'][0]['data']
     assert 'ephemeral-browser-token' not in json.dumps(result['records'])
+
+
+@pytest.mark.parametrize('race,status', [({}, 200), ({'comment': 'Zuerst gespeichert'}, 400)])
+def test_simultaneous_local_registration_neither_mails_nor_overwrites(race, status):
+    result = requests([{'data': valid_data()}], 'local', 'production', 'bioco.ch', 'sent', race=race)
+    assert result['responses'][0]['status'] == status
+    record, = result['records']
+    assert record['created_at'] == 'competitor' and record['data']['comment'] == race.get('comment', 'Test')
+    assert result['mail'] == 0

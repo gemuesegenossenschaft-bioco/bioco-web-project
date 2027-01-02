@@ -16,8 +16,9 @@ PHP = r'''
 define('ABSPATH',__DIR__);
 function add_action(...$args) {}
 function wp_unique_id($prefix) {static $n=0;return $prefix.++$n;}
-function wp_json_encode($v) {return json_encode($v);}
-function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
+function wp_json_encode($v,$flags=0) {return json_encode($v,$flags);}
+// Like WordPress: existing entities are not encoded a second time.
+function esc_attr($v) {return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8',false);}
 function esc_html($v) {return htmlspecialchars((string)$v,ENT_QUOTES);}
 function rest_url($path) {return 'https://native-flows.test/wp-json/'.$path;}
 function wp_enqueue_script(...$args) {} function wp_enqueue_style(...$args) {}
@@ -42,6 +43,9 @@ foreach (['subscribe','visit-day','waiting-list','event-signup','membership'] as
  $reviews=[];foreach(['email','firstName'] as $name)$reviews[$name]=bioco_form_render_part('form-value',['field'=>'membership.'.$name,'label'=>'Review '.$name],'public');
  $result[$type]=['fields'=>$fields,'controller'=>bioco_form_render_part('form-controller',$values,'public'),'actions'=>$parts,'reviews'=>$reviews];
 }
+// Saved messages may contain quotes, entities and backslashes in any combination.
+$message='&quot;Abo-Team&quot; "direkt" &#34;x&#34; &amp; \\ \'y\' &lt;b&gt; <i> &amp;quot;z&amp;quot;';
+foreach (array_keys(bioco_form_contracts()) as $type) $result['entity-messages'][$type]=bioco_form_render_part('form-controller',['form_type'=>$type,'commitment_count'=>'2','thank_you_url'=>'/danke/?a=1&amp;b=2']+array_fill_keys(['success_message','fallback_error','captcha_error','transport_error','conflict_error'],$message),'public');
 $GLOBALS['catalog']=['tiers'=>[['key'=>'renamed-stable-key','abo_type'=>'halb'],['key'=>'unsupported','abo_type'=>'invented']]];
 $result['catalog-controller']=bioco_form_render_part('form-controller',['form_type'=>'membership','commitment_count'=>'2'],'public');
 $GLOBALS['catalog']=['tiers'=>[]];
@@ -87,7 +91,7 @@ def fixture_html(type, parts):
     return '<!doctype html><html><head><style>'+ (CORE/'form-composition/style.css').read_text()+'</style></head><body><section class="bioco-form-scope">'+parts['controller']+''.join(rows)+footer+'<div class="bioco-form-state-success" hidden>Captured native success</div></section><script src="/runtime.js"></script><script src="/membership.js"></script><script src="/native.js"></script></body></html>'
 
 
-def open_page(browser,rendered,type):
+def open_page(browser,rendered,type,before=''):
     ctx=browser.new_context()
     ctx.add_init_script('''window.traffic=[];window.answers=[];window.token=0;window.turnstile={render:function(el,opts){window.captcha=opts;opts.callback('fixture-token');return 1;},reset:function(){window.captcha.callback('retry-token');}};''')
     page=ctx.new_page()
@@ -100,7 +104,7 @@ def open_page(browser,rendered,type):
             page.evaluate('(p)=>window.traffic.push(p)',payload)
             answer=page.evaluate('window.answers.shift()||{status:200,body:{success:true,forwarded:false}}')
             r.fulfill(status=answer['status'],content_type='application/json',body=json.dumps(answer['body']))
-        elif url.startswith(ORIGIN+'/?') or url==ORIGIN+'/': r.fulfill(status=200,content_type='text/html',body=fixture_html(type,rendered[type]))
+        elif url.startswith(ORIGIN+'/?') or url==ORIGIN+'/': r.fulfill(status=200,content_type='text/html',body=fixture_html(type,rendered[type]).replace('<script src="/runtime.js">',before+'<script src="/runtime.js">'))
         elif url==ORIGIN+'/runtime.js': r.fulfill(status=200,content_type='text/javascript',body=(CORE/'assets/bioco-forms-lifecycle.js').read_text())
         elif url==ORIGIN+'/membership.js': r.fulfill(status=200,content_type='text/javascript',body=(CORE/'blocks/membership-form/view.js').read_text())
         elif url==ORIGIN+'/native.js': r.fulfill(status=200,content_type='text/javascript',body=(CORE/'form-composition/view.js').read_text())
@@ -170,6 +174,8 @@ def test_added_native_membership_step_back_prefill_summary_error_retry(browser,r
         page.locator('[type="submit"]').click()
         page.wait_for_function('window.traffic.length===1 && document.querySelector("[type=submit]").disabled===false')
         assert page.locator('[data-wizard-progress]').inner_text()=='Step 3 of 7'
+        # The wizard leads to the wrong field; the message must not take the focus back.
+        assert page.evaluate('!document.activeElement.closest(".form-message,.bioco-form-state-error")')
         original=page.evaluate('window.traffic[0]')
         assert original['membershipType']=='abo' and original['aboType']=='standard'
         assert original['additionalShares']=='2' and original['sharesOnly']=='0'
@@ -178,13 +184,35 @@ def test_added_native_membership_step_back_prefill_summary_error_retry(browser,r
         assert original['zip']=='001' and len(original['submissionId'])==32
         for _ in range(4): page.locator('[data-wizard-next]').click()
         # Verify retry identity before the terminal response navigates away.
-        page.evaluate('window.answers.push({status:503,body:{success:false,error:"Safe retry"}})')
+        page.evaluate('window.answers.push({status:503,body:{success:false,error:"Safe retry",fieldErrors:{submissionId:"Rejected"}}})')
         page.locator('[type="submit"]').click()
         page.wait_for_function('window.traffic.length===2 && document.querySelector("[type=submit]").disabled===false')
         assert page.evaluate('window.traffic[1].submissionId')==original['submissionId']
+        # No visible field to lead to, so the message itself is shown.
+        assert 'Safe retry' in page.evaluate('document.activeElement.textContent') and page.evaluate('document.activeElement!==document.body')
         page.locator('[type="submit"]').click()
         page.wait_for_url(ORIGIN+'/custom-thanks/')
         assert page.locator('h1').inner_text()=='Captured thank-you page'
+    finally: ctx.close()
+
+
+@pytest.mark.parametrize('moved', ['row', 'connection'])
+def test_membership_message_in_the_last_step_shows_on_every_step(browser,rendered,moved):
+    # Before the scripts run, the last step gets the submit button plus an outcome row or the connection.
+    before='''<script>{const steps=document.querySelectorAll('.bioco-form-step'),last=steps[steps.length-1],row=document.createElement('div');
+        row.className='bioco-form-state-error';row.textContent='Native error row';
+        last.append(document.querySelector('[type="submit"]'),'%s'==='row'?row:document.querySelector('.bioco-native-controller'));}</script>''' % moved
+    page,ctx=open_page(browser,rendered,'membership',before)
+    try:
+        page.evaluate('''()=>Array.from(document.querySelector('form[data-native-controller]').elements).forEach(input=>{
+            if (input.type==='checkbox') input.checked=true;
+            else if (input.required) input.value=input.type==='email'?'fixture@example.test':'Fixture';})''')
+        for _ in range(6): page.locator('[data-wizard-next]').click()
+        page.evaluate('window.answers.push({status:400,body:{success:false,error:"General rejection",fieldErrors:{email:"Rejected"}}})')
+        page.locator('[type="submit"]').click()
+        page.wait_for_function('window.traffic.length===1 && document.querySelector("[type=submit]").disabled===false')
+        assert page.locator('[data-wizard-progress]').inner_text()=='Step 3 of 7'
+        assert page.get_by_text('General rejection').filter(visible=True).count()==1
     finally: ctx.close()
 
 
@@ -233,6 +261,20 @@ def test_membership_success_redirect_accepts_only_same_origin_http_destinations(
             assert page.evaluate('window.redirectExecuted===undefined')
             assert page.evaluate('window.traffic.length')==1
     finally: ctx.close()
+
+
+def test_saved_messages_with_entities_keep_every_form_configuration_readable(rendered):
+    from html.parser import HTMLParser
+    class Config(HTMLParser):
+        def handle_starttag(self,tag,attrs):
+            if tag=='form': self.config=json.loads(dict(attrs)['data-bioco-instance-config'])
+    expected='"Abo-Team" "direkt" "x" & \\ \'y\' <b> <i> &quot;z&quot;'
+    assert len(rendered['entity-messages'])==7
+    for type,markup in rendered['entity-messages'].items():
+        parser=Config();parser.feed(markup)
+        names=['successMessage','fallbackError','captchaError','transportError']+(['conflictError'] if type=='trial-request' else [])
+        assert [parser.config[name] for name in names]==[expected]*len(names), type
+        if type=='membership': assert parser.config['thankYouUrl']=='/danke/?a=1&b=2'
 
 
 def test_native_membership_catalog_mapping_preserves_explicit_empty_adoption(rendered):

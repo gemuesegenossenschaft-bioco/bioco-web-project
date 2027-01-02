@@ -1,6 +1,7 @@
 <?php
 /** Membership acceptance and retry contract. Fake staging and private local production registrations. */
 if (!defined('ABSPATH')) exit;
+require_once __DIR__ . '/submissions.php';
 
 /** Bind validation to the checklist actually rendered, not a client-supplied count. */
 function bioco_forms_commitment_signature(int $count): string {
@@ -41,61 +42,24 @@ function bioco_forms_membership_normalize(array $data): array {
 
 function bioco_forms_membership_local_accept(array $data, string $request_id, string $key): array {
     $data = bioco_forms_membership_normalize($data);
-    $fingerprint = hash('sha256', wp_json_encode($data));
-    $accepted = [
-        'status' => 'accepted', 'adapter' => 'local',
-        'receipt' => 'local-' . hash('sha256', $request_id),
-        'fingerprint' => $fingerprint, 'data' => $data,
-        'created_at' => gmdate('c'), 'notification' => 'pending',
-    ];
-    // One unique option insertion durably stores the entire registration.
-    // No record/mail side effects occur unless this request wins the insert.
-    if (add_option($key, $accepted, '', false)) return $accepted + ['replayed' => false];
-    $existing = get_option($key, []);
-    if (!$existing) return ['status' => 'unavailable'];
-    if (($existing['fingerprint'] ?? '') !== $fingerprint) {
-        return ['status' => 'validation', 'fieldErrors' => ['submissionId' => bioco_forms_message('shared', 'generic')]];
-    }
-    if (($existing['status'] ?? '') !== 'accepted' || ($existing['adapter'] ?? '') !== 'local') {
-        return ['status' => 'unavailable'];
-    }
-    return $existing + ['replayed' => true];
+    return bioco_forms_submission_accept($key, $data, 'local-' . hash('sha256', $request_id));
 }
 
 function bioco_forms_membership_notification(string $request_id, bool $sent): void {
-    $key = 'bioco_membership_' . hash('sha256', $request_id);
-    $record = get_option($key, []);
-    if (($record['adapter'] ?? '') !== 'local') return;
-    $record['notification'] = $sent ? 'sent' : 'failed';
-    update_option($key, $record, false);
-    // A failed update leaves pending visible for manual followup. Never resend.
+    bioco_forms_submission_notification('bioco_membership_' . hash('sha256', $request_id), $sent);
 }
 
 add_action('admin_menu', function () {
     add_management_page('Mitgliedschaftsanmeldungen', 'Mitgliedschaftsanmeldungen', 'manage_options', 'bioco-memberships', 'bioco_forms_membership_admin');
 });
 
-/** Read-only, paginated review. No public REST registration or payload logging. */
 function bioco_forms_membership_admin(): void {
-    if (!current_user_can('manage_options')) {
-        wp_die('Zugriff verweigert.', '', ['response' => 403]);
-        return;
-    }
-    global $wpdb;
-    $page = max(1, (int) ($_GET['paged'] ?? 1));
-    $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT option_value FROM {$wpdb->options} WHERE option_name REGEXP %s ORDER BY option_id DESC LIMIT 50 OFFSET %d",
-        '^bioco_membership_[a-f0-9]{64}$', ($page - 1) * 50
-    ));
-    echo '<div class="wrap"><h1>Mitgliedschaftsanmeldungen</h1><p>Manuell bearbeiten. failed oder pending: Benachrichtigung prüfen und nachfassen.</p>';
-    foreach ($rows as $row) {
-        $record = maybe_unserialize($row->option_value);
-        if (!is_array($record) || ($record['adapter'] ?? '') !== 'local') continue;
-        echo '<details><summary>' . esc_html(($record['created_at'] ?? '') . ' | ' . ($record['receipt'] ?? '') . ' | ' . ($record['status'] ?? '') . ' | Mail: ' . ($record['notification'] ?? '')) . '</summary><pre>';
-        echo esc_html(wp_json_encode($record['data'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-        echo '</pre></details>';
-    }
-    echo '<p><a href="' . esc_url(admin_url('tools.php?page=bioco-memberships&paged=' . ($page + 1))) . '">Weitere Anmeldungen</a></p></div>';
+    bioco_forms_submission_admin([
+        'title' => 'Mitgliedschaftsanmeldungen', 'slug' => 'bioco-memberships', 'more' => 'Weitere Anmeldungen',
+        'intro' => 'Manuell bearbeiten. failed oder pending: Benachrichtigung prüfen und nachfassen.',
+    ], 'bioco_membership_',
+        static fn(array $record): string => ($record['created_at'] ?? '') . ' | ' . ($record['receipt'] ?? '') . ' | ' . ($record['status'] ?? '') . ' | Mail: ' . ($record['notification'] ?? ''),
+        static fn(array $record): string => wp_json_encode($record['data'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 }
 
 /** No live intranet requests are permitted. */

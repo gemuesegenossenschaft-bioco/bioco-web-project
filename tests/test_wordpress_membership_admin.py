@@ -26,10 +26,11 @@ def test_admin_access_guard_and_escaped_records(allowed):
     function maybe_unserialize($s) {return unserialize($s);}
     class DB {
         public $options='prefix_options';
+        function esc_like($s) {return addcslashes($s,'_%\\');}
         function prepare($sql,...$args) {return [$sql,$args];}
         function get_results($query) {
             $GLOBALS['queries']++;
-            if($query[1]!==['^bioco_membership_[a-f0-9]{64}$',0])throw new Exception('bad pagination');
+            if($query[1]!==['^bioco_membership_[a-f0-9]{64}$','%s:4:"data";a:%',0])throw new Exception('bad pagination');
             return [(object)['option_value'=>serialize(['adapter'=>'local','receipt'=>'<b>local-receipt</b>','status'=>'<i>accepted</i>','notification'=>'<em>failed</em>','data'=>['comment'=>'<script>secret</script>']])], (object)['option_value'=>serialize(['adapter'=>'local','data'=>['comment'=>'<script>incomplete</script>']])]];
         }
     }

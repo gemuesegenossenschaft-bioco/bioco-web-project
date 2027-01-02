@@ -8,3 +8,5 @@ body:not(.et-fb) .bioco-form-scope:not([data-bioco-form-state]) .bioco-form-stat
 body:not(.et-fb) .bioco-form-scope:not([data-bioco-form-state]) .bioco-form-state-error,
 body:not(.et-fb) .bioco-form-scope:not([data-bioco-form-state]) .bioco-form-state-pending { display: none !important; }
 .bioco-form-field input[type="checkbox"], .bioco-form-field input[type="radio"] { width: auto; }
+/* The site header sticks to the top and would cover a message scrolled into view. */
+.bioco-form-scope .form-message, .bioco-form-scope .bioco-form-state-success, .bioco-form-scope .bioco-form-state-error { scroll-margin-top: 10rem; }

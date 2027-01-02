@@ -23,6 +23,9 @@ add_action('init', function () {
 function bioco_catalog_rows(string $kind): ?array {
     $type = bioco_catalog_type($kind);
     $posts = get_posts(['post_type' => $type, 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => ['menu_order' => 'ASC', 'title' => 'ASC']]);
+    // The list is the same for everyone, so a depot with a password never enters it. PHP compares exactly;
+    // for the database, a password of blanks equals none.
+    if ($kind === 'depots') $posts = array_filter($posts, static fn($post): bool => (string) ($post->post_password ?? '') === '');
     if (!$posts && !get_option('bioco_catalog_initialized_' . $kind, false)) {
         $existing = get_posts(['post_type' => $type, 'post_status' => ['publish', 'draft', 'pending', 'private', 'future', 'trash'], 'numberposts' => 1]);
         if (!$existing) return null;
@@ -49,6 +52,12 @@ function bioco_catalog_rows(string $kind): ?array {
         $rows[] = $row;
     }
     return $rows;
+}
+
+/** Public record names as one line of plain text, in editor order. WordPress may store `&` in titles as an entity. */
+function bioco_catalog_names(string $kind): array {
+    $names = array_map(static fn(array $row): string => trim((string) preg_replace('/[\s\p{Z}\p{Cc}]+/u', ' ', html_entity_decode($row['name'], ENT_QUOTES | ENT_HTML5, 'UTF-8'))), bioco_catalog_rows($kind) ?? []);
+    return array_values(array_unique(array_filter($names, static fn(string $name): bool => $name !== '')));
 }
 
 /** Explicit, resumable initial import. Never overwrite editor changes or resurrect deletions. */

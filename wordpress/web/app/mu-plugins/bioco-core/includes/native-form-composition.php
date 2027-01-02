@@ -11,6 +11,7 @@ function bioco_form_contracts(): array {
         'visit-day' => $person + ['phone' => ['type' => 'tel', 'required' => true], 'visit_date' => ['type' => 'date', 'required' => true], 'participants' => ['type' => 'number', 'required' => true, 'min' => 1, 'value' => '1'], 'notes' => $notes, 'privacy_accept' => $privacy],
         'waiting-list' => $person + ['phone' => ['type' => 'tel', 'required' => true], 'interest' => ['type' => 'select', 'required' => true], 'notes' => $notes, 'privacy_accept' => $privacy],
         'event-signup' => $person + ['phone' => ['type' => 'tel', 'required' => false], 'notes' => $notes],
+        'trial-request' => $person + ['phone' => ['type' => 'tel', 'required' => true], 'depot' => ['type' => 'select', 'required' => true, 'catalog' => 'depots'], 'start_date' => ['type' => 'date', 'required' => true, 'min' => 'today'], 'notes' => $notes, 'privacy_accept' => $privacy],
         'membership' => [
             'commitmentAccepted' => ['type' => 'checkbox', 'required' => true, 'array' => true, 'boolean' => true],
             'firstName' => ['type' => 'text', 'required' => true], 'lastName' => ['type' => 'text', 'required' => true],
@@ -31,15 +32,31 @@ function bioco_form_contracts(): array {
     ];
 }
 
+/** Choices of a catalog field come from the WordPress records, never from the saved page. */
+function bioco_form_catalog_options(string $catalog): array {
+    return array_map(static fn(string $name): array => ['value' => $name, 'label' => $name], bioco_catalog_names($catalog));
+}
+
 function bioco_form_part_values(array $attrs): array {
     $values = [];
-    foreach (['form_type', 'field', 'label', 'help', 'placeholder', 'pending_label', 'success_message', 'fallback_error', 'captcha_error', 'transport_error', 'action', 'progress_label', 'thank_you_url', 'commitment_count', 'choice_value', 'label_html', 'allow_blank_label', 'choice_layout', 'default_value', 'checked', 'exact_options'] as $key) {
+    foreach (['form_type', 'field', 'label', 'help', 'placeholder', 'pending_label', 'success_message', 'fallback_error', 'captcha_error', 'transport_error', 'conflict_error', 'action', 'progress_label', 'thank_you_url', 'commitment_count', 'choice_value', 'label_html', 'allow_blank_label', 'choice_layout', 'default_value', 'checked', 'exact_options'] as $key) {
         $value = $attrs[$key]['innerContent']['desktop']['value'] ?? null;
         if (is_string($value)) $values[$key] = $value;
     }
     $options = $attrs['options']['innerContent']['desktop']['value'] ?? null;
     if (is_array($options) && array_is_list($options)) $values['options'] = $options;
     return $values;
+}
+
+/**
+ * Saved text may contain entities such as &quot;. They become plain text first; the hex flags then keep
+ * quotes and ampersands out of the JSON, because esc_attr() would leave an entity for the browser to decode.
+ */
+function bioco_form_config_json(array $config): string {
+    array_walk_recursive($config, static function (&$value): void {
+        if (is_string($value)) $value = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    });
+    return wp_json_encode($config, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
 }
 
 /** This is also the fixture seam. Inert mode never contains endpoints or CAPTCHA configuration. */
@@ -62,6 +79,7 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
             foreach (['successMessage' => 'success_message', 'fallbackError' => 'fallback_error', 'captchaError' => 'captcha_error', 'transportError' => 'transport_error'] as $key => $field) {
                 $config[$key] = $values[$field] ?? '';
             }
+            if ($type === 'trial-request') $config['conflictError'] = $values['conflict_error'] ?? '';
             if ($type === 'membership') {
                 $config['thankYouUrl'] = $values['thank_you_url'] ?? '';
                 $catalog = function_exists('bioco_price_catalog') ? bioco_price_catalog() : null;
@@ -76,11 +94,13 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
             }
             wp_enqueue_script('bioco-native-form-composition');
         }
-        $html .= '<form id="' . esc_attr($id) . '" class="bioco-form" data-form="' . esc_attr($type) . '" data-native-controller data-bioco-instance-config="' . esc_attr(wp_json_encode($config)) . '" method="post" novalidate>';
+        $html .= '<form id="' . esc_attr($id) . '" class="bioco-form" data-form="' . esc_attr($type) . '" data-native-controller data-bioco-instance-config="' . esc_attr(bioco_form_config_json($config)) . '" method="post" novalidate>';
         if ($type === 'event-signup') {
             $event = is_singular('event');
             $html .= '<input type="hidden" name="eventId" value="' . esc_attr($event ? (string) get_the_ID() : '') . '"><input type="hidden" name="eventTitle" value="' . esc_attr($event ? get_the_title() : '') . '">';
         }
+        // The browser script fills in one identity per page view, so a retry cannot create a second request.
+        if ($type === 'trial-request') $html .= '<input type="hidden" name="submissionId" value="" autocomplete="off">';
         if ($type === 'membership') {
             $hidden = ['submissionId' => '', 'commitmentCount' => $count, 'commitmentSignature' => bioco_forms_commitment_signature((int) $count), 'membershipType' => 'abo', 'aboType' => 'standard', 'additionalShares' => '0', 'sharesOnly' => '0'];
             foreach ($hidden as $key => $value) $html .= '<input type="hidden" name="' . esc_attr($key) . '" value="' . esc_attr($value) . '">';
@@ -114,7 +134,7 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
     $help = $values['help'] ?? '';
     $attributes = ' class="bioco-form-control" id="' . esc_attr($id) . '" name="' . esc_attr($parts[1] . (!empty($spec['array']) ? '[]' : '')) . '" data-native-form-control data-bioco-field="' . esc_attr($identity) . '" disabled';
     if ($spec['required']) $attributes .= ' required';
-    if (isset($spec['min'])) $attributes .= ' min="' . esc_attr($spec['min']) . '"';
+    if (isset($spec['min'])) $attributes .= ' min="' . esc_attr($spec['min'] === 'today' ? wp_date('Y-m-d') : $spec['min']) . '"';
     if (!empty($spec['boolean'])) $attributes .= ' data-bool-array';
     if (isset($spec['value'])) $attributes .= ' value="' . esc_attr($spec['value']) . '"';
     elseif (($values['choice_value'] ?? '') !== '') $attributes .= ' value="' . esc_attr($values['choice_value']) . '"';
@@ -123,17 +143,24 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
     $label_html = ($values['label_html'] ?? '') !== '' ? wp_kses_post($values['label_html']) : esc_html($label);
     $html = '<div class="bioco-form-field"><label class="bioco-form-label" for="' . esc_attr($id) . '">' . $label_html . '</label>';
     if ($spec['type'] === 'select') {
-        $options = $values['options'] ?? [];
-        $radio = ($values['choice_layout'] ?? '') === 'radio';
+        $catalog = isset($spec['catalog']) ? bioco_form_catalog_options($spec['catalog']) : null;
+        $options = $catalog ?? $values['options'] ?? [];
+        // Catalog fields are always a list, as in the editor.
+        $radio = $catalog === null && ($values['choice_layout'] ?? '') === 'radio';
         if (!array_is_list($options) || ($radio && !in_array('radio', $spec['presentations'] ?? [], true))) return '';
-        $exact = ($values['exact_options'] ?? '') === 'on';
+        $exact = $catalog === null && ($values['exact_options'] ?? '') === 'on';
         foreach ($options as $option) {
             if (!is_array($option) || !is_string($option['value'] ?? null) || !is_string($option['label'] ?? null)
                 || (!$exact && ($option['value'] === '' || $option['label'] === ''))) return '';
         }
         $default = $values['default_value'] ?? '';
-        if ($default !== '' && !in_array($default, array_column($options, 'value'), true)) return '';
-        if ($spec['required'] && !$options) return '';
+        if ($default !== '' && !in_array($default, array_column($options, 'value'), true)) {
+            // A renamed or removed record must not close the form.
+            if ($catalog === null) return '';
+            $default = '';
+        }
+        // Without records the public form stays closed; the editor still shows the field.
+        if ($spec['required'] && !$options && ($catalog === null || $mode === 'public')) return '';
         if ($radio) {
             if (!$options) return '';
             $html = '<div class="bioco-form-field" data-bioco-choice-group="' . esc_attr($identity) . '"><fieldset><legend class="bioco-form-label">' . $label_html . '</legend>';
@@ -146,7 +173,12 @@ function bioco_form_render_part(string $kind, array $values, string $mode = 'ine
         } else {
             $html .= '<select' . $attributes . '>';
             if (!$exact) $html .= '<option value="">' . esc_html($values['placeholder'] ?? '') . '</option>';
-            foreach ($options as $option) $html .= '<option value="' . esc_attr($option['value']) . '"' . ($default === $option['value'] ? ' selected' : '') . '>' . esc_html($option['label']) . '</option>';
+            foreach ($options as $option) {
+                // Record names are plain text: esc_attr() would keep an entity in a name and the browser would submit another name.
+                $value = $catalog === null ? esc_attr($option['value']) : htmlspecialchars($option['value'], ENT_QUOTES, 'UTF-8');
+                $text = $catalog === null ? esc_html($option['label']) : htmlspecialchars($option['label'], ENT_QUOTES, 'UTF-8');
+                $html .= '<option value="' . $value . '"' . ($default === $option['value'] ? ' selected' : '') . '>' . $text . '</option>';
+            }
             $html .= '</select>';
         }
     } else {
@@ -213,7 +245,8 @@ add_action('divi_visual_builder_assets_before_enqueue_scripts', function () {
         'name' => 'bioco-form-composition', 'version' => (string) filemtime(__DIR__ . '/../form-composition/editor.js'),
         'script' => ['src' => content_url('mu-plugins/bioco-core/form-composition/editor.js'),
             'deps' => ['divi-vendor-react', 'divi-vendor-react-dom'], 'args' => ['in_footer' => true],
-            'data_top_window' => [], 'data_app_window' => ['modules' => bioco_form_metadata(), 'contracts' => bioco_form_contracts()],
+            'data_top_window' => [], 'data_app_window' => ['modules' => bioco_form_metadata(), 'contracts' => bioco_form_contracts(),
+                'catalogs' => ['depots' => bioco_form_catalog_options('depots')]],
             'enqueue_top_window' => false, 'enqueue_app_window' => true],
         'style' => ['src' => content_url('mu-plugins/bioco-core/form-composition/style.css'), 'enqueue_top_window' => false, 'enqueue_app_window' => true],
     ]);

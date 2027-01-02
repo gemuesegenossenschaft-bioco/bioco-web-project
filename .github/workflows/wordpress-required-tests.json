@@ -25,6 +25,8 @@
     "tests/test_wordpress_membership_adapter.py",
     "tests/test_wordpress_membership_handoff.py",
     "tests/test_wordpress_membership_admin.py",
+    "tests/test_wordpress_trial_request.py",
+    "tests/test_wordpress_trial_request_form.py",
     "tests/test_wordpress_newsletter_operations.py",
     "tests/test_wordpress_matomo.py",
     "tests/test_wordpress_environment_badge.py",

@@ -32,7 +32,7 @@ excluded. The browser transport field is accepted for compatibility. Lists,
 consents, share counts, mobile phone, birthday, and all activity/product fields
 survive. Unknown fields fail validation rather than disappearing silently.
 
-The unique option name atomically binds each identity to its complete normalized
+The unique option name (a plain insert, never an overwrite) atomically binds each identity to its complete normalized
 payload. Same-data retries return the same receipt. Changed data returns 400.
 Acceptance precedes email. Only the insert winner attempts mail; retries never
 resend. Mail false/exception leaves success with a receipt and `failed` for admins.

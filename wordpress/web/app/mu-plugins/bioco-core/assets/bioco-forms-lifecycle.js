@@ -303,12 +303,14 @@
       if (window.turnstile && widgetId !== null) {
         window.turnstile.reset(widgetId);
       }
+      if (adapter.onOutcome) adapter.onOutcome(form, json);
     }
 
     function showSuccess(json) {
       if (adapter.onState) adapter.onState(form, 'success', json);
       if (adapter.onValid) {
         adapter.onValid(form, json, messageBox);
+        if (adapter.onOutcome) adapter.onOutcome(form);
         return;
       }
       form.hidden = true;
@@ -349,6 +351,7 @@
             if (adapter.onState) adapter.onState(form, 'error', {error: config.captchaError});
             publishMessage(config.captchaError, true);
           }
+          if (adapter.onOutcome) adapter.onOutcome(form);
         }
         return;
       }
