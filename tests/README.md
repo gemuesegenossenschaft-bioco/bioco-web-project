@@ -126,7 +126,8 @@ Required coverage includes `test_wordpress_record_loop_preview.py` (keep: execut
 registered Divi loop options against the shared record bindings, including record
 permissions and draft isolation) and `test_wordpress_image_delivery.py` (keep:
 WordPress responsive candidates, conditional Divi filter removal, attachment-backed
-galleries and the existing gallery fallback). Both modules run without licensed
+galleries, the existing gallery fallback, and canonical URLs in metadata and the
+image sitemap while Converter for Media rewrites the page). Both modules run without licensed
 Divi; hosted editor save/reopen and actual image rendering remain separate checks.
 
 Grouped by behaviour. Status `keep` (unchanged this pass), `trimmed` (redundant assertions removed,

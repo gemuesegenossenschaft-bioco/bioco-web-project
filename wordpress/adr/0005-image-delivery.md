@@ -1,5 +1,7 @@
 # Image delivery with Divi and Modern Image Formats
 
+> Superseded for the plugin choice: production uses Converter for Media, see [ADR 0012](0012-converter-for-media.md).
+
 ## Design target
 
 Editors upload normal photos. Originals, attachment IDs, authored metadata and saved Divi settings survive. WordPress owns format generation and responsive candidates; Divi owns appearance. Existing-image processing remains a separate coordinated operation.
