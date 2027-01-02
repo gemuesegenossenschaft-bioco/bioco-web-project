@@ -777,10 +777,14 @@ final class Bioco_Import_Divi_Composer {
         $textWidth = self::modifier($values['text_width'] ?? '', ['narrow', 'normal', 'wide'], 'normal');
         $align = self::modifier($values['align'] ?? '', ['left', 'center'], 'left');
         $desktop = static fn(array $value): array => ['desktop' => ['value' => $value]];
+        // 80% / 1080px is the row geometry of the neighbouring page sections.
+        // Changes here also belong in bioco_import_timeline_layout().
         $rowDecoration = [
-            'sizing' => $desktop(['width' => '100%', 'maxWidth' => ['md' => '820px', 'lg' => '1040px', 'xl' => '1280px'][$container], 'alignment' => 'center']),
+            'sizing' => $desktop(['width' => '80%', 'maxWidth' => ['md' => '820px', 'lg' => '1080px', 'xl' => '1280px'][$container], 'alignment' => 'center']),
             'spacing' => $desktop(['padding' => ['top' => '0px', 'right' => '0px', 'bottom' => '0px', 'left' => '0px'], 'margin' => ['bottom' => '28px']]),
         ];
+
+        $rail = ['width' => '2px', 'style' => 'solid', 'color' => 'var(--wp--preset--color--bioco-border, #E1E4E8)'];
 
         $rows = [];
         $headerChildren = array_map(static function(array $block) use ($align): array {
@@ -830,21 +834,37 @@ final class Bioco_Import_Divi_Composer {
 
             $badgeColumn = self::timelineModule(bioco_import_divi_block('divi/column', self::columnAttr('1_4', 'bioco-timeline-badge-col')), [
                 'layout' => [
-                    'desktop' => ['value' => ['display' => 'flex', 'flexDirection' => 'column', 'alignItems' => 'flex-end']],
+                    'desktop' => ['value' => ['display' => 'flex', 'flexDirection' => 'column', 'alignItems' => 'flex-start']],
                     'tablet' => ['value' => ['alignItems' => 'flex-start']],
                     'phone' => ['value' => ['alignItems' => 'flex-start']],
                 ],
                 'sizing' => $desktop(['width' => '100%', 'minWidth' => '0px']),
+                // Keeps the same distance below an entry that only has a year.
+                'spacing' => [
+                    'desktop' => ['value' => ['padding' => ['bottom' => '28px']]],
+                    'tablet' => ['value' => ['padding' => ['bottom' => '0px']]],
+                ],
             ]);
             $contentColumn = self::timelineModule(bioco_import_divi_block('divi/column', self::columnAttr('3_4', 'bioco-timeline-item-content')), [
                 'layout' => $desktop(['display' => 'flex', 'flexDirection' => 'column', 'rowGap' => '10px']),
                 'sizing' => $desktop(['width' => '100%', 'minWidth' => '0px']),
-                'spacing' => $desktop(['padding' => ['left' => '20px']]),
-                'border' => $desktop(['styles' => ['left' => ['width' => '2px', 'style' => 'solid', 'color' => 'var(--wp--preset--color--bioco-border, #E1E4E8)']]]),
+                // The distance between entries sits inside the rail, so it stays unbroken.
+                'spacing' => [
+                    'desktop' => ['value' => ['padding' => ['bottom' => '28px', 'left' => '20px']]],
+                    'tablet' => ['value' => ['padding' => ['left' => '0px']]],
+                ],
+                'border' => [
+                    'desktop' => ['value' => ['styles' => ['left' => $rail]]],
+                    'tablet' => ['value' => ['styles' => ['left' => ['width' => '0px'] + $rail]]],
+                ],
             ]);
             $decoration = $rowDecoration;
+            $decoration['spacing']['desktop']['value']['margin']['bottom'] = '0px';
+            // Stacked entries: the whole row carries the rail, beside year and text.
+            $decoration['spacing']['tablet']['value']['padding']['left'] = '20px';
+            $decoration['border']['tablet']['value']['styles']['left'] = $rail;
             $decoration['layout'] = [
-                'desktop' => ['value' => ['display' => 'grid', 'gridColumnWidths' => 'manual', 'gridTemplateColumns' => '120px minmax(0, 1fr)', 'columnGap' => '24px', 'rowGap' => '28px', 'alignItems' => 'start']],
+                'desktop' => ['value' => ['display' => 'grid', 'gridColumnWidths' => 'manual', 'gridTemplateColumns' => '120px minmax(0, 1fr)', 'columnGap' => '24px', 'rowGap' => '28px', 'alignItems' => 'stretch']],
                 'tablet' => ['value' => ['gridTemplateColumns' => 'minmax(0, 1fr)', 'rowGap' => '12px']],
                 'phone' => ['value' => ['gridTemplateColumns' => 'minmax(0, 1fr)', 'rowGap' => '12px']],
             ];
@@ -860,9 +880,8 @@ final class Bioco_Import_Divi_Composer {
             [
                 'background' => $desktop(['color' => 'var(--wp--preset--color--bioco-bg, #F5F1E8)']),
                 'spacing' => [
-                    'desktop' => ['value' => ['padding' => ['left' => '6vw', 'right' => '6vw']]],
-                    'tablet' => ['value' => ['padding' => ['left' => '20px', 'right' => '20px']]],
-                    'phone' => ['value' => ['padding' => ['top' => '32px', 'bottom' => '32px', 'left' => '20px', 'right' => '20px']]],
+                    'desktop' => ['value' => ['padding' => ['top' => '54px', 'bottom' => '54px', 'left' => '0px', 'right' => '0px']]],
+                    'phone' => ['value' => ['padding' => ['top' => '32px', 'bottom' => '32px', 'left' => '6vw', 'right' => '6vw']]],
                 ],
             ],
             'Zeitleiste'

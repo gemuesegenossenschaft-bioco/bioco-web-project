@@ -203,6 +203,102 @@ final class Bioco_Divi_Foundation {
         return [$report, $data];
     }
 
+    /**
+     * Stored rows behind timeline_presets(), for the conditional page save.
+     * Divi reads through WordPress' option cache and filters, so both must give the same values.
+     */
+    public static function timeline_preset_options(): array {
+        global $wpdb;
+        $options = [];
+        foreach (['et_divi_builder_global_presets_d5', 'et_divi_builder_global_presets_ng', 'et_divi_global_variables'] as $name) {
+            $effective = get_option($name);
+            $loaded = wp_load_alloptions();
+            $cached = $loaded[$name] ?? wp_cache_get($name, 'options');
+            $stored = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name));
+            if ($wpdb->last_error !== '') throw new RuntimeException('Cannot read the Divi presets.');
+            if ($stored !== (is_string($cached) ? $cached : null)) throw new RuntimeException('Divi presets were just saved, run the command again.');
+            if (serialize($effective) !== serialize($stored === null ? false : maybe_unserialize($stored))) throw new RuntimeException('A filter changes the stored Divi presets: ' . $name);
+            $options[$name] = $stored;
+        }
+        if (!isset($options['et_divi_global_variables']) || count(array_filter($options, 'is_string')) < 2) throw new RuntimeException('Divi preset storage was not found.');
+        return $options;
+    }
+
+    /**
+     * Everything a saved section inherits: the presets it names, Divi's default presets
+     * for its block types and for all option groups, the variables behind them and all
+     * variable modes (Divi 5.20 and later).
+     * Values of global colors are not part of it: they cannot move the layout.
+     */
+    public static function timeline_presets(array $section): array {
+        $api = '\\ET\\Builder\\Packages\\GlobalData\\';
+        if (!class_exists($api . 'GlobalPreset') || !class_exists($api . 'GlobalData')) throw new RuntimeException('Divi 5 must be active.');
+        $data = ($api . 'GlobalPreset')::get_data();
+        $state = ['module' => [], 'group' => [], 'variables' => []];
+        $groups = static function(array $refs) use (&$add): void {
+            foreach ($refs as $ref) {
+                foreach ((array) ($ref['presetId'] ?? []) as $id) $add('group', (string) ($ref['groupName'] ?? ''), (string) $id);
+            }
+        };
+        $add = static function(string $type, string $key, string $id) use (&$state, &$groups, $data): void {
+            if (isset($state[$type][$key]['items'][$id])) return;
+            // Only the dates of the last save are left out; a missing preset is a state too.
+            $preset = $data[$type][$key]['items'][$id] ?? null;
+            $state[$type][$key]['items'][$id] = is_array($preset) ? array_diff_key($preset, ['created' => true, 'updated' => true]) : 'missing';
+            if (is_array($preset)) $groups($preset['groupPresets'] ?? []);
+        };
+        $default = static function(string $type, string $key) use (&$state, $add, $data): void {
+            $id = (string) ($data[$type][$key]['default'] ?? '');
+            $preset = $data[$type][$key]['items'][$id] ?? [];
+            // Divi creates empty default presets on its own; they pass nothing on.
+            if (!array_filter(array_map(static fn($store) => bioco_import_timeline_normalized((array) ($preset[$store] ?? [])), ['attrs', 'styleAttrs', 'renderAttrs', 'groupPresets']))) return;
+            $state[$type][$key]['default'] = $id;
+            $add($type, $key, $id);
+        };
+        $walk = static function(array $block) use (&$walk, $add, $groups, $default): void {
+            $name = (string) ($block['blockName'] ?? '');
+            $default('module', $name);
+            foreach ((array) ($block['attrs']['modulePreset'] ?? []) as $id) $add('module', $name, (string) $id);
+            $groups($block['attrs']['groupPreset'] ?? []);
+            foreach ($block['innerBlocks'] ?? [] as $child) $walk($child);
+        };
+        $walk($section);
+        // Nothing but a module can inherit a group default.
+        if (isset($section['blockName']) || $section['innerBlocks']) foreach (array_keys($data['group'] ?? []) as $key) $default('group', (string) $key);
+        $variables = [];
+        foreach (($api . 'GlobalData')::get_global_variables() as $type => $items) {
+            foreach ((array) $items as $id => $item) {
+                $item = (array) $item;
+                $variables[$id] = ['type' => $type, 'value' => $item['value'] ?? null, 'status' => $item['status'] ?? null];
+            }
+        }
+        // Theme tokens such as --wp--preset--font-family--body take their value from a
+        // variable too, see bioco_divi_token_css(). Colors are left out as above.
+        $tokens = [];
+        foreach (array_diff_key(bioco_divi_design_manifest()['tokens'], ['colors' => true]) as $category => $items) {
+            foreach ($items as $token) $tokens[$token['cssVar']] = bioco_divi_token_id($token, $category);
+        }
+        // A variable may itself refer to another one.
+        $source = bioco_import_timeline_json([$section, $state]);
+        while (preg_match_all('/gvid-[\w-]+|--(?!gvid-)[\w-]+/', $source, $matches)) {
+            $ids = array_filter(array_map(static fn(string $name): ?string => str_starts_with($name, 'gvid-') ? $name : $tokens[$name] ?? null, $matches[0]));
+            $new = array_diff(array_unique($ids), array_keys($state['variables']));
+            foreach ($new as $id) $state['variables'][$id] = $variables[$id] ?? 'missing';
+            $source = bioco_import_timeline_json(array_intersect_key($state['variables'], array_flip($new)));
+        }
+        if (isset($section['blockName']) || $section['innerBlocks']) $state['modes'] = self::timeline_modes();
+        return bioco_import_timeline_normalized($state);
+    }
+
+    /**
+     * Divi's catalog of variable modes, empty when none are set up. Divi documents this
+     * reader but not where the catalog is stored, so a save cannot be guarded against it.
+     */
+    public static function timeline_modes(): array {
+        $modes = '\\ET\\Builder\\Packages\\GlobalData\\VariableConfiguration';
+        return class_exists($modes) ? bioco_import_timeline_normalized($modes::get()) : [];
+    }
+
     private static function presets_apply(array $data): void {
         $payload = [];
         foreach ($data as $type => $groups) {

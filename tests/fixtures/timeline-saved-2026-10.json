@@ -1,0 +1,2524 @@
+{
+ "blockName": "divi/section",
+ "attrs": {
+  "module": {
+   "advanced": {
+    "htmlAttributes": {
+     "desktop": {
+      "value": {
+       "class": "bioco-timeline-section",
+       "id": "timeline"
+      }
+     }
+    }
+   },
+   "decoration": {
+    "background": {
+     "desktop": {
+      "value": {
+       "color": "var(--wp--preset--color--bioco-bg, #F5F1E8)"
+      }
+     }
+    },
+    "spacing": {
+     "desktop": {
+      "value": {
+       "padding": {
+        "left": "6vw",
+        "right": "6vw"
+       }
+      }
+     },
+     "tablet": {
+      "value": {
+       "padding": {
+        "left": "20px",
+        "right": "20px"
+       }
+      }
+     },
+     "phone": {
+      "value": {
+       "padding": {
+        "top": "32px",
+        "bottom": "32px",
+        "left": "20px",
+        "right": "20px"
+       }
+      }
+     }
+    }
+   },
+   "meta": {
+    "adminLabel": {
+     "desktop": {
+      "value": "Zeitleiste"
+     }
+    }
+   }
+  },
+  "modulePreset": [
+   "bioco-4ad67d9d9e5389bc"
+  ]
+ },
+ "innerBlocks": [
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "4_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-header"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "Zeitleiste Kopf"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "4_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-header-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "maxWidth": "58rem",
+           "alignment": "left"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Timeline"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h2",
+              "textAlign": "left"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-divi-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null
+   ]
+  },
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "1_4,3_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-item-row",
+         "id": "timeline_2013"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      },
+      "layout": {
+       "desktop": {
+        "value": {
+         "display": "grid",
+         "gridColumnWidths": "manual",
+         "gridTemplateColumns": "120px minmax(0, 1fr)",
+         "columnGap": "24px",
+         "rowGap": "28px",
+         "alignItems": "start"
+        }
+       },
+       "tablet": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       },
+       "phone": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "2013 Gründung"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "1_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-badge-col"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "alignItems": "flex-end"
+          }
+         },
+         "tablet": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         },
+         "phone": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "2013"
+          }
+         },
+         "decoration": {
+          "bodyFont": {
+           "body": {
+            "font": {
+             "desktop": {
+              "value": {
+               "color": "#FFFFFF",
+               "weight": "700"
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-badge"
+            }
+           }
+          }
+         },
+         "decoration": {
+          "sizing": {
+           "desktop": {
+            "value": {
+             "width": "auto",
+             "maxWidth": "100%"
+            }
+           }
+          },
+          "spacing": {
+           "desktop": {
+            "value": {
+             "padding": {
+              "top": "10px",
+              "bottom": "10px",
+              "left": "14px",
+              "right": "14px"
+             }
+            }
+           }
+          },
+          "background": {
+           "desktop": {
+            "value": {
+             "color": "#111827"
+            }
+           }
+          },
+          "border": {
+           "desktop": {
+            "value": {
+             "radius": {
+              "topLeft": "999px",
+              "topRight": "999px",
+              "bottomLeft": "999px",
+              "bottomRight": "999px"
+             }
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    },
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "3_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-item-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "rowGap": "10px"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        },
+        "spacing": {
+         "desktop": {
+          "value": {
+           "padding": {
+            "left": "20px"
+           }
+          }
+         }
+        },
+        "border": {
+         "desktop": {
+          "value": {
+           "styles": {
+            "left": {
+             "width": "2px",
+             "style": "solid",
+             "color": "var(--wp--preset--color--bioco-border, #E1E4E8)"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Gründung"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h3",
+              "size": "1.25rem"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      },
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "<p>Die Gründung von biocò fand am 15.11.2013 statt. Da war die Betriebsgruppe bereits sehr, sehr aktiv.</p>"
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-text"
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null,
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null,
+    null
+   ]
+  },
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "1_4,3_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-item-row",
+         "id": "timeline_2014"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      },
+      "layout": {
+       "desktop": {
+        "value": {
+         "display": "grid",
+         "gridColumnWidths": "manual",
+         "gridTemplateColumns": "120px minmax(0, 1fr)",
+         "columnGap": "24px",
+         "rowGap": "28px",
+         "alignItems": "start"
+        }
+       },
+       "tablet": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       },
+       "phone": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "2014 Erste Gartensaison"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "1_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-badge-col"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "alignItems": "flex-end"
+          }
+         },
+         "tablet": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         },
+         "phone": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "2014"
+          }
+         },
+         "decoration": {
+          "bodyFont": {
+           "body": {
+            "font": {
+             "desktop": {
+              "value": {
+               "color": "#FFFFFF",
+               "weight": "700"
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-badge"
+            }
+           }
+          }
+         },
+         "decoration": {
+          "sizing": {
+           "desktop": {
+            "value": {
+             "width": "auto",
+             "maxWidth": "100%"
+            }
+           }
+          },
+          "spacing": {
+           "desktop": {
+            "value": {
+             "padding": {
+              "top": "10px",
+              "bottom": "10px",
+              "left": "14px",
+              "right": "14px"
+             }
+            }
+           }
+          },
+          "background": {
+           "desktop": {
+            "value": {
+             "color": "#111827"
+            }
+           }
+          },
+          "border": {
+           "desktop": {
+            "value": {
+             "radius": {
+              "topLeft": "999px",
+              "topRight": "999px",
+              "bottomLeft": "999px",
+              "bottomRight": "999px"
+             }
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    },
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "3_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-item-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "rowGap": "10px"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        },
+        "spacing": {
+         "desktop": {
+          "value": {
+           "padding": {
+            "left": "20px"
+           }
+          }
+         }
+        },
+        "border": {
+         "desktop": {
+          "value": {
+           "styles": {
+            "left": {
+             "width": "2px",
+             "style": "solid",
+             "color": "var(--wp--preset--color--bioco-border, #E1E4E8)"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Erste Gartensaison"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h3",
+              "size": "1.25rem"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      },
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "<p>War dann die erste Gartensaison und ab da gab es die ersten Depots.</p>"
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-text"
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null,
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null,
+    null
+   ]
+  },
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "1_4,3_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-item-row",
+         "id": "timeline_2016"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      },
+      "layout": {
+       "desktop": {
+        "value": {
+         "display": "grid",
+         "gridColumnWidths": "manual",
+         "gridTemplateColumns": "120px minmax(0, 1fr)",
+         "columnGap": "24px",
+         "rowGap": "28px",
+         "alignItems": "start"
+        }
+       },
+       "tablet": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       },
+       "phone": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "2016 Packraum"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "1_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-badge-col"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "alignItems": "flex-end"
+          }
+         },
+         "tablet": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         },
+         "phone": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "2016"
+          }
+         },
+         "decoration": {
+          "bodyFont": {
+           "body": {
+            "font": {
+             "desktop": {
+              "value": {
+               "color": "#FFFFFF",
+               "weight": "700"
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-badge"
+            }
+           }
+          }
+         },
+         "decoration": {
+          "sizing": {
+           "desktop": {
+            "value": {
+             "width": "auto",
+             "maxWidth": "100%"
+            }
+           }
+          },
+          "spacing": {
+           "desktop": {
+            "value": {
+             "padding": {
+              "top": "10px",
+              "bottom": "10px",
+              "left": "14px",
+              "right": "14px"
+             }
+            }
+           }
+          },
+          "background": {
+           "desktop": {
+            "value": {
+             "color": "#111827"
+            }
+           }
+          },
+          "border": {
+           "desktop": {
+            "value": {
+             "radius": {
+              "topLeft": "999px",
+              "topRight": "999px",
+              "bottomLeft": "999px",
+              "bottomRight": "999px"
+             }
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    },
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "3_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-item-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "rowGap": "10px"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        },
+        "spacing": {
+         "desktop": {
+          "value": {
+           "padding": {
+            "left": "20px"
+           }
+          }
+         }
+        },
+        "border": {
+         "desktop": {
+          "value": {
+           "styles": {
+            "left": {
+             "width": "2px",
+             "style": "solid",
+             "color": "var(--wp--preset--color--bioco-border, #E1E4E8)"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Packraum"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h3",
+              "size": "1.25rem"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      },
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "<p>Der Packraum wird erstellt und in Betrieb genommen. Ein wichtiger Schritt für die Genossenschaft.</p>"
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-text"
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null,
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null,
+    null
+   ]
+  },
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "1_4,3_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-item-row",
+         "id": "timeline_2019-2023"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      },
+      "layout": {
+       "desktop": {
+        "value": {
+         "display": "grid",
+         "gridColumnWidths": "manual",
+         "gridTemplateColumns": "120px minmax(0, 1fr)",
+         "columnGap": "24px",
+         "rowGap": "28px",
+         "alignItems": "start"
+        }
+       },
+       "tablet": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       },
+       "phone": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "2019-2023 Mitgliederwachstum"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "1_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-badge-col"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "alignItems": "flex-end"
+          }
+         },
+         "tablet": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         },
+         "phone": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "2019-2023"
+          }
+         },
+         "decoration": {
+          "bodyFont": {
+           "body": {
+            "font": {
+             "desktop": {
+              "value": {
+               "color": "#FFFFFF",
+               "weight": "700"
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-badge"
+            }
+           }
+          }
+         },
+         "decoration": {
+          "sizing": {
+           "desktop": {
+            "value": {
+             "width": "auto",
+             "maxWidth": "100%"
+            }
+           }
+          },
+          "spacing": {
+           "desktop": {
+            "value": {
+             "padding": {
+              "top": "10px",
+              "bottom": "10px",
+              "left": "14px",
+              "right": "14px"
+             }
+            }
+           }
+          },
+          "background": {
+           "desktop": {
+            "value": {
+             "color": "#111827"
+            }
+           }
+          },
+          "border": {
+           "desktop": {
+            "value": {
+             "radius": {
+              "topLeft": "999px",
+              "topRight": "999px",
+              "bottomLeft": "999px",
+              "bottomRight": "999px"
+             }
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    },
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "3_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-item-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "rowGap": "10px"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        },
+        "spacing": {
+         "desktop": {
+          "value": {
+           "padding": {
+            "left": "20px"
+           }
+          }
+         }
+        },
+        "border": {
+         "desktop": {
+          "value": {
+           "styles": {
+            "left": {
+             "width": "2px",
+             "style": "solid",
+             "color": "var(--wp--preset--color--bioco-border, #E1E4E8)"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Mitgliederwachstum"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h3",
+              "size": "1.25rem"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      },
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "<p>Weiteres Wachstum der Mitgliederzahl, Optimierung der Anbauplanung und Logistik.</p>"
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-text"
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null,
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null,
+    null
+   ]
+  },
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "1_4,3_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-item-row",
+         "id": "timeline_2023"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      },
+      "layout": {
+       "desktop": {
+        "value": {
+         "display": "grid",
+         "gridColumnWidths": "manual",
+         "gridTemplateColumns": "120px minmax(0, 1fr)",
+         "columnGap": "24px",
+         "rowGap": "28px",
+         "alignItems": "start"
+        }
+       },
+       "tablet": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       },
+       "phone": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "2023 Laufenten"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "1_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-badge-col"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "alignItems": "flex-end"
+          }
+         },
+         "tablet": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         },
+         "phone": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "2023"
+          }
+         },
+         "decoration": {
+          "bodyFont": {
+           "body": {
+            "font": {
+             "desktop": {
+              "value": {
+               "color": "#FFFFFF",
+               "weight": "700"
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-badge"
+            }
+           }
+          }
+         },
+         "decoration": {
+          "sizing": {
+           "desktop": {
+            "value": {
+             "width": "auto",
+             "maxWidth": "100%"
+            }
+           }
+          },
+          "spacing": {
+           "desktop": {
+            "value": {
+             "padding": {
+              "top": "10px",
+              "bottom": "10px",
+              "left": "14px",
+              "right": "14px"
+             }
+            }
+           }
+          },
+          "background": {
+           "desktop": {
+            "value": {
+             "color": "#111827"
+            }
+           }
+          },
+          "border": {
+           "desktop": {
+            "value": {
+             "radius": {
+              "topLeft": "999px",
+              "topRight": "999px",
+              "bottomLeft": "999px",
+              "bottomRight": "999px"
+             }
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    },
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "3_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-item-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "rowGap": "10px"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        },
+        "spacing": {
+         "desktop": {
+          "value": {
+           "padding": {
+            "left": "20px"
+           }
+          }
+         }
+        },
+        "border": {
+         "desktop": {
+          "value": {
+           "styles": {
+            "left": {
+             "width": "2px",
+             "style": "solid",
+             "color": "var(--wp--preset--color--bioco-border, #E1E4E8)"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Laufenten"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h3",
+              "size": "1.25rem"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      },
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "<p>Wir haben zwei Pärchen Laufenten auf dem Hof, die uns bei der Schneckenjagd unterstützen.</p>"
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-text"
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null,
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null,
+    null
+   ]
+  },
+  {
+   "blockName": "divi/row",
+   "attrs": {
+    "module": {
+     "advanced": {
+      "columnStructure": {
+       "desktop": {
+        "value": "1_4,3_4"
+       }
+      },
+      "htmlAttributes": {
+       "desktop": {
+        "value": {
+         "class": "bioco-timeline-item-row",
+         "id": "timeline_2025"
+        }
+       }
+      }
+     },
+     "decoration": {
+      "sizing": {
+       "desktop": {
+        "value": {
+         "width": "100%",
+         "maxWidth": "1040px",
+         "alignment": "center"
+        }
+       }
+      },
+      "spacing": {
+       "desktop": {
+        "value": {
+         "padding": {
+          "top": "0px",
+          "right": "0px",
+          "bottom": "0px",
+          "left": "0px"
+         },
+         "margin": {
+          "bottom": "28px"
+         }
+        }
+       }
+      },
+      "layout": {
+       "desktop": {
+        "value": {
+         "display": "grid",
+         "gridColumnWidths": "manual",
+         "gridTemplateColumns": "120px minmax(0, 1fr)",
+         "columnGap": "24px",
+         "rowGap": "28px",
+         "alignItems": "start"
+        }
+       },
+       "tablet": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       },
+       "phone": {
+        "value": {
+         "gridTemplateColumns": "minmax(0, 1fr)",
+         "rowGap": "12px"
+        }
+       }
+      }
+     },
+     "meta": {
+      "adminLabel": {
+       "desktop": {
+        "value": "2025 Neue Website"
+       }
+      }
+     }
+    },
+    "modulePreset": [
+     "bioco-aec435bda315c889"
+    ]
+   },
+   "innerBlocks": [
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "1_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-badge-col"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "alignItems": "flex-end"
+          }
+         },
+         "tablet": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         },
+         "phone": {
+          "value": {
+           "alignItems": "flex-start"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "2025"
+          }
+         },
+         "decoration": {
+          "bodyFont": {
+           "body": {
+            "font": {
+             "desktop": {
+              "value": {
+               "color": "#FFFFFF",
+               "weight": "700"
+              }
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-badge"
+            }
+           }
+          }
+         },
+         "decoration": {
+          "sizing": {
+           "desktop": {
+            "value": {
+             "width": "auto",
+             "maxWidth": "100%"
+            }
+           }
+          },
+          "spacing": {
+           "desktop": {
+            "value": {
+             "padding": {
+              "top": "10px",
+              "bottom": "10px",
+              "left": "14px",
+              "right": "14px"
+             }
+            }
+           }
+          },
+          "background": {
+           "desktop": {
+            "value": {
+             "color": "#111827"
+            }
+           }
+          },
+          "border": {
+           "desktop": {
+            "value": {
+             "radius": {
+              "topLeft": "999px",
+              "topRight": "999px",
+              "bottomLeft": "999px",
+              "bottomRight": "999px"
+             }
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null
+     ]
+    },
+    {
+     "blockName": "divi/column",
+     "attrs": {
+      "module": {
+       "advanced": {
+        "type": {
+         "desktop": {
+          "value": "3_4"
+         }
+        },
+        "htmlAttributes": {
+         "desktop": {
+          "value": {
+           "class": "bioco-timeline-item-content"
+          }
+         }
+        }
+       },
+       "decoration": {
+        "layout": {
+         "desktop": {
+          "value": {
+           "display": "flex",
+           "flexDirection": "column",
+           "rowGap": "10px"
+          }
+         }
+        },
+        "sizing": {
+         "desktop": {
+          "value": {
+           "width": "100%",
+           "minWidth": "0px"
+          }
+         }
+        },
+        "spacing": {
+         "desktop": {
+          "value": {
+           "padding": {
+            "left": "20px"
+           }
+          }
+         }
+        },
+        "border": {
+         "desktop": {
+          "value": {
+           "styles": {
+            "left": {
+             "width": "2px",
+             "style": "solid",
+             "color": "var(--wp--preset--color--bioco-border, #E1E4E8)"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "innerBlocks": [
+      {
+       "blockName": "divi/heading",
+       "attrs": {
+        "title": {
+         "innerContent": {
+          "desktop": {
+           "value": "Neue Website"
+          }
+         },
+         "decoration": {
+          "font": {
+           "font": {
+            "desktop": {
+             "value": {
+              "headingLevel": "h3",
+              "size": "1.25rem"
+             }
+            }
+           }
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-title"
+            }
+           }
+          }
+         }
+        },
+        "modulePreset": [
+         "bioco-efb471cf2a091c09"
+        ]
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      },
+      {
+       "blockName": "divi/text",
+       "attrs": {
+        "content": {
+         "innerContent": {
+          "desktop": {
+           "value": "<p>Launch der neuen Website mit modernem Design und verbesserter Benutzerführung.</p>"
+          }
+         }
+        },
+        "module": {
+         "advanced": {
+          "htmlAttributes": {
+           "desktop": {
+            "value": {
+             "class": "bioco-timeline-item-text"
+            }
+           }
+          }
+         }
+        },
+        "groupPreset": {
+         "content.decoration.bodyFont": {
+          "presetId": [
+           "bioco-eb12ecde8cc7b249"
+          ],
+          "groupName": "divi/font-body"
+         }
+        }
+       },
+       "innerBlocks": [],
+       "innerHTML": "",
+       "innerContent": [
+        "\n"
+       ]
+      }
+     ],
+     "innerHTML": "",
+     "innerContent": [
+      null,
+      null
+     ]
+    }
+   ],
+   "innerHTML": "",
+   "innerContent": [
+    null,
+    null
+   ]
+  }
+ ],
+ "innerHTML": "",
+ "innerContent": [
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null
+ ]
+}

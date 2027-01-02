@@ -51,21 +51,23 @@ def test_timeline_uses_native_responsive_controls_and_seeded_presets():
     assert len(rows) == 7
     for row in rows:
         assert row['attrs']['modulePreset'] == [preset('BIOCO Content Row')]
-        assert value(row, 'sizing')['maxWidth'] == '1040px'
-        assert value(row, 'sizing')['width'] == '100%'
+        assert value(row, 'sizing')['maxWidth'] == '1080px'
+        assert value(row, 'sizing')['width'] == '80%'
     for row in rows[1:]:
         assert value(row, 'layout')['display'] == 'grid'
         assert value(row, 'layout')['gridTemplateColumns'] == '120px minmax(0, 1fr)'
         for breakpoint in ('tablet', 'phone'):
             assert value(row, 'layout', breakpoint)['gridTemplateColumns'] == 'minmax(0, 1fr)'
             assert value(row, 'layout', breakpoint)['rowGap'] == '12px'
-        assert value(row, 'spacing')['margin']['bottom'] == '28px'
+        assert value(row, 'spacing')['margin']['bottom'] == '0px'
+        assert value(row, 'border', 'tablet')['styles']['left']['width'] == '2px'
         badge_col, content_col = row['innerBlocks']
-        assert value(badge_col, 'layout')['alignItems'] == 'flex-end'
+        assert value(badge_col, 'layout')['alignItems'] == 'flex-start'
         assert value(badge_col, 'layout', 'phone')['alignItems'] == 'flex-start'
         assert value(content_col, 'sizing')['minWidth'] == '0px'
-        assert value(content_col, 'spacing')['padding']['left'] == '20px'
+        assert value(content_col, 'spacing')['padding'] == {'bottom': '28px', 'left': '20px'}
         assert value(content_col, 'border')['styles']['left']['width'] == '2px'
+        assert value(content_col, 'border', 'tablet')['styles']['left']['width'] == '0px'
     # Retired theme classes must not override the saved Divi controls.
     assert not any('bioco-divi-timeline' in _class(b) for b in walk(tree))
 
@@ -224,10 +226,51 @@ def test_timeline_layout_no_overflow_and_editor_changes_work(browser_page, width
     else:
         assert abs(b['y'] - c['y']) <= 1
         assert c['x'] > b['x']
-        assert page.locator('#timeline_2013').bounding_box()['width'] == 1040
+        assert page.locator('#timeline_2013').bounding_box()['width'] == 1080
     page.keyboard.press('Tab')
     assert page.get_by_role('link', name='Mitmachen', exact=True).evaluate('(e)=>e===document.activeElement')
     assert page.get_by_role('link', name='Mitmachen', exact=True).evaluate('(e)=>getComputedStyle(e).outlineStyle') != 'none'
+
+
+def rail_segments(page):
+    """Vertical extent and x position of every visible left border in the timeline."""
+    return page.evaluate('''() => [...document.querySelectorAll('.bioco-timeline-item-row, .bioco-timeline-item-content')]
+        .filter(e => parseFloat(getComputedStyle(e).borderLeftWidth) > 0)
+        .map(e => { const r = e.getBoundingClientRect(); return {x: r.x, top: r.top, bottom: r.bottom}; })''')
+
+
+@pytest.mark.parametrize('width', [390, 768, 1440])
+def test_timeline_shares_the_page_edge_and_has_one_unbroken_rail(browser_page, width):
+    page = browser_page
+    tree = _compose(timeline())
+    # The rail and spacing must not depend on which entry is first or last.
+    tree['innerBlocks'].insert(2, copy.deepcopy(tree['innerBlocks'][-1]))
+    tree['innerBlocks'][3:5] = reversed(tree['innerBlocks'][3:5])
+    install(page, tree, width)
+    assert page.evaluate('document.documentElement.scrollWidth') == width
+    # Neighbouring sections: 80% of the section, at most 1080px, 6vw padding on phones.
+    inner = width - (2 * .06 * width if width <= 767 else 0)
+    row_width = min(inner * .8, 1080)
+    edge = (width - row_width) / 2
+    boxes = page.locator('.et_pb_row').evaluate_all('(rows) => rows.map(r => [r.getBoundingClientRect().x, r.getBoundingClientRect().width])')
+    for x, w in boxes:
+        assert abs(x - edge) < 1 and abs(w - row_width) < 1
+    rail = rail_segments(page)
+    assert len(rail) == 7
+    assert len({round(s['x'], 1) for s in rail}) == 1
+    for above, below in zip(rail, rail[1:]):
+        assert abs(above['bottom'] - below['top']) < 1
+    if width == 1440:
+        badges = page.locator('.bioco-timeline-badge').evaluate_all('(b) => b.map(e => e.getBoundingClientRect().x)')
+        assert all(abs(x - edge) < 1 for x in badges)
+
+
+@pytest.mark.parametrize('width', [390, 1440])
+def test_entries_with_only_a_year_do_not_touch(browser_page, width):
+    tree = _compose({'block': 'timeline', 'values': {'items': [{'year_eyebrow': '2013'}, {'year_eyebrow': '2014'}]}})
+    install(browser_page, tree, width)
+    first, second = (b.bounding_box() for b in browser_page.locator('.bioco-timeline-badge').all())
+    assert second['y'] - first['y'] - first['height'] >= 28
 
 
 def install_saved_divi_timeline(page, width, before_fix=False):

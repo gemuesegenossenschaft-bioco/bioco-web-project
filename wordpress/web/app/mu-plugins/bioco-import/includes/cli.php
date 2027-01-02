@@ -222,6 +222,120 @@ class Bioco_Import_CLI_Command {
     }
 
     /**
+     * Stellt eine gespeicherte Timeline auf das aktuelle Import-Layout um.
+     *
+     * Geschrieben wird nur, wenn der Abschnitt samt Texten und alles, was er aus
+     * Presets und Variablen erbt, exakt einem bekannten Fingerabdruck entspricht
+     * (bioco_import_timeline_fingerprints()). Jede Abweichung bricht für die ganze
+     * Seite ab. Dann die Timeline von Hand in Divi umstellen oder den Stand mit
+     * --dump prüfen und seine Fingerabdrücke per Pull Request aufnehmen.
+     *
+     * ## OPTIONS
+     *
+     * --post=<id>
+     * : Die Seite, auch eine unveröffentlichte Testkopie.
+     *
+     * [--dry-run]
+     * : Nur prüfen und Fingerabdrücke ausgeben. Das ist der Standard.
+     *
+     * [--dump]
+     * : Zusätzlich den verglichenen Stand als JSON ausgeben. Nicht mit --apply.
+     *
+     * [--apply]
+     * : Alten Stand als Revision sichern, geschützt gegen gleichzeitige Änderungen
+     * speichern und danach Divis CSS-Cache genau dieser Seite leeren. Braucht
+     * --user=<Login> mit Bearbeitungsrecht für die Seite, am besten Administrator,
+     * und aktive Revisionen. Währenddessen nicht in Divi arbeiten: Neu angelegte
+     * Variablen-Modi bemerkt der Befehl nicht. Auf einer schon umgestellten Seite
+     * wird nur der Cache geleert.
+     *
+     * [--restore=<revision>]
+     * : Den alten Inhalt aus der Revision zurückholen, deren Nummer --apply genannt
+     * hat. Geht nur, solange Inhalt, Titel und Auszug seit der Umstellung unverändert
+     * sind, sonst bricht der Befehl ab. Leert danach den CSS-Cache der Seite und braucht
+     * dasselbe --user. Schreibt sofort, mit --dry-run nur prüfen. Nicht mit --apply oder --dump.
+     *
+     * ## EXAMPLES
+     *
+     *     wp bioco timeline-layout --post=34 --apply --user=<Login>
+     *     wp bioco timeline-layout --post=34 --restore=<Revision> --user=<Login>
+     *
+     * @subcommand timeline-layout
+     * @when after_wp_load
+     */
+    public function timeline_layout($args, $assoc_args) {
+        $apply = !empty($assoc_args['apply']);
+        if ($apply && (!empty($assoc_args['dry-run']) || !empty($assoc_args['dump']))) WP_CLI::error('--apply lässt sich nicht mit --dry-run oder --dump verbinden.');
+        $restore = array_key_exists('restore', $assoc_args);
+        if ($restore && ($apply || !empty($assoc_args['dump']))) WP_CLI::error('--restore lässt sich nicht mit --apply oder --dump verbinden.');
+        $revision = $assoc_args['restore'] ?? '';
+        if ($restore && (!is_string($revision) || !ctype_digit($revision) || (int) $revision < 1)) WP_CLI::error('--restore braucht die Nummer der Revision.');
+        $id = (string) ($assoc_args['post'] ?? '');
+        if (!ctype_digit($id) || (int) $id < 1) WP_CLI::error('--post must be a positive numeric page ID.');
+        $post = get_post((int) $id);
+        if (!$post || $post->post_type !== 'page') WP_CLI::error('--post must identify a page.');
+        if ($post->post_status === 'trash') WP_CLI::error('The page is in the trash.');
+        $write = $apply || ($restore && empty($assoc_args['dry-run']));
+        $done = $restore ? 'zurückgestellt' : 'umgestellt';
+        $problems = $options = [];
+        try {
+            if ($write) bioco_import_divi_cache_check((int) $post->ID);
+            if ($restore) {
+                $revision = (int) $revision;
+                $former = $content = bioco_import_native_revision_content($revision, (int) $post->ID);
+                $written = bioco_import_timeline_written($former);
+                if ($written === null) throw new RuntimeException('Revision ' . $revision . ' enthält keinen bekannten alten Stand der Timeline. Nichts geändert.');
+                $change = $post->post_content !== $former;
+                if ($change && ($post->post_content !== $written || !bioco_import_native_is_kept($revision, (int) $post->ID, $former))) {
+                    throw new RuntimeException('Die Seite wurde seit der Umstellung geändert, der Rückweg würde das überschreiben. Nichts geändert. Von Hand in Divi anpassen.');
+                }
+            } else {
+                // Read the stored presets first: the save then proves they are still the checked ones.
+                $options = Bioco_Divi_Foundation::timeline_preset_options();
+                $plan = bioco_import_timeline_plan($post->post_content, ['Bioco_Divi_Foundation', 'timeline_presets']);
+                foreach ($plan['fingerprints'] as $name => $fingerprint) WP_CLI::log($name . ': ' . $fingerprint);
+                if (!empty($assoc_args['dump'])) WP_CLI::log($plan['dump']);
+                if ($plan['state'] === null) throw new RuntimeException('Unbekannter Stand der Timeline, nichts geändert. Von Hand in Divi umstellen oder den Fingerabdruck neu aufnehmen.');
+                $change = $plan['state'] === 'former';
+                if ($change && Bioco_Divi_Foundation::timeline_modes()) throw new RuntimeException('In Divi sind Variablen-Modi oder -Gruppen eingerichtet. Ihre gleichzeitige Änderung lässt sich beim Speichern nicht ausschliessen. Von Hand in Divi umstellen.');
+                if ($change && !wp_revisions_enabled($post)) throw new RuntimeException('Revisionen sind für diese Seite ausgeschaltet, der alte Stand ginge verloren. Nichts geändert.');
+                $former = $post->post_content;
+                $content = $plan['content'];
+                if ($change && $write) {
+                    $revision = bioco_import_native_revision($post);
+                    WP_CLI::log('Alter Stand gesichert als Revision ' . $revision . '.');
+                }
+            }
+            if ($change && $write) {
+                try { bioco_import_native_update($post, $content, $options, $revision, $former); }
+                catch (Throwable $error) {
+                    // A hook can fail after the database has already saved the page.
+                    $saved = bioco_import_native_written((int) $post->ID, $content);
+                    if ($saved === null) throw new RuntimeException($error->getMessage() . ' Ob die Seite ' . $done . ' ist, liess sich nicht feststellen. Die Revision ' . $revision . ' bleibt erhalten.');
+                    if (!$saved) {
+                        // Drop the backup only if no row was written and the page still holds its content.
+                        $spare = !$restore && $error->getCode() === BIOCO_IMPORT_NOT_WRITTEN && bioco_import_native_written((int) $post->ID, $former) === true;
+                        $note = $spare ? bioco_import_native_revision_discard($revision) : ($restore ? '' : ' Die Revision ' . $revision . ' bleibt erhalten.');
+                        throw new RuntimeException($error->getMessage() . $note);
+                    }
+                    $problems[] = $error->getMessage();
+                }
+            }
+        } catch (Throwable $error) { WP_CLI::error($post->post_name . ': ' . $error->getMessage()); }
+        if ($write) {
+            // The page is saved from here on, so every later problem has to say so.
+            try { clean_post_cache((int) $post->ID); }
+            catch (Throwable $error) { $problems[] = $error->getMessage(); }
+            try { bioco_import_divi_cache_clear((int) $post->ID); }
+            catch (Throwable $error) { $problems[] = $error->getMessage(); }
+            if ($problems) WP_CLI::error($post->post_name . ': Die Seite ist ' . $done . ', aber danach gab es Probleme: ' . implode(' ', $problems) . ' Befehl erneut ausführen oder das statische CSS in den Divi-Optionen leeren.');
+            WP_CLI::log('Divi-CSS-Cache der Seite geleert.');
+        }
+        if (!$change) WP_CLI::success('unchanged ' . $post->ID . ': bereits ' . $done . '.');
+        else WP_CLI::success(($write ? '' : 'would-') . ($restore ? 'restore' : 'convert') . ($write ? ($restore ? 'd ' : 'ed ') : ' ') . $post->ID . '.');
+    }
+
+    /**
      * Assign the verified native event body without changing event records.
      *
      * ## OPTIONS
