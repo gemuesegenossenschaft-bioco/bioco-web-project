@@ -8,6 +8,7 @@
     "tests/test_wordpress_staging_lease.py",
     "tests/test_wordpress_web_opcache.py",
     "tests/test_wordpress_docs_release.py",
+    "tests/test_wordpress_docs_bundle.py",
     "tests/test_wordpress_release_marker_rebaseline.py",
     "tests/test_wordpress_editorial_fingerprint.py",
     "tests/test_wordpress_release_preflight_coverage.py",

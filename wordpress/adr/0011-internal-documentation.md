@@ -78,7 +78,7 @@ follow.
   older versions and other pages may show it. Administrators delete under «Dokumentation >
   Dateien», which names the pages that use a file. Older versions then lose it too. If a file
   cannot be removed from disk, its record stays and the deletion can be repeated.
-- **Seams.** `bioco_docs_store_file()` adds a file (#357) and returns the same number when called
+- **Seams.** `bioco_docs_store_file()` adds a file and returns the same number when called
   twice. `bioco_docs_file_url()` builds every address. Pages and versions store file addresses
   without a host, as `/dokumentation/datei/<number>/`. The reading view turns them into the
   current address, so pages survive a new host (#358), its removal and a move of the website.

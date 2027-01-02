@@ -19,6 +19,8 @@ from wordpress_staging_lease import run_guarded, staging_lease
 
 
 SITE = 'https://staging.bioco.ch'
+# Steps of a first installation from its first write on; 'lease' still precedes it.
+INSTALLING = ('code-and-runtime', 'final-verification', 'release-marker')
 
 
 class Staging(Installation):
@@ -66,12 +68,65 @@ class Staging(Installation):
                     + '; mv ' + shlex.quote(temporary) + ' ' + shlex.quote(path),
                     input_text=json.dumps(self.evidence, separators=(',', ':')) + '\n')
 
+    def backup_dir(self):
+        backup = os.environ.get('BIOCO_RELEASE_BACKUP_DIR', str(Path(self.root).parent / 'backups/wordpress-staging'))
+        if (not re.fullmatch(r'/[A-Za-z0-9._/-]+', backup) or '..' in Path(backup).parts
+                or Path(backup).is_relative_to(Path(self.root))):
+            raise ValueError('Backup path must be private and outside WordPress.')
+        return backup.rstrip('/')
+
+    def require_unfinished_attempt(self, installed):
+        """Prove from the private receipts that a failed release installed exactly these bytes."""
+        commit = self.args.resume_installed
+        # Receipts are private: never let a failing read print them into the log.
+        text = run_guarded(self.ssh + ['set -eu; cd ' + shlex.quote(self.backup_dir() + '/receipts')
+                                       + ' 2>/dev/null || exit 0; for file in *-' + commit + '-*.json; do '
+                                       'if [ -f "$file" ]; then cat "$file"; echo; fi; done'],
+                           env=self.env, cwd=ROOT, lease=self.lease, private_label='read attempt receipts')
+        statuses = set()
+        for line in text.splitlines():
+            try:
+                receipt = json.loads(line)
+            except ValueError:
+                continue  # A damaged receipt proves nothing.
+            if (not isinstance(receipt, dict) or not isinstance(receipt.get('previous_marker'), dict)
+                    or (receipt.get('commit'), receipt.get('previous'), receipt.get('site'), receipt.get('mode'),
+                        receipt['previous_marker'].get('commit'))
+                    != (commit, self.args.expected_baseline, SITE, 'apply', self.args.expected_baseline)):
+                continue
+            status, recorded = receipt.get('status'), receipt.get('installed_manifest')
+            if status == 'running':
+                # Never updated after the lease was acquired: still the code from before the installation.
+                started = recorded != installed
+            else:
+                # Without the look at the code after the failure, `recorded` may be from before or after
+                # the installation. The caller has already matched the installed code to this commit.
+                started = (receipt.get('step') in INSTALLING
+                           and ('installed_manifest_error' in receipt or recorded == installed))
+            if status == 'success' or status in ('failed', 'running') and isinstance(recorded, dict) and started:
+                statuses.add(status)
+        if not statuses or 'success' in statuses:
+            raise ValueError('No receipt of an unsuccessful staging attempt that installed ' + commit
+                             + ' over the accepted baseline.')
+
     def execute(self, temporary):
         package = package_module()
         package.clean_candidate(self.args.commit)
         if git('rev-parse', 'refs/remotes/origin/wordpress') != self.args.commit:
             raise ValueError('Candidate is not the accepted origin/wordpress tip; fetch and coordinate first.')
         git('merge-base', '--is-ancestor', self.args.expected_baseline, self.args.commit)
+        resume = self.args.resume_installed
+        if resume is not None:
+            self.evidence['resume_installed'] = resume
+            try:
+                git('merge-base', '--is-ancestor', self.args.expected_baseline, resume)
+                git('merge-base', '--is-ancestor', resume, self.args.commit)
+                between = resume != self.args.expected_baseline
+            except subprocess.CalledProcessError:
+                between = False
+            if not between:
+                raise ValueError('The commit to resume must come after the accepted baseline '
+                                 'and be the candidate or its ancestor.')
         self.integration_tip()
         self.identity()
         previous = self.marker()
@@ -81,7 +136,14 @@ class Staging(Installation):
         self.evidence['candidate_manifest'] = candidate
         observed = self.manifest()
         repeat = previous.get('commit') == self.args.commit
-        if (previous.get('commit') != self.args.expected_baseline and not repeat
+        if resume is not None:
+            if previous.get('commit') != self.args.expected_baseline:
+                raise ValueError('Cannot resume: the staging marker does not name the accepted baseline.')
+            if observed != installed_paths(package.file_manifest(owned_files(resume))):
+                raise ValueError('Installed staging code is not exactly the commit to resume; '
+                                 'partial or unknown code needs a review.')
+            self.require_unfinished_attempt(observed)
+        elif (previous.get('commit') != self.args.expected_baseline and not repeat
                 or observed != (candidate if repeat else baseline)):
             raise ValueError('Staging marker or installed bytes differ from the accepted baseline.')
         directory = temporary / 'package'
@@ -101,7 +163,8 @@ class Staging(Installation):
                        or previous.get('verify') != 'passed' or previous.get('smoke') != 'passed'):
             raise ValueError('Repeat invocation does not match a verified staging receipt.')
         self.evidence['compatibility'] = self.compatibility()
-        print(json.dumps({'mode': self.evidence['mode'], 'site': SITE, 'commit': self.args.commit,
+        print(json.dumps({**({} if resume is None else {'resume_installed': resume}),
+                          'mode': self.evidence['mode'], 'site': SITE, 'commit': self.args.commit,
                           'expected_baseline': self.args.expected_baseline,
                           'package_sha256': receipt['package_sha256'], 'validation': trust,
                           'owned_changed': sorted(set(baseline) ^ set(candidate) |
@@ -111,10 +174,7 @@ class Staging(Installation):
             self.evidence.update(status='dry-run', installed_manifest=observed)
             print('release-dry-run-complete remote-mutations=0')
             return
-        backup = os.environ.get('BIOCO_RELEASE_BACKUP_DIR', str(Path(self.root).parent / 'backups/wordpress-staging'))
-        if (not re.fullmatch(r'/[A-Za-z0-9._/-]+', backup) or '..' in Path(backup).parts
-                or Path(backup).is_relative_to(Path(self.root))):
-            raise ValueError('Backup path must be private and outside WordPress.')
+        backup = self.backup_dir()
         self.env['BIOCO_RELEASE_BACKUP_DIR'] = backup
         # verify() checked every member against Git. The private directory is
         # not caller supplied and is never shared between concurrent releases.
@@ -131,7 +191,9 @@ class Staging(Installation):
                 raise ValueError('Staging baseline changed while acquiring the server lease.')
             if self.compatibility() != self.evidence['compatibility']:
                 raise ValueError('Staging compatibility changed while acquiring the server lease.')
-            self.receipt_path = backup.rstrip('/') + '/receipts/' + self.evidence['attempt_id'] + '.json'
+            if resume is not None:
+                self.require_unfinished_attempt(observed)
+            self.receipt_path = backup + '/receipts/' + self.evidence['attempt_id'] + '.json'
             self.evidence.update(remote_receipt=self.receipt_path, status='running', installed_manifest=observed)
             self.persist_receipt()
             before = self.fingerprint()
@@ -156,7 +218,7 @@ class Staging(Installation):
                 marker = {key: self.evidence[key] for key in ('commit', 'previous', 'timestamp', 'site',
                           'package_sha256', 'validation_identity', 'validation', 'compatibility',
                           'editorial_fingerprint', 'manifest', 'verify', 'smoke')}
-                marker['backup'] = backup.rstrip('/') + '/' + self.evidence['timestamp'] + '-' + self.args.commit + '.sql'
+                marker['backup'] = backup + '/' + self.evidence['timestamp'] + '-' + self.args.commit + '.sql'
                 marker['receipt'] = self.receipt_path
                 self.evidence['step'] = 'release-marker'
                 self.publish_marker(marker)
@@ -170,12 +232,17 @@ def main():
     parser.add_argument('--commit', required=True)
     parser.add_argument('--expected-baseline', required=True)
     parser.add_argument('--package-run-id', type=int)
+    parser.add_argument('--resume-installed', metavar='SHA',
+                        help='Commit whose interrupted release left its complete code installed; '
+                             'the full release of --commit then runs over it.')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     if os.environ.get('BIOCO_RELEASE_URL', SITE).rstrip('/') != SITE:
         raise ValueError('Release requires the fixed staging identity ' + SITE)
     if not SHA.fullmatch(args.commit) or not SHA.fullmatch(args.expected_baseline):
         raise ValueError('Candidate and expected baseline must be full lowercase Git SHAs.')
+    if args.resume_installed is not None and not SHA.fullmatch(args.resume_installed):
+        raise ValueError('The commit to resume must be a full lowercase Git SHA.')
     # Outside the failure handling below, which reads the installed code over SSH.
     require_programs()
     stage = Staging(args)
