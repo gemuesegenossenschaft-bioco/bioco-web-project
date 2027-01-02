@@ -88,6 +88,43 @@ def test_staging_accepts_a_baseline_without_the_new_plugin(first_release):
     assert 'bioco-docs main file is present' in result.stdout
 
 
+@pytest.mark.parametrize('first_release', ['new', 'earlier'], ids=['plugin-is-new', 'own-host-is-new'], indirect=True)
+def test_staging_resumes_the_real_files_and_leaves_the_front_controller_alone(first_release):
+    """An interrupted first release (#284). The document root of the own host is set up by hand (ADR 0013)."""
+    repo, baseline, _, env, host = first_release
+    shutil.rmtree(repo / DOCS)
+    for source in (DOCS, 'wordpress/deploy/docs-host'):
+        shutil.copytree(ROOT / source, repo / source)
+    shutil.copy2(ROOT / LOADER, repo / LOADER)
+    candidate = commit(repo, 'candidate with the real files')
+    for ref in ('refs/remotes/origin/wordpress', 'refs/heads/wordpress'):
+        git(repo, 'update-ref', ref, candidate)
+    by_hand = host / 'docs-host/index.php'
+    by_hand.parent.mkdir()
+    by_hand.write_text('set up by hand')
+    failed = stage(repo, baseline, candidate, env | {'BIOCO_RELEASE_WEB_OPCACHE_COMMAND': shutil.which('false')}, '--apply')
+    assert failed.returncode != 0 and json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+    included = Path(env['BIOCO_WP_CONTENT']) / 'mu-plugins/bioco-docs/includes/host.php'
+    content = included.read_bytes()
+    included.unlink()
+    refused = stage(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert refused.returncode != 0 and 'not exactly the commit to resume' in refused.stderr
+    included.write_bytes(content)
+
+    result = stage(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    marker = json.loads((host / 'marker.json').read_text())
+    assert (marker['commit'], marker['previous']) == (candidate, baseline)
+    files = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+    assert files(included.parents[1]) == files(repo / DOCS)
+    recorded = json.loads(Path(marker['receipt']).read_text())['installed_manifest']
+    assert {name for name in recorded if 'bioco-docs/' in name} == {
+        'mu-plugins/bioco-docs/' + name for name in files(repo / DOCS)}
+    assert not [name for name in [*recorded, *installed(host)] if 'docs-host' in name]
+    assert files(by_hand.parent) == {'index.php': b'set up by hand'}
+
+
 def test_staging_refuses_unexpected_files_of_the_new_plugin(first_release):
     repo, baseline, candidate, env, _ = first_release
     leftover = Path(env['BIOCO_WP_CONTENT']) / 'mu-plugins/bioco-docs/leftover.php'

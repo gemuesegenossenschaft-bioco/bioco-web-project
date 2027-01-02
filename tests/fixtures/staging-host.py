@@ -77,6 +77,8 @@ if mode == 'ssh':
         os.environ['BIOCO_TEST_LEASE_OWNER'] = str(os.getpid())
         if os.environ.get('TEST_CHANGE_BASELINE'):
             (host / 'marker.json').write_text(json.dumps({'commit': 'b' * 40}))
+        if os.environ.get('TEST_ON_LOCK'):
+            subprocess.run(['sh', '-c', os.environ['TEST_ON_LOCK']], cwd=host, check=True)
         if os.environ.get('TEST_MOVE_INTEGRATION'):
             repo = str(host.parent / 'repo')
             baseline = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD^'], text=True).strip()
