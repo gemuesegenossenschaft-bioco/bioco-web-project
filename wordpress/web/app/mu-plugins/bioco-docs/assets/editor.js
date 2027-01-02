@@ -4,6 +4,13 @@
     var el = wp.element.createElement;
     var c = wp.components;
 
+    /* A page that does not exist yet stays selected, so saving does not lose it. */
+    function successors(current, id) {
+        var options = [{ value: '', label: 'Keine' }].concat(docs.pages.filter(function (page) { return page.id !== id; }));
+        var known = options.some(function (option) { return option.value === (current || ''); });
+        return known ? options : options.concat({ value: current, label: current + ' (fehlt noch)' });
+    }
+
     function Panel() {
         var post = wp.data.useSelect(function (select) {
             var editor = select('core/editor');
@@ -37,6 +44,12 @@
                 label: 'Im Archiv', help: archived ? 'Archiviert seit ' + archived.split('-').reverse().join('.') + '.' : 'Für veraltete Seiten.',
                 checked: archived !== '', onChange: function (on) { set('archived', on ? docs.today : ''); },
                 __nextHasNoMarginBottom: true
+            }),
+            archived !== '' && el(c.SelectControl, {
+                label: 'Nachfolgeseite', help: 'Der Hinweis auf der archivierten Seite führt dorthin.',
+                value: meta._bioco_doc_successor || '', onChange: function (value) { set('successor', value); },
+                options: successors(meta._bioco_doc_successor, post.id),
+                __next40pxDefaultSize: true, __nextHasNoMarginBottom: true
             }),
             !post.isNew && el(c.ExternalLink, { href: docs.readUrl + post.id }, 'Seite lesen')
         );

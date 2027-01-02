@@ -30,7 +30,7 @@ Immediately before apply, recheck holds, owner, target identity, candidate, acce
 
 ## Preserve edits through failure
 
-Production restores the previous code itself when a release fails after installation started; the run still ends with an error. Read its last lines: failed step, rollback result, installed code, marker and next step. Report a completed automatic rollback as a failed release with the previous code live. Do not cancel a running production release: GitHub leaves about 10 seconds, which is usually too short for the rollback. Staging has no automatic rollback.
+Production restores the previous code itself when a release fails after installation started; the run still ends with an error. Read its last lines: failed step, rollback result, installed code, marker and next step. Report a completed automatic rollback as a failed release with the previous code live. Do not cancel a running production release: GitHub leaves about 10 seconds, which is usually too short for the rollback. Staging has no automatic rollback; `--resume-installed` (ADR 0009) only finishes an interrupted staging release whose complete code is installed.
 
 If the rollback failed, the lease was lost or staging failed, retain logs and inspect the failed step, actual manifest and last successful marker. Report partial code state accurately; do not label a copied candidate as released. Prepare a rollback by hand, with its own approval, from the actual candidate/baseline files through the canonical code-only path. Preserve later registrations, signups and editorial edits. A database backup is recovery evidence, not permission to restore it.
 

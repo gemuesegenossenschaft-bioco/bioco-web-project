@@ -6,6 +6,7 @@ the security decision and skipped-test decision execute their real CI code.
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,13 +33,14 @@ def test_pr_workflow_runs_on_every_wordpress_pr_without_credentials():
     assert "github.event.pull_request.number" in config["concurrency"]["group"]
     assert config["concurrency"]["cancel-in-progress"] == "true"
     assert {job["name"] for job in config["jobs"].values()} == {
-        "WordPress tests", "WordPress PHP and shell lint",
+        "WordPress tests", "WordPress test part ${{ matrix.part }}", "WordPress PHP and shell lint",
         "WordPress generation and conformance",
     }
-    for job in config["jobs"].values():
+    for name, job in config["jobs"].items():
         assert "environment" not in job
         assert "permissions" not in job
-        assert "if" not in job
+        assert "continue-on-error" not in job
+        assert job.get("if") == ("${{ always() }}" if name == "tests" else None)
         for step in job["steps"]:
             assert step.get("continue-on-error", "false") == "false"
             if "uses" in step:
@@ -53,32 +55,208 @@ def test_pr_workflow_runs_on_every_wordpress_pr_without_credentials():
 
 
 def test_pr_tests_install_release_dependencies_and_keep_failure_evidence():
-    job = workflow("validate-wordpress-pr.yml")["jobs"]["tests"]
+    job = workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]
     steps = job["steps"]
     commands = "\n".join(step.get("run", "") for step in steps)
     assert "--require-hashes -r .github/workflows/requirements-ci.txt" in commands
     assert "playwright install --with-deps chromium" in commands
     assert "apt-get install -y apache2" in commands
-    assert "python3 -m pytest tests -q --junitxml=output/pr-gates/pytest.xml" in commands
+    suite = next(step for step in steps if step.get("name") == "Run this part of the full suite")
+    assert 'python3 -m pytest tests -q --part="$PART" ' in suite["run"]
+    assert "--junitxml=output/pr-gates/pytest.xml" in suite["run"]
+    assert suite["env"] == {"PART": "${{ strategy.job-index }}/${{ strategy.job-total }}"}
+    assert job["strategy"]["fail-fast"] == "false"
+    assert set(job["strategy"]["matrix"]) == {"part"}
     assert job["env"]["BIOCO_APACHE_TESTS"] == "1"
     assert job["env"]["BIOCO_BUTTON_BROWSER_TESTS"] == "1"
     assert any(step.get("with", {}).get("php-version") == "8.2" for step in steps)
     assert any(step.get("with", {}).get("extensions") == "dom" for step in steps)
     forms = next(step for step in steps if step.get("name") == "Run isolated form browsers")
     assert forms["env"]["BIOCO_FORMS_BROWSER_TESTS"] == "1"
-    assert forms["if"] == "${{ !cancelled() }}"
+    assert forms["if"] == "${{ !cancelled() && strategy.job-index == 0 }}"
     policy = json.loads((WORKFLOWS / "wordpress-required-tests.json").read_text())
     for node in policy["operator_only_nodes"]:
         assert f"--deselect={node}" in forms["run"]
-    guard = next(step for step in steps if step.get("name") == "Reject skipped required coverage")
-    assert guard["if"] == "${{ !cancelled() }}"
-    assert "check-required-tests.py" in guard["run"]
-    assert "pytest.xml" in guard["run"] and "forms.xml" in guard["run"]
-    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    report, upload = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+    assert report["if"] == "${{ !cancelled() }}"
+    assert report["with"]["path"] == "output/pr-gates/*.xml"
+    assert report["with"]["if-no-files-found"] == "error"
+    assert report["with"]["name"] == "wordpress-test-report-${{ strategy.job-index }}-${{ github.run_attempt }}"
     assert upload["if"] == "${{ failure() }}"
     assert upload["with"]["path"] == "output/"
     assert upload["with"]["retention-days"] == "14"
     assert "github.event.pull_request.head.sha" in upload["with"]["name"]
+
+
+def test_required_check_needs_every_part_and_the_combined_reports():
+    jobs = workflow("validate-wordpress-pr.yml")["jobs"]
+    job = jobs["tests"]
+    assert job["needs"] == "test-parts"
+    gate = job["steps"][0]
+    assert gate["env"] == {"RESULT": "${{ needs.test-parts.result }}"}
+    assert "if" not in gate
+    for result in ("success", "failure", "cancelled", "skipped", ""):
+        run = subprocess.run(["bash", "-eo", "pipefail", "-c", gate["run"]],
+                             env=os.environ | {"RESULT": result}, capture_output=True)
+        assert (run.returncode == 0) == (result == "success"), result
+    download = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
+    assert download["with"] == {"pattern": "wordpress-test-report-*", "path": "output/reports"}
+    guard = job["steps"][-1]
+    assert guard["if"] == "${{ !cancelled() }}"
+    assert "check-test-parts.py output/reports > output/reports.txt" in guard["run"]
+    assert 'check-required-tests.py "${reports[@]}"' in guard["run"]
+
+
+def collect(root, *args):
+    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "tests", "--collect-only", "-q",
+                             "-p", "no:cacheprovider", *args], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [line for line in result.stdout.splitlines() if "::" in line]
+
+
+def assert_parts_are_the_suite(root, total):
+    # Separate processes, as on the runners: a test whose name changes between runs would show up here.
+    parts = [collect(root, f"--part={index}/{total}") for index in range(total)]
+    suite = collect(root)
+    assert len(set(suite)) == len(suite)
+    assert sorted(sum(parts, [])) == sorted(suite)
+    return suite
+
+
+def test_parts_together_are_exactly_the_full_suite():
+    matrix = workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]["strategy"]["matrix"]
+    assert_parts_are_the_suite(ROOT, len(matrix["part"]))
+
+
+def small_suite(root):
+    (root / "tests/nested").mkdir(parents=True)
+    shutil.copy2(ROOT / "tests/conftest.py", root / "tests")
+    for name in ("test_plain.py", "nested/test_deep.py", "suffix_test.py"):
+        (root / "tests" / name).write_text(
+            "import pytest\n@pytest.mark.parametrize('n', range(8))\ndef test_case(n):\n    assert n < 8\n")
+
+
+def test_every_file_pytest_finds_joins_a_part(tmp_path):
+    small_suite(tmp_path)
+    assert {node.split("::")[0] for node in assert_parts_are_the_suite(tmp_path, 2)} == {
+        "tests/test_plain.py", "tests/nested/test_deep.py", "tests/suffix_test.py"}
+
+
+@pytest.fixture
+def part_reports(tmp_path):
+    """The reports of a real two-part run, laid out as the summary job downloads them."""
+    small_suite(tmp_path)
+    for index in range(2):
+        folder = tmp_path / f"reports/wordpress-test-report-{index}-1"
+        folder.mkdir(parents=True)
+        subprocess.run([sys.executable, "-B", "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider",
+                        f"--part={index}/2", f"--junitxml={folder / 'pytest.xml'}"],
+                       cwd=tmp_path, check=True, capture_output=True)
+    write_report(tmp_path / "reports/wordpress-test-report-0-1/forms.xml", [("test_forms", "test_ok", "passed")])
+    return tmp_path / "reports"
+
+
+def check_parts(reports):
+    return subprocess.run([sys.executable, str(WORKFLOWS / "check-test-parts.py"), str(reports)],
+                          capture_output=True, text=True)
+
+
+def edit_report(path, change):
+    tree = ET.parse(path)
+    change(next(tree.iter("testsuite")))
+    tree.write(path)
+
+
+def set_property(name, value):
+    return lambda suite: suite.find(f"properties/property[@name='{name}']").set("value", value)
+
+
+def fail_first(kind):
+    return lambda suite: ET.SubElement(suite.find("testcase"), kind)
+
+
+def drop_cases(count):
+    def change(suite):
+        for case in suite.findall("testcase")[:count]:
+            suite.remove(case)
+    return change
+
+
+def rename_to_second(suite):
+    cases = suite.findall("testcase")
+    cases[0].attrib.update(cases[1].attrib)
+
+
+def test_complete_parts_are_accepted_and_listed(part_reports):
+    result = check_parts(part_reports)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [str(part_reports / name) for name in (
+        "wordpress-test-report-0-1/pytest.xml", "wordpress-test-report-0-1/forms.xml",
+        "wordpress-test-report-1-1/pytest.xml")]
+
+
+def test_newest_attempt_of_each_part_decides(part_reports):
+    first = part_reports / "wordpress-test-report-1-1"
+    for attempt in (2, 10):
+        shutil.copytree(first, part_reports / f"wordpress-test-report-1-{attempt}")
+    edit_report(first / "pytest.xml", fail_first("failure"))
+    edit_report(part_reports / "wordpress-test-report-1-2/pytest.xml", fail_first("failure"))
+    result = check_parts(part_reports)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "wordpress-test-report-1-10/pytest.xml" in result.stdout
+    assert "report-1-1/" not in result.stdout and "report-1-2/" not in result.stdout
+    edit_report(part_reports / "wordpress-test-report-1-10/pytest.xml", fail_first("error"))
+    assert check_parts(part_reports).returncode == 1
+
+
+@pytest.mark.parametrize("change,reason", [
+    (fail_first("failure"), "failed test"),
+    (fail_first("error"), "failed test"),
+    (drop_cases(None), "no test cases"),
+    (drop_cases(1), "reported"),
+    (rename_to_second, "more than once"),
+    (set_property("collection", "0" * 64), "different"),
+    (set_property("collected", "25"), "different"),
+    (set_property("part", "0/2"), "names itself"),
+    (set_property("part", "1/3"), "different"),
+    (lambda suite: suite.remove(suite.find("properties")), "no part record"),
+])
+def test_incomplete_or_contradicting_part_fails(part_reports, change, reason):
+    edit_report(part_reports / "wordpress-test-report-1-1/pytest.xml", change)
+    result = check_parts(part_reports)
+    assert result.returncode == 1
+    assert reason in result.stderr
+
+
+@pytest.mark.parametrize("name", [
+    "wordpress-test-report-0-1", "wordpress-test-report-1-1",
+    "wordpress-test-report-1-1/pytest.xml", "wordpress-test-report-0-1/forms.xml",
+])
+def test_missing_part_or_report_fails(part_reports, name):
+    path = part_reports / name
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    result = check_parts(part_reports)
+    assert result.returncode == 1
+    assert "missing" in result.stderr
+
+
+def test_failed_or_empty_forms_report_fails(part_reports):
+    forms = part_reports / "wordpress-test-report-0-1/forms.xml"
+    for status, rows in (("failed test", [("test_forms", "test_ok", "failure")]), ("no test cases", [])):
+        write_report(forms, rows)
+        result = check_parts(part_reports)
+        assert result.returncode == 1 and status in result.stderr
+
+
+def test_no_reports_at_all_fail(tmp_path):
+    assert check_parts(tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("part", ["4/4", "1", "x/4", "-1/4", "0/0", ""])
+def test_invalid_part_stops_instead_of_running_nothing(part):
+    result = subprocess.run([sys.executable, "-B", "-m", "pytest", "tests/test_wordpress_catalog.py", "--collect-only",
+                             "-p", "no:cacheprovider", f"--part={part}"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
 
 
 def test_workflow_lint_steps_parse_as_bash_and_fail_on_bad_php(tmp_path):
@@ -435,7 +613,7 @@ def test_case_removed_from_a_parameter_list_is_missing_in_the_gate(tmp_path):
 
 def test_pull_request_checkout_contains_the_base_commit():
     """The guard compares its exception list with the first parent of the merge commit."""
-    steps = workflow("validate-wordpress-pr.yml")["jobs"]["tests"]["steps"]
+    steps = workflow("validate-wordpress-pr.yml")["jobs"]["test-parts"]["steps"]
     assert int(steps[0]["with"]["fetch-depth"]) == 2
 
 

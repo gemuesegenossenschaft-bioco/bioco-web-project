@@ -17,7 +17,8 @@ jobs:
     if: github.ref == 'refs/heads/wordpress'
     # Playwright 1.58.0 unterstützt Ubuntu 26.04 nicht; Pin aufheben, sobald Playwright angehoben ist.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Ganze Testsuite am Stück, am 01.01.2027 schon 25 Minuten (#375).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
