@@ -3,7 +3,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-/** The one place that builds addresses. A second host (#358) changes only this base. */
+/** The one place that builds addresses. On the own host only this base differs, see host.php. */
 function bioco_docs_url(string $slug = '', array $query = []): string {
     $url = trailingslashit((string) apply_filters('bioco_docs_base_url', home_url('/dokumentation/')));
     if ($slug !== '') $url .= user_trailingslashit($slug);
@@ -43,6 +43,7 @@ function bioco_docs_answer($parse) {
     if (is_admin() || ($slug = bioco_docs_route()) === null) return $parse;
     bioco_docs_headers();
     $query = array_filter(['suche' => bioco_docs_argument('suche'), 'seite' => absint(bioco_docs_argument('seite'))]);
+    bioco_docs_route_hosts($slug, $query);
     if (!bioco_docs_can_read()) {
         // Built from the request alone, so the answer does not tell whether the page exists.
         wp_redirect(wp_login_url(bioco_docs_url(implode('/', array_map('rawurlencode', explode('/', $slug))), $query)));
@@ -52,6 +53,10 @@ function bioco_docs_answer($parse) {
     $page = null;
     if ($slug !== '') {
         $page = bioco_docs_find($slug);
+        if (!$page && ($address = bioco_docs_former_address($slug))) {
+            wp_redirect($address);
+            exit;
+        }
     } elseif (isset($query['seite'])) {
         $page = get_post($query['seite']);
         if ($page && ($page->post_type !== BIOCO_DOCS_TYPE || !in_array($page->post_status, ['private', 'draft', 'pending'], true))) $page = null;
@@ -67,10 +72,26 @@ function bioco_docs_answer($parse) {
 }
 
 function bioco_docs_find(string $slug): ?WP_Post {
+    // WordPress would read /seo/plan as the slug seoplan.
+    if (str_contains($slug, '/')) return null;
     return get_posts(['post_type' => BIOCO_DOCS_TYPE, 'post_status' => 'private', 'name' => $slug, 'numberposts' => 1])[0] ?? null;
 }
 
+/** Page behind an address of the former docs.bioco.ch, with or without slash or index.html. */
+function bioco_docs_former_address(string $slug): ?string {
+    $plain = trim((string) preg_replace(['#(^|/)index\.html$#i', '#/+#'], ['', '/'], $slug), '/');
+    if ($plain === '') return bioco_docs_url();
+    // One row for each former address, written by the import (#357).
+    $pages = get_posts(['post_type' => BIOCO_DOCS_TYPE, 'post_status' => 'private', 'numberposts' => -1, 'orderby' => 'ID', 'order' => 'ASC',
+        'meta_key' => BIOCO_DOCS_OLD_PATH, 'meta_value' => '/' . $plain . '/']);
+    usort($pages, static fn($a, $b) => (bioco_docs_archived($a) !== '') <=> (bioco_docs_archived($b) !== ''));
+    $page = $pages[0] ?? ($plain !== $slug ? bioco_docs_find($plain) : null);
+    return $page ? bioco_docs_page_url($page) : null;
+}
+
 function bioco_docs_headers(): void {
+    // Own host: its one way out, see wordpress/deploy/docs-host/index.php.
+    if (function_exists('bioco_docs_open')) bioco_docs_open();
     // Page cache plugins read this constant, LiteSpeed reads its own header.
     if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE', true);
     nocache_headers();
@@ -108,7 +129,7 @@ function bioco_docs_content(WP_Post $page): array {
         $headings[$anchor] = $text;
         return $known ? $match[0] : '<h2 id="' . esc_attr($anchor) . '"' . $match[1] . '>' . $match[2] . '</h2>';
     }, $html) ?? $html;
-    return [$html, $headings];
+    return [bioco_docs_host_links($html), $headings];
 }
 
 /** Empties other blocks in place, so the inner order of their parent stays intact. */

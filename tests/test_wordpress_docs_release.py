@@ -39,8 +39,11 @@ def install(repo, content):
 
 
 @pytest.fixture
-def first_release(tmp_path):
-    """Baseline without the plugin, candidate that adds it."""
+def first_release(tmp_path, request):
+    """Baseline without the plugin, candidate that adds it as a single file. With a parameter
+    the candidate also has the own host (#358), and with 'earlier' the baseline has the rest."""
+    own_host = getattr(request, 'param', '')
+    earlier = own_host == 'earlier'
     repo, _, _, env = staging_fixture(tmp_path)
     scripts = repo / 'wordpress/scripts'
     for library in [*(ROOT / 'wordpress/scripts').glob('wordpress_*.py'), ROOT / 'wordpress/scripts/release-wordpress-production.py']:
@@ -54,14 +57,21 @@ def first_release(tmp_path):
     # The deploy tool of an older release does not know the new directory.
     deploy = scripts / 'deploy-wp-code.sh'
     current = deploy.read_text()
-    deploy.write_text(''.join(line for line in current.splitlines(True) if 'bioco-docs' not in line))
+    deploy.write_text(''.join(line for line in current.splitlines(True) if earlier or 'bioco-docs' not in line))
+    if earlier:
+        (repo / DOCS).mkdir()
+        (repo / DOCS / 'bioco-docs.php').write_text('<?php /* documentation without its own host */\n')
+        (repo / LOADER).write_text("<?php /* 'bioco-docs/bioco-docs.php', earlier */\n")
     baseline = commit(repo, 'baseline without documentation')
     deploy.write_text(current)
     host = Path(env['BIOCO_TEST_HOST'])
     install(repo, Path(env['BIOCO_WP_CONTENT']))
     (host / 'marker.json').write_text(json.dumps({'commit': baseline}))
-    (repo / DOCS).mkdir()
+    (repo / DOCS).mkdir(exist_ok=True)
     (repo / DOCS / 'bioco-docs.php').write_text('<?php /* documentation */\n')
+    if own_host:
+        (repo / DOCS / 'includes').mkdir()
+        (repo / DOCS / 'includes/host.php').write_text('<?php /* own host */\n')
     (repo / LOADER).write_text("<?php /* 'bioco-docs/bioco-docs.php' */\n")
     candidate = commit(repo, 'candidate adds documentation')
     for ref in ('refs/remotes/origin/wordpress', 'refs/heads/wordpress'):
@@ -76,6 +86,43 @@ def test_staging_accepts_a_baseline_without_the_new_plugin(first_release):
     assert (Path(env['BIOCO_WP_CONTENT']) / 'mu-plugins/bioco-docs/bioco-docs.php').is_file()
     assert json.loads((host / 'marker.json').read_text())['commit'] == candidate
     assert 'bioco-docs main file is present' in result.stdout
+
+
+@pytest.mark.parametrize('first_release', ['new', 'earlier'], ids=['plugin-is-new', 'own-host-is-new'], indirect=True)
+def test_staging_resumes_the_real_files_and_leaves_the_front_controller_alone(first_release):
+    """An interrupted first release (#284). The document root of the own host is set up by hand (ADR 0013)."""
+    repo, baseline, _, env, host = first_release
+    shutil.rmtree(repo / DOCS)
+    for source in (DOCS, 'wordpress/deploy/docs-host'):
+        shutil.copytree(ROOT / source, repo / source)
+    shutil.copy2(ROOT / LOADER, repo / LOADER)
+    candidate = commit(repo, 'candidate with the real files')
+    for ref in ('refs/remotes/origin/wordpress', 'refs/heads/wordpress'):
+        git(repo, 'update-ref', ref, candidate)
+    by_hand = host / 'docs-host/index.php'
+    by_hand.parent.mkdir()
+    by_hand.write_text('set up by hand')
+    failed = stage(repo, baseline, candidate, env | {'BIOCO_RELEASE_WEB_OPCACHE_COMMAND': shutil.which('false')}, '--apply')
+    assert failed.returncode != 0 and json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+    included = Path(env['BIOCO_WP_CONTENT']) / 'mu-plugins/bioco-docs/includes/host.php'
+    content = included.read_bytes()
+    included.unlink()
+    refused = stage(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert refused.returncode != 0 and 'not exactly the commit to resume' in refused.stderr
+    included.write_bytes(content)
+
+    result = stage(repo, baseline, candidate, env, '--resume-installed=' + candidate, '--apply')
+    assert result.returncode == 0, result.stdout + result.stderr
+    marker = json.loads((host / 'marker.json').read_text())
+    assert (marker['commit'], marker['previous']) == (candidate, baseline)
+    files = lambda root: {str(path.relative_to(root)): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+    assert files(included.parents[1]) == files(repo / DOCS)
+    recorded = json.loads(Path(marker['receipt']).read_text())['installed_manifest']
+    assert {name for name in recorded if 'bioco-docs/' in name} == {
+        'mu-plugins/bioco-docs/' + name for name in files(repo / DOCS)}
+    assert not [name for name in [*recorded, *installed(host)] if 'docs-host' in name]
+    assert files(by_hand.parent) == {'index.php': b'set up by hand'}
 
 
 def test_staging_refuses_unexpected_files_of_the_new_plugin(first_release):
@@ -179,6 +226,44 @@ def test_production_first_release_and_rollback_leave_exactly_the_baseline(produc
     assert installed(host) == before
     assert not (host / 'site/wp-content/mu-plugins/bioco-docs').exists()
     assert json.loads((host / 'marker.json').read_text())['commit'] == baseline
+
+
+def own_host(host):
+    """Answer of the real front controller on the installed files. WordPress itself is a stand-in."""
+    root, entry = host / 'site', host / 'docs-host'
+    if not entry.exists():
+        shutil.copytree(ROOT / 'wordpress/deploy/docs-host', entry)
+        (host / 'bioco-docs-wordpress.txt').write_text(f'{root}\n')
+        (root / 'wp-config.php').write_text('<?php\n')
+        (root / 'wp-load.php').write_text("<?php echo 'Website'; function bioco_docs_serve() { bioco_docs_open(); exit('Dokumentation'); }")
+    return subprocess.run(['php', str(entry / 'index.php')], text=True, capture_output=True, check=True).stdout
+
+
+@pytest.mark.parametrize('first_release', ['new', 'earlier'], ids=['plugin-is-new', 'own-host-is-new'], indirect=True)
+@pytest.mark.parametrize('automatic', [False, True], ids=['manual', 'automatic'])
+def test_rollback_closes_the_own_host_of_the_documentation(production, tmp_path, automatic):
+    """Its front controller is not part of a release and stays (ADR 0013)."""
+    promote, host, baseline, _ = production
+    seen = tmp_path / 'seen'
+    assert 'zurzeit geschlossen' in own_host(host)
+    before = installed(host)
+    if automatic:
+        # After the installation someone saves: the release fails and returns by itself.
+        hook = tmp_path / 'before-check'
+        hook.write_text(f'#!/bin/sh\n[ ! -f {host}/site/wp-content/mu-plugins/bioco-docs/includes/host.php ] || '
+                        f'{{ php {host}/docs-host/index.php >> {seen}; echo saved > {host}/editorial; }}\n')
+        hook.chmod(0o755)
+        result = promote('--apply')
+        assert result.returncode == 1 and 'Automatischer Rollback: abgeschlossen' in result.stderr, result.stderr
+        assert seen.read_text().startswith('Dokumentation'), 'open in between'
+    else:
+        result = promote('--apply')
+        assert result.returncode == 0 and own_host(host) == 'Dokumentation', result.stderr
+        result = promote('--rollback', '--apply')
+        assert result.returncode == 0, result.stderr
+    assert installed(host) == before and json.loads((host / 'marker.json').read_text())['commit'] == baseline
+    answer = own_host(host)
+    assert 'zurzeit geschlossen' in answer and 'Website' not in answer and 'Dokumentation' not in answer
 
 
 def recover(promote, host, baseline, docs, entry, outside):

@@ -349,7 +349,7 @@ function bioco_docs_current_file_urls(string $html): string {
 function bioco_docs_send_file(int $id, string $size): void {
     $path = bioco_docs_file_path($id, $size);
     $handle = $path && in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'HEAD'], true) ? @fopen($path, 'rb') : false;
-    while (ob_get_level()) ob_end_clean();
+    while (ob_get_level() && @ob_end_clean()); // The own host has one that stays.
     if (!$handle) {
         status_header(404);
         header('Content-Type: text/plain; charset=UTF-8');

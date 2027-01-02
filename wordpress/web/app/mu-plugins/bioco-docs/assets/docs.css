@@ -8,6 +8,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, summary:focus-visibl
 header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; padding: .75rem 1rem; background: var(--bg); border-bottom: 1px solid var(--line); }
 header .home { font-weight: 700; text-decoration: none; }
 header form { display: flex; gap: .5rem; align-items: center; flex: 1 1 16rem; min-width: 0; max-width: 32rem; }
+header form.logout { flex: none; }
 header input { flex: 1 1 0; width: 0; min-width: 0; }
 input, button { font: inherit; padding: .4rem .6rem; border: 1px solid var(--muted); border-radius: 4px; background: #fff; }
 button { background: var(--green); border-color: var(--green); color: #fff; }
